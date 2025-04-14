@@ -31,13 +31,14 @@ func init() {
 }
 
 type Config struct {
-	Bridge  string `json:"bridge"`  // name of network bridge device, optional
-	Count   int    `json:"count"`   // number of VMs to use
-	CPU     int    `json:"cpu"`     // number of VM vCPU
-	HostIP  string `json:"hostip"`  // VM host IP address, optional
-	Mem     string `json:"mem"`     // amount of VM memory
-	Dataset string `json:"dataset"` // ZFS dataset containing VM image, optional
-	BootRom string `json:"bootrom"` // path to UEFI bootrom, optional
+	Bridge    string `json:"bridge"`     // name of network bridge device, optional
+	Count     int    `json:"count"`      // number of VMs to use
+	CPU       int    `json:"cpu"`        // number of VM vCPU
+	HostIP    string `json:"hostip"`     // VM host IP address, optional
+	Mem       string `json:"mem"`        // amount of VM memory
+	Dataset   string `json:"dataset"`    // ZFS dataset containing VM image, optional
+	BootRom   string `json:"bootrom"`    // path to UEFI bootrom, optional
+	BhyveArgs string `json:"bhyve_args"` // extra arguments to bhyve, optional
 }
 
 type Pool struct {
@@ -188,8 +189,10 @@ func (inst *instance) Boot() error {
 		"-s", fmt.Sprintf("2:0,virtio-net,%v", netdev),
 		"-s", fmt.Sprintf("3:0,virtio-blk,%v", inst.image),
 		"-l", "com1,stdio",
-		inst.vmName,
 	}
+
+	bhyveArgs = append(bhyveArgs, strings.Fields(inst.cfg.BhyveArgs)...)
+	bhyveArgs = append(bhyveArgs, inst.vmName)
 
 	if inst.cfg.BootRom == "" {
 		loaderArgs := []string{
