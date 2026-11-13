@@ -3535,11 +3535,14 @@ func TestAutoCreateKCSANReproC(t *testing.T) {
 			explanation:  "race hits BUG_ON in state_check",
 		},
 		{
-			name:         "harmful user skipped",
+			name:         "harmful user",
 			detectableBy: ai.KCSANFailureDetectableByUser,
 			explanation:  "corrupts CLD_TRAPPED si_status to 0",
 			extraMgr:     "kasan-mgr",
 			extraConfig:  "CONFIG_KASAN=y",
+			wantMgr:      "kasan-mgr",
+			wantConfig:   "CONFIG_KASAN=y",
+			wantContains: []string{"kernel without KCSAN", "/dev/kmsg", "INVARIANT VIOLATION:"},
 		},
 		{
 			name:         "harmful none",
@@ -3884,6 +3887,11 @@ func TestKCSANReproCUnit(t *testing.T) {
 			detectableBy: ai.KCSANFailureDetectableByAny,
 			explanation:  "BUG_ON in baz",
 			want:         []string{"kernel without KCSAN", "setup_delay_bp", "kernel crash (BUG, WARNING"},
+		},
+		{
+			detectableBy: ai.KCSANFailureDetectableByUser,
+			explanation:  "corrupts CLD_TRAPPED si_status to 0",
+			want:         []string{"kernel without KCSAN", "setup_delay_bp", "/dev/kmsg", "INVARIANT VIOLATION:"},
 		},
 	}
 	const title = "KCSAN: data-race in foo / bar"
