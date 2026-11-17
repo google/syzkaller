@@ -40,7 +40,8 @@ func TestLinuxBuildSandbox(t *testing.T) {
 	require.NoError(t, Clean(params))
 
 	t.Run("env", func(t *testing.T) {
-		// params.Env must reach the kernel build and override inherited host variables.
+		// The sandbox clears the environment: only params.Env must reach the build
+		// (SYZ_TEST_* variables are forwarded in tests and tell the Makefile what to expect).
 		t.Setenv("SYZ_BUILD_ENV_CHECK", "from-host")
 		t.Setenv("SYZ_TEST_EXPECT_BUILD_ENV", "from-params")
 		envParams := params
