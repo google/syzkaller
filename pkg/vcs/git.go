@@ -50,13 +50,19 @@ func newGitRepo(dir string, ignoreCC map[string]bool, opts []RepoOpt) *gitRepo {
 	}
 }
 
-// Prevent repo/submodule configs from executing hooks or fsmonitor helpers.
+// Prevent repo/submodule configs from executing hooks or fsmonitor helpers,
+// and prevent git from detaching background maintenance processes (which can be
+// killed on PID-namespace/container exit and leave stale locks).
 var gitHardeningEnv = []string{
-	"GIT_CONFIG_COUNT=2",
+	"GIT_CONFIG_COUNT=4",
 	"GIT_CONFIG_KEY_0=core.hooksPath",
 	"GIT_CONFIG_VALUE_0=/dev/null",
 	"GIT_CONFIG_KEY_1=core.fsmonitor",
 	"GIT_CONFIG_VALUE_1=false",
+	"GIT_CONFIG_KEY_2=gc.autoDetach",
+	"GIT_CONFIG_VALUE_2=false",
+	"GIT_CONFIG_KEY_3=maintenance.autoDetach",
+	"GIT_CONFIG_VALUE_3=false",
 }
 
 // sandboxedGitEnv restricts allowed transport protocols (e.g. to forbid ext::).
@@ -794,7 +800,12 @@ func (git Git) runTimeout(timeout time.Duration, isolateNet bool, args ...string
 
 func (git Git) buildCommand(makeCmd func(string, ...string) *exec.Cmd, isolateNet bool,
 	args ...string) (*exec.Cmd, func(), error) {
-	prefix := []string{"-c", "core.hooksPath=/dev/null"}
+	prefix := []string{
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "gc.autoDetach=false",
+		"-c", "maintenance.autoDetach=false",
+	}
 	var extraRO []string
 	var cleanup func()
 	if git.Sandbox && !isolateNet {
