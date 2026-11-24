@@ -644,6 +644,11 @@ var testConfig = &GlobalConfig{
 			Clients: map[string]APIClient{
 				clientAI: {Key: keyAI},
 			},
+			Managers: map[string]ConfigManager{
+				noFixBisectionManager: {
+					FixBisectionDisabled: true,
+				},
+			},
 			Repos: []KernelRepo{
 				{
 					URL:    "git://syzkaller.org/test.git",
