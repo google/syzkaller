@@ -54,6 +54,10 @@ type FixInputs struct {
 	// of the latest kernel build), where the crash has not been observed recently;
 	// the bug may or may not be fixed there. Fix candidates must be in CrashCommit..KernelCommit.
 	KernelCommit string
+	// KernelRebased is set if the kernel tree is regularly rebased (e.g. linux-next).
+	// Then CrashCommit is not in the history of KernelCommit, so fix candidates are not checked
+	// against it, and the bug may also be gone because its cause was amended or dropped.
+	KernelRebased bool `json:",omitempty"`
 }
 
 // useCrashCommit makes cause bisection check out the commit where the crash was observed.
@@ -176,22 +180,23 @@ exercised. Determining that the bug is still present at {{.KernelCommit}} is a v
 Your investigation strategy:
 1. Understand the root cause of the crash at {{.CrashCommit}}.
 {{if .RootCauseAnalysis}}   A root cause analysis of the bug is provided; verify its key claims against the source
-   code (using {{.toolGitShow}} at {{.CrashCommit}} if the current tree has diverged).
-{{else}}   Analyze the crash report and inspect the code it points to (using {{.toolGitShow}} at
-   {{.CrashCommit}} when line numbers or functions in the current checkout have drifted from
-   the crash report) until you understand the exact invariant violation and execution sequence
-   that caused the crash.
+   code{{if not .KernelRebased}} (using {{.toolGitShow}} at {{.CrashCommit}} if the current tree has diverged){{end}}.
+{{else}}   Analyze the crash report and inspect the code it points to{{if not .KernelRebased}} (using
+   {{.toolGitShow}} at {{.CrashCommit}} when line numbers or functions in the current checkout
+   have drifted from the crash report){{end}} until you understand the exact invariant violation
+   and execution sequence that caused the crash.
 {{end}}   Identify the specific functions, structs, locks, or lifecycles involved in the bug.
 2. Check whether the buggy logic and the execution sequence leading to the crash still exist
    in the current checkout ({{.KernelCommit}}).
 3. Use git tools ({{.toolGitLog}}, {{.toolGitBlame}}, {{.toolGitShow}}) to examine commits
-   after {{.CrashCommit}} that modified the affected functions, structs, or subsystem.
+   {{if .KernelRebased}}in the history of {{.KernelCommit}}{{else}}after {{.CrashCommit}}{{end}} that modified
+   the affected functions, structs, or subsystem.
 4. Distinguish genuine fixes from unrelated refactorings, renames, or superficial changes.
    A valid fix commit may either directly patch the buggy condition or refactor/remove the
    affected code path so the buggy state can no longer be reached.
 5. Verify your hypothesis by inspecting the full commit diff with {{.toolGitShow}} and
    confirming how the change prevents the exact crash condition.
-` + kasanNullDerefNote + `
+` + kasanNullDerefNote + rebasedTreeNote + `
 Output rules:
 - If you have verified that the bug is still present at {{.KernelCommit}}, set BugStillPresent
   and return an empty CandidateCommits list. Do NOT set BugStillPresent merely because you
@@ -203,6 +208,15 @@ Note: under KASAN NULL-derefs on the source level don't happen around the actual
 they happen on the KASAN shadow memory around address dfff800000000000 or dffffc0000000000.
 Don't be confused by that. Look for the line at the top of the report that tells
 the access address and size.
+{{end}}`
+
+const rebasedTreeNote = `{{if .KernelRebased}}
+Note: this kernel tree is regularly rebased (like linux-next), so {{.CrashCommit}} is not in
+the history of {{.KernelCommit}} and may be missing from the repository altogether: rely on
+the crash report and the current sources to understand the crash. Besides
+being fixed by a separate commit, the bug may be gone because the commit that introduced it
+was amended or dropped from the tree. In that case there is no fixing commit: return an empty
+CandidateCommits list and explain what happened in your text reply.
 {{end}}`
 
 const candidateOutputRules = `- Returning a SINGLE commit in CandidateCommits (a 1-element list) is the expected norm
@@ -240,7 +254,7 @@ const fixFinderPrompt = `
 The crash, observed on commit {{.CrashCommit}}, is:
 ` + crashDetailsPrompt + `
 Determine whether this bug is still present at {{.KernelCommit}} and, if it was fixed,
-search for the commit after {{.CrashCommit}} that fixed it.
+search for the commit {{if not .KernelRebased}}after {{.CrashCommit}} {{end}}that fixed it.
 `
 
 const crashDetailsPrompt = `
@@ -279,9 +293,10 @@ func validateCauseFinderOutputs(ctx *aflow.Context, state causeFinderState, args
 }
 
 type fixFinderState struct {
-	KernelSrc    string
-	KernelCommit string
-	CrashCommit  string
+	KernelSrc     string
+	KernelCommit  string
+	CrashCommit   string
+	KernelRebased bool
 }
 
 type fixFinderOutputs struct {
@@ -300,7 +315,12 @@ func validateFixFinderOutputs(ctx *aflow.Context, state fixFinderState, args fix
 		}
 		return args, nil
 	}
-	commits, err := validateCandidateCommits(state.KernelSrc, state.KernelCommit, state.CrashCommit,
+	crashCommit := state.CrashCommit
+	if state.KernelRebased {
+		// CrashCommit is not in the history of KernelCommit, nothing to check candidates against.
+		crashCommit = ""
+	}
+	commits, err := validateCandidateCommits(state.KernelSrc, state.KernelCommit, crashCommit,
 		args.CandidateCommits)
 	args.CandidateCommits = commits
 	return args, err
