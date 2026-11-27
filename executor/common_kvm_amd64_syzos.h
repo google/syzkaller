@@ -1546,10 +1546,8 @@ GUEST_CODE static uint64 l2_alloc_globals_page()
 	return page;
 }
 
-GUEST_CODE static noinline void setup_l2_page_tables(cpu_vendor_id vendor, uint64 cpu_id, uint64 vm_id, uint64 unused_pages)
+GUEST_CODE static noinline void setup_l2_page_tables(cpu_vendor_id vendor, uint64 cpu_id, uint64 vm_id)
 {
-	// Note: PML4 and MSR Bitmap must be zeroed by the caller (nested_create_vm)
-	// so that this function can be called additively by nested_load_syzos.
 	// Intel EPT: set Read, Write, Execute.
 	// AMD NPT: set Present, Write, User.
 	// The accessed and dirty bits are deliberately left clear, so that L0 has to set them when
@@ -1573,12 +1571,9 @@ GUEST_CODE static noinline void setup_l2_page_tables(cpu_vendor_id vendor, uint6
 		if (r.flags & MEM_REGION_FLAG_NO_HOST_MEM)
 			continue;
 
-		// Skip the huge unused heap for now, map fixed small heap if needed or handled by guest_alloc.
-		// If unused_pages > 0, we map that many pages from the unused region.
-		if (r.flags & MEM_REGION_FLAG_REMAINING) {
-			// Map at least a few pages for the allocator overhead if 0 is passed.
-			r.pages = (unused_pages < 16) ? 16 : unused_pages;
-		}
+		// Map the initial 16 pages of the unused region for L2 allocator overhead.
+		if (r.flags & MEM_REGION_FLAG_REMAINING)
+			r.pages = 16;
 
 		for (int p = 0; p < r.pages; p++) {
 			uint64 gpa = r.gpa + (p * KVM_PAGE_SIZE);
@@ -2064,7 +2059,7 @@ GUEST_CODE static noinline void init_vmcs_guest_state(uint64 cpu_id, uint64 vm_i
 	vmwrite(VMCS_GUEST_RIP, l2_code_addr);
 	vmwrite(VMCS_GUEST_RSP, l2_stack_addr + KVM_PAGE_SIZE - 8);
 	vmwrite(VMCS_GUEST_RFLAGS, RFLAGS_1_BIT);
-	// TODO
+	// Bit 10 of DR7 is reserved and fixed to 1.
 	vmwrite(VMCS_GUEST_DR7, 0x400);
 
 	// MSRs - Copy from host or set to default.
@@ -2129,7 +2124,7 @@ nested_create_vm_intel(struct api_call_1* cmd, uint64 cpu_id)
 	guest_memset((void*)l2_msr_bitmap, 0, KVM_PAGE_SIZE);
 	guest_memset((void*)l2_eptp_list, 0, KVM_PAGE_SIZE);
 
-	setup_l2_page_tables(CPU_VENDOR_INTEL, cpu_id, vm_id, 0);
+	setup_l2_page_tables(CPU_VENDOR_INTEL, cpu_id, vm_id);
 	init_vmcs_control_fields(cpu_id, vm_id);
 	init_vmcs_host_state();
 	init_vmcs_guest_state(cpu_id, vm_id);
@@ -2222,7 +2217,7 @@ nested_create_vm_amd(struct api_call_1* cmd, uint64 cpu_id)
 	guest_memset((void*)l2_msr_bitmap, 0, KVM_PAGE_SIZE);
 
 	// Setup NPT (Nested Page Tables)
-	setup_l2_page_tables(CPU_VENDOR_AMD, cpu_id, vm_id, 0);
+	setup_l2_page_tables(CPU_VENDOR_AMD, cpu_id, vm_id);
 
 	// Initialize VMCB Control and Guest State
 	init_vmcb_guest_state(cpu_id, vm_id);
