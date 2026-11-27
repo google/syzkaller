@@ -229,28 +229,48 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	return sizeof(struct api_call_header);
 }
 
-// Some ARM chips use 128-byte cache lines. Pick 256 to be on the safe side.
+// Cap discovered cache line strides at 256 bytes in case CTR_EL0 was overwritten via KVM_SET_ONE_REG.
 #define MAX_CACHE_LINE_SIZE 256
 
 GUEST_CODE static noinline void
 flush_cache_range(void* addr, uint64 size)
 {
+	if (!size)
+		return;
+	uint64 ctr = 0;
+	asm volatile("mrs %0, ctr_el0"
+		     : "=r"(ctr));
+	uint64 dline = 4ULL << ((ctr >> 16) & 0xf);
+	uint64 iline = 4ULL << (ctr & 0xf);
+	if (dline > MAX_CACHE_LINE_SIZE)
+		dline = MAX_CACHE_LINE_SIZE;
+	if (iline > MAX_CACHE_LINE_SIZE)
+		iline = MAX_CACHE_LINE_SIZE;
+
 	uint64 start = (uint64)addr;
 	uint64 end = start + size;
+	if (end < start)
+		end = ~0ULL;
 
 	// For self-modifying code, we must clean the D-cache and invalidate the
 	// I-cache for the memory range that was modified. This is the sequence
 	// mandated by the ARMv8-A architecture.
 
 	// 1. Clean D-cache over the whole range to the Point of Unification.
-	for (uint64 i = start; i < end; i += MAX_CACHE_LINE_SIZE)
+	for (uint64 i = start & ~(dline - 1); i < end; i += dline) {
 		asm volatile("dc cvau, %[addr]" : : [addr] "r"(i) : "memory");
+		if (i > ~0ULL - dline)
+			break;
+	}
 	// 2. Wait for the D-cache clean to complete.
 	asm volatile("dsb sy" : : : "memory");
 
 	// 3. Invalidate I-cache over the whole range.
-	for (uint64 i = start; i < end; i += MAX_CACHE_LINE_SIZE)
+	for (uint64 i = start & ~(iline - 1); i < end; i += iline) {
 		asm volatile("ic ivau, %[addr]" : : [addr] "r"(i) : "memory");
+		if (i > ~0ULL - iline)
+			break;
+	}
 	// 4. Wait for the I-cache invalidate to complete.
 	asm volatile("dsb sy" : : : "memory");
 
@@ -260,6 +280,8 @@ flush_cache_range(void* addr, uint64 size)
 
 GUEST_CODE static noinline void guest_execute_code(uint32* insns, uint64 size)
 {
+	if (!size)
+		return;
 	flush_cache_range(insns, size);
 	volatile void (*fn)() = (volatile void (*)())insns;
 	fn();
