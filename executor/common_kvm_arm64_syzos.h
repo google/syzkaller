@@ -78,6 +78,7 @@ GUEST_CODE static void guest_uexit(uint64 exit_code);
 GUEST_CODE static void guest_fatal(uint64 exit_code) __attribute__((noreturn));
 GUEST_CODE static void guest_memcpy(void* dst, const void* src, size_t size);
 GUEST_CODE static uint64 api_call_min_size(uint64 call_id);
+GUEST_CODE static __always_inline void guest_install_vbar(void);
 GUEST_CODE static void guest_execute_code(uint32* insns, uint64 size);
 GUEST_CODE static void guest_handle_mrs(uint64 reg);
 GUEST_CODE static void guest_handle_msr(uint64 reg, uint64 val);
@@ -111,12 +112,7 @@ guest_main(uint64 size, uint64 cpu)
 
 	// Install the vector table early so synchronous faults and @svc work without @irq_setup.
 	// Interrupts stay masked in DAIF until guest_handle_irq_setup() configures the GIC.
-	asm volatile(
-	    "adr x1, guest_vector_table\n"
-	    "msr vbar_el1, x1\n"
-	    :
-	    :
-	    : "x1");
+	guest_install_vbar();
 
 	while (size >= sizeof(struct api_call_header)) {
 		struct api_call_header hdr;
@@ -699,6 +695,22 @@ GUEST_CODE static void gicv3_irq_enable(uint32 intid)
 	}
 }
 
+GUEST_CODE static __always_inline void guest_install_vbar(void)
+{
+	asm volatile(
+	    "adr x1, guest_vector_table\n"
+	    "mrs x2, CurrentEL\n"
+	    "tbnz x2, #3, 1f\n"
+	    "msr vbar_el1, x1\n"
+	    "b 2f\n"
+	    "1:\n"
+	    "msr vbar_el2, x1\n"
+	    "2:\n"
+	    :
+	    :
+	    : "x1", "x2", "memory");
+}
+
 GUEST_CODE static noinline void guest_handle_irq_setup(struct api_call_irq_setup* cmd)
 {
 	uint32 nr_spis = cmd->nr_spis;
@@ -714,14 +726,8 @@ GUEST_CODE static noinline void guest_handle_irq_setup(struct api_call_irq_setup
 	for (uint32 i = 0; i < nr_spis; i++)
 		gicv3_irq_enable(VGICV3_MIN_SPI + i);
 	// Set up the vector table.
-	asm(R"(
-		adr x1, guest_vector_table
-		msr vbar_el1, x1
-		msr daifclr, #0b1111
-	)"
-	    :
-	    :
-	    : "x1");
+	guest_install_vbar();
+	asm volatile("msr daifclr, #0b1111" : : : "memory");
 }
 
 GUEST_CODE static noinline void guest_handle_memwrite(struct api_call_memwrite* cmd)
@@ -800,10 +806,16 @@ one_irq_handler_fn()
 	       # Store x30 and SP (before allocating ex_regs).
 	       stp x30, x1, [sp, #16 * 15] 
 
-	       # ELR_EL1 holds the PC to return to.
+	       # ELR_ELx holds the PC to return to, and SPSR_ELx holds the saved PSTATE.
+	       mrs x1, CurrentEL
+	       tbnz x1, #3, 1f
 	       mrs x1, elr_el1
-	       # SPSR_EL1 is the saved PSTATE.
 	       mrs x2, spsr_el1
+	       b 2f
+	       1:
+	       mrs x1, elr_el2
+	       mrs x2, spsr_el2
+	       2:
 	       # Also store them to ex_regs.
 	       stp x1, x2, [sp, #16 * 16]
 
@@ -811,10 +823,17 @@ one_irq_handler_fn()
 	       mov x0, sp
 	       bl guest_irq_handler
 
-	       # Restore ELR_EL1 and SPSR_EL1.
+	       # Restore ELR_ELx and SPSR_ELx.
 	       ldp x1, x2, [sp, #16 * 16]
+	       mrs x3, CurrentEL
+	       tbnz x3, #3, 3f
 	       msr elr_el1, x1
 	       msr spsr_el1, x2
+	       b 4f
+	       3:
+	       msr elr_el2, x1
+	       msr spsr_el2, x2
+	       4:
 
 	       # Restore the GP registers x0-x30 (ignoring SP).
 	       ldp x30, xzr, [sp, #16 * 15]
@@ -904,20 +923,26 @@ __attribute__((used))
 GUEST_CODE static void
 one_exception_handler_fn()
 {
-#if ARM64_ADDR_EL1_STACK_BOTTOM != 0xffff1000 || KVM_PAGE_SIZE != 0x1000 || KVM_MAX_VCPU != 4
-#error "one_exception_handler assumes ARM64_ADDR_EL1_STACK_BOTTOM == 0xffff1000, 4KB pages, KVM_MAX_VCPU == 4"
+#if ARM64_ADDR_EL1_STACK_BOTTOM != 0xffff1000ULL || ARM64_ADDR_EL2_STACK_BOTTOM != 0xffff8000ULL || \
+    KVM_PAGE_SIZE != 0x1000 || KVM_MAX_VCPU != 4
+#error "one_exception_handler assumes EL1 stack at 0xffff1000, EL2 stack at 0xffff8000, 4KB pages, KVM_MAX_VCPU == 4"
 #endif
 	asm volatile(
 	    R"(.global one_exception_handler
 	       one_exception_handler:
-	       # Reinitialize SP_EL1 to this vCPU's stack top in case the faulting code corrupted
-	       # or misaligned SP (this handler never returns).
+	       # Reinitialize SP_ELx to this vCPU's EL1 or EL2 stack top in case the faulting code
+	       # corrupted or misaligned SP (this handler never returns).
 	       mrs x1, tpidr_el1
 	       cmp x1, #4
 	       csel x1, x1, xzr, lo
 	       add x1, x1, #1
 	       lsl x1, x1, #12
+	       # Compute (EL1_or_EL2_stack_bottom - 128) + (cpu_id + 1) * 4KB across EL1/EL2.
 	       movz x2, #0x0f80
+	       movz x3, #0x7f80
+	       mrs x4, CurrentEL
+	       tst x4, #8
+	       csel x2, x3, x2, ne
 	       movk x2, #0xffff, lsl #16
 	       add x1, x2, x1
 	       mov sp, x1
@@ -941,29 +966,42 @@ one_exception_handler_fn()
 
 // Current EL with SPx synchronous handler: resume SVC64 (SYZOS_API_SVC) via eret; handle
 // self-hosted hardware debug exceptions (BREAKPT_CUR=0x31, SOFTSTP_CUR=0x33, WATCHPT_CUR=0x35)
-// by masking debug exceptions in SPSR_EL1.D so eret resumes cleanly past the trapped instruction
-// while keeping ESR_EL1/ELR_EL1/FAR_EL1 observable; treat all other synchronous faults (UDF, BRK,
+// by masking debug exceptions in SPSR_ELx.D so eret resumes cleanly past the trapped instruction
+// while keeping ESR_ELx/ELR_ELx/FAR_ELx observable; treat all other synchronous faults (UDF, BRK,
 // aborts, etc.) as fatal.
-#define SYNC_EL1H_ENTRY             \
+#define SYNC_SPX_ENTRY              \
 	".balign 0x80\n"            \
 	"msr tpidrro_el0, x0\n"     \
+	"mrs x0, CurrentEL\n"       \
+	"tbnz x0, #3, 1f\n"         \
 	"mrs x0, esr_el1\n"         \
+	"b 2f\n"                    \
+	"1:\n"                      \
+	"mrs x0, esr_el2\n"         \
+	"2:\n"                      \
 	"lsr x0, x0, #26\n"         \
 	"cmp x0, #0x15\n"           \
-	"b.eq 1f\n"                 \
+	"b.eq 5f\n"                 \
 	"cmp x0, #0x31\n"           \
-	"b.eq 2f\n"                 \
+	"b.eq 3f\n"                 \
 	"cmp x0, #0x33\n"           \
-	"b.eq 2f\n"                 \
+	"b.eq 3f\n"                 \
 	"cmp x0, #0x35\n"           \
-	"b.eq 2f\n"                 \
+	"b.eq 3f\n"                 \
 	"mov x0, #4\n"              \
 	"b one_exception_handler\n" \
-	"2:\n"                      \
+	"3:\n"                      \
+	"mrs x0, CurrentEL\n"       \
+	"tbnz x0, #3, 4f\n"         \
 	"mrs x0, spsr_el1\n"        \
 	"orr x0, x0, #0x200\n"      \
 	"msr spsr_el1, x0\n"        \
-	"1:\n"                      \
+	"b 5f\n"                    \
+	"4:\n"                      \
+	"mrs x0, spsr_el2\n"        \
+	"orr x0, x0, #0x200\n"      \
+	"msr spsr_el2, x0\n"        \
+	"5:\n"                      \
 	"mrs x0, tpidrro_el0\n"     \
 	"eret\n"
 
@@ -986,7 +1024,7 @@ GUEST_CODE static void guest_vector_table_fn()
 		EXCEPTION_ENTRY(3)
 
 		// Exception handlers for current EL with SPx.
-		SYNC_EL1H_ENTRY
+		SYNC_SPX_ENTRY
 		IRQ_ENTRY
 		EXCEPTION_ENTRY(6)
 		EXCEPTION_ENTRY(7)

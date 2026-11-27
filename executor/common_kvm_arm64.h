@@ -22,6 +22,7 @@
 #define KVM_ARM64_REGS_X1 0x6030000000100002UL
 #define KVM_ARM64_REGS_PC 0x6030000000100040UL
 #define KVM_ARM64_REGS_SP_EL1 0x6030000000100044UL
+#define KVM_ARM64_REGS_SP_EL2 0x603000000013f208UL
 #define KVM_ARM64_REGS_TPIDR_EL1 0x603000000013c684
 #endif
 
@@ -56,6 +57,7 @@ static int setup_vm(int vmfd, void* host_mem, size_t mem_size, void** text_slot)
 	// 0xeeee8000 - executor guest code (4 pages)
 	// 0xeeef0000 - scratch memory for code generated at runtime (1 page)
 	// 0xffff1000 - EL1 stacks, one page per vCPU (4 pages)
+	// 0xffff8000 - EL2 stacks, one page per vCPU (4 pages)
 	if (!host_mem) {
 		errno = EINVAL;
 		return -1;
@@ -106,6 +108,15 @@ static int setup_vm(int vmfd, void* host_mem, size_t mem_size, void** text_slot)
 				      next.size, (uintptr_t)next.addr))
 		return -1;
 
+	next = alloc_guest_mem(&allocator, KVM_MAX_VCPU * KVM_PAGE_SIZE);
+	if (!next.addr) {
+		errno = ENOMEM;
+		return -1;
+	}
+	if (vm_set_user_memory_region(vmfd, slot++, 0, ARM64_ADDR_EL2_STACK_BOTTOM,
+				      next.size, (uintptr_t)next.addr))
+		return -1;
+
 	next = alloc_guest_mem(&allocator, KVM_PAGE_SIZE);
 	if (!next.addr) {
 		errno = ENOMEM;
@@ -153,6 +164,9 @@ static void reset_cpu_regs(int cpufd, int cpu_id, size_t text_size)
 	// Every vCPU needs its own stack: a vCPU that exits to the host stays suspended in the middle
 	// of guest_main(), and another vCPU running in the meantime must not overwrite its frames.
 	vcpu_set_reg(cpufd, KVM_ARM64_REGS_SP_EL1, ARM64_ADDR_EL1_STACK(cpu_id));
+	// Initialize SP_EL2 as well in case KVM_ARM_VCPU_HAS_EL2 enters guest_main() in EL2h
+	// (otherwise KVM resets SP_EL2 to 0x1de7ec7edbadc0de). Ignore -ENOENT on EL1-only vCPUs.
+	vcpu_set_reg(cpufd, KVM_ARM64_REGS_SP_EL2, ARM64_ADDR_EL2_STACK(cpu_id));
 	// Store the CPU ID in TPIDR_EL1.
 	vcpu_set_reg(cpufd, KVM_ARM64_REGS_TPIDR_EL1, cpu_id);
 	// Pass parameters to guest_main().
