@@ -353,3 +353,73 @@
 0b11	0b111	0b1110	0b0010	0b000	CNTPS_TVAL_EL1	Counter-timer Physical Secure Timer TimerValue register
 0b11	0b111	0b1110	0b0010	0b001	CNTPS_CTL_EL1	Counter-timer Physical Secure Timer Control register
 0b11	0b111	0b1110	0b0010	0b010	CNTPS_CVAL_EL1	Counter-timer Physical Secure Timer CompareValue register
+0b11	0b000	0b0000	0b0100	0b010	ID_AA64PFR2_EL1	AArch64 Processor Feature Register 2
+0b11	0b000	0b0000	0b0100	0b101	ID_AA64SMFR0_EL1	SME Feature ID Register 0
+0b11	0b000	0b0000	0b0100	0b111	ID_AA64FPFR0_EL1	AArch64 Floating-point Feature Register 0
+0b11	0b000	0b0000	0b0101	0b010	ID_AA64DFR2_EL1	AArch64 Debug Feature Register 2
+0b11	0b000	0b0000	0b0110	0b011	ID_AA64ISAR3_EL1	AArch64 Instruction Set Attribute Register 3
+0b11	0b000	0b0000	0b0111	0b011	ID_AA64MMFR3_EL1	AArch64 Memory Model Feature Register 3
+0b11	0b000	0b0000	0b0111	0b100	ID_AA64MMFR4_EL1	AArch64 Memory Model Feature Register 4
+0b11	0b000	0b0001	0b0000	0b011	SCTLR2_EL1	System Control Register 2 (EL1)
+0b11	0b000	0b0010	0b0000	0b011	TCR2_EL1	Translation Control Register 2 (EL1)
+0b11	0b000	0b1010	0b0010	0b010	PIRE0_EL1	Permission Indirection Register 0 (EL1)
+0b11	0b000	0b1010	0b0010	0b011	PIR_EL1	Permission Indirection Register 1 (EL1)
+0b11	0b000	0b1010	0b0010	0b100	POR_EL1	Permission Overlay Register 1 (EL1)
+0b11	0b011	0b1010	0b0010	0b100	POR_EL0	Permission Overlay Register 0 (EL0)
+0b11	0b000	0b0010	0b0101	0b000	GCSCR_EL1	Guarded Control Stack Control Register (EL1)
+0b11	0b000	0b0010	0b0101	0b001	GCSPR_EL1	Guarded Control Stack Pointer Register (EL1)
+0b11	0b000	0b0010	0b0101	0b010	GCSCRE0_EL1	Guarded Control Stack Control Register (EL0)
+0b11	0b011	0b0010	0b0101	0b001	GCSPR_EL0	Guarded Control Stack Pointer Register (EL0)
+0b11	0b000	0b0100	0b0011	0b000	ALLINT	All Interrupt Mask
+0b11	0b000	0b0001	0b0010	0b100	SMPRI_EL1	Streaming Mode Priority Register (EL1)
+0b11	0b000	0b0001	0b0010	0b110	SMCR_EL1	Streaming Mode Control Register (EL1)
+0b11	0b000	0b1010	0b0101	0b011	MPAMSM_EL1	MPAM Streaming Mode Register (EL1)
+0b11	0b000	0b1001	0b1010	0b100	PMSDSFR_EL1	Sampling Data Source Filter Register
+0b11	0b011	0b0100	0b0010	0b010	SVCR	Streaming Vector Control Register
+0b11	0b011	0b0100	0b0100	0b010	FPMR	Floating-point Mode Register
+0b11	0b011	0b1101	0b0000	0b101	TPIDR2_EL0	EL0 Read/Write Software Thread ID Register 2
+0b11	0b000	0b1100	0b1010	0b010	ICC_IDR0_EL1	Interrupt Controller ID Register 0
+0b11	0b000	0b1100	0b1010	0b101	ICC_IAFFIDR_EL1	Interrupt Controller Interrupt Affinity ID Register
+0b11	0b000	0b1100	0b1010	0b110	ICC_PPI_ENABLER0_EL1	Interrupt Controller PPI Enable Register 0
+0b11	0b000	0b1100	0b1010	0b111	ICC_PPI_ENABLER1_EL1	Interrupt Controller PPI Enable Register 1
+0b11	0b000	0b1100	0b1001	0b101	ICC_NMIAR1_EL1	Interrupt Controller Non-maskable Interrupt Acknowledge Register 1
+0b11	0b100	0b0001	0b0000	0b011	SCTLR2_EL2	System Control Register 2 (EL2)
+0b11	0b100	0b0001	0b0101	0b000	NVHCR_EL2	Nested Virtualization Hypervisor Configuration Register (EL2)
+0b11	0b100	0b0010	0b0000	0b011	TCR2_EL2	Translation Control Register 2 (EL2)
+0b11	0b100	0b1010	0b0010	0b010	PIRE0_EL2	Permission Indirection Register 0 (EL2)
+0b11	0b100	0b1010	0b0010	0b011	PIR_EL2	Permission Indirection Register 1 (EL2)
+0b11	0b100	0b1010	0b0010	0b100	POR_EL2	Permission Overlay Register 2 (EL2)
+0b11	0b100	0b0011	0b0001	0b010	HFGRTR2_EL2	Hypervisor Fine-Grained Read Trap Register 2
+0b11	0b100	0b0011	0b0001	0b011	HFGWTR2_EL2	Hypervisor Fine-Grained Write Trap Register 2
+0b11	0b100	0b0011	0b0001	0b111	HFGITR2_EL2	Hypervisor Fine-Grained Instruction Trap Register 2
+0b11	0b100	0b0011	0b0001	0b000	HDFGRTR2_EL2	Hypervisor Debug Fine-Grained Read Trap Register 2
+0b11	0b100	0b0011	0b0001	0b001	HDFGWTR2_EL2	Hypervisor Debug Fine-Grained Write Trap Register 2
+0b11	0b101	0b0001	0b0000	0b000	SCTLR_EL12	System Control Register (EL1) (EL2 alias)
+0b11	0b101	0b0001	0b0000	0b011	SCTLR2_EL12	System Control Register 2 (EL1) (EL2 alias)
+0b11	0b101	0b0001	0b0000	0b010	CPACR_EL12	Architectural Feature Access Control Register (EL2 alias)
+0b11	0b101	0b0001	0b0010	0b000	ZCR_EL12	SVE Control Register (EL1) (EL2 alias)
+0b11	0b101	0b0001	0b0010	0b001	TRFCR_EL12	Trace Filter Control Register (EL1) (EL2 alias)
+0b11	0b101	0b0010	0b0000	0b000	TTBR0_EL12	Translation Table Base Register 0 (EL1) (EL2 alias)
+0b11	0b101	0b0010	0b0000	0b001	TTBR1_EL12	Translation Table Base Register 1 (EL1) (EL2 alias)
+0b11	0b101	0b0010	0b0000	0b010	TCR_EL12	Translation Control Register (EL1) (EL2 alias)
+0b11	0b101	0b0010	0b0000	0b011	TCR2_EL12	Translation Control Register 2 (EL1) (EL2 alias)
+0b11	0b101	0b0100	0b0000	0b000	SPSR_EL12	Saved Program Status Register (EL1) (EL2 alias)
+0b11	0b101	0b0100	0b0000	0b001	ELR_EL12	Exception Link Register (EL1) (EL2 alias)
+0b11	0b101	0b0101	0b0001	0b000	AFSR0_EL12	Auxiliary Fault Status Register 0 (EL1) (EL2 alias)
+0b11	0b101	0b0101	0b0001	0b001	AFSR1_EL12	Auxiliary Fault Status Register 1 (EL1) (EL2 alias)
+0b11	0b101	0b0101	0b0010	0b000	ESR_EL12	Exception Syndrome Register (EL1) (EL2 alias)
+0b11	0b101	0b0110	0b0000	0b000	FAR_EL12	Fault Address Register (EL1) (EL2 alias)
+0b11	0b101	0b1010	0b0010	0b000	MAIR_EL12	Memory Attribute Indirection Register (EL1) (EL2 alias)
+0b11	0b101	0b1010	0b0010	0b010	PIRE0_EL12	Permission Indirection Register 0 (EL1) (EL2 alias)
+0b11	0b101	0b1010	0b0010	0b011	PIR_EL12	Permission Indirection Register 1 (EL1) (EL2 alias)
+0b11	0b101	0b1010	0b0010	0b100	POR_EL12	Permission Overlay Register 1 (EL1) (EL2 alias)
+0b11	0b101	0b1010	0b0011	0b000	AMAIR_EL12	Auxiliary Memory Attribute Indirection Register (EL1) (EL2 alias)
+0b11	0b101	0b1100	0b0000	0b000	VBAR_EL12	Vector Base Address Register (EL1) (EL2 alias)
+0b11	0b101	0b1101	0b0000	0b001	CONTEXTIDR_EL12	Context ID Register (EL1) (EL2 alias)
+0b11	0b101	0b1110	0b0001	0b000	CNTKCTL_EL12	Counter-timer Kernel Control Register (EL2 alias)
+0b11	0b101	0b1110	0b0010	0b000	CNTP_TVAL_EL02	Counter-timer Physical Timer TimerValue Register (EL2 alias)
+0b11	0b101	0b1110	0b0010	0b001	CNTP_CTL_EL02	Counter-timer Physical Timer Control Register (EL2 alias)
+0b11	0b101	0b1110	0b0010	0b010	CNTP_CVAL_EL02	Counter-timer Physical Timer CompareValue Register (EL2 alias)
+0b11	0b101	0b1110	0b0011	0b000	CNTV_TVAL_EL02	Counter-timer Virtual Timer TimerValue Register (EL2 alias)
+0b11	0b101	0b1110	0b0011	0b001	CNTV_CTL_EL02	Counter-timer Virtual Timer Control Register (EL2 alias)
+0b11	0b101	0b1110	0b0011	0b010	CNTV_CVAL_EL02	Counter-timer Virtual Timer CompareValue Register (EL2 alias)
