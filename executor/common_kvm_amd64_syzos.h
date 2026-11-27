@@ -36,6 +36,7 @@ typedef enum {
 	SYZOS_API_NESTED_VMRESUME = 304,
 	SYZOS_API_NESTED_LOAD_SYZOS = 310,
 	SYZOS_API_NESTED_SET_STATE_PAGES = 320,
+	SYZOS_API_NESTED_MAP_PAGES = 321,
 	SYZOS_API_NESTED_INTEL_VMWRITE_MASK = 340,
 	SYZOS_API_NESTED_INTEL_MSR_LIST_ADD = 341,
 	SYZOS_API_NESTED_INTEL_INVEPT = 342,
@@ -359,6 +360,8 @@ struct syzos_boot_args {
 struct syzos_globals {
 	uint64 alloc_offset;
 	uint64 total_size;
+	uint64 reserved_unused_end;
+	uint32 unused_lock;
 	uint64 text_sizes[KVM_MAX_VCPU];
 	struct l2_guest_regs l2_ctx[KVM_MAX_VCPU][KVM_MAX_L2_VMS];
 	uint64 active_vm_id[KVM_MAX_VCPU];
@@ -409,6 +412,7 @@ GUEST_CODE static void guest_handle_nested_create_vm(struct api_call_1* cmd, uin
 GUEST_CODE static void guest_handle_nested_load_code(struct api_call_nested_load_code* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_load_syzos(struct api_call_nested_load_syzos* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_set_state_pages(struct api_call_3* cmd, uint64 cpu_id);
+GUEST_CODE static void guest_handle_nested_map_pages(struct api_call_5* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_vmlaunch(struct api_call_1* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_vmresume(struct api_call_1* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_intel_vmwrite_mask(struct api_call_5* cmd, uint64 cpu_id);
@@ -625,6 +629,9 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_NESTED_SET_STATE_PAGES) {
 			// Mutate nested state pages (APIC access, vAPIC, MSRPM, IOPM, PI desc, PML).
 			guest_handle_nested_set_state_pages((struct api_call_3*)cmd, cpu);
+		} else if (call == SYZOS_API_NESTED_MAP_PAGES) {
+			// Map L2 guest physical pages (4 KiB or 2 MiB) with custom permissions.
+			guest_handle_nested_map_pages((struct api_call_5*)cmd, cpu);
 		} else if (call == SYZOS_API_NESTED_VMLAUNCH) {
 			// Launch the nested VM.
 			guest_handle_nested_vmlaunch((struct api_call_1*)cmd, cpu);
@@ -725,7 +732,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 		return sizeof(struct api_call_3);
 	if ((call == SYZOS_API_NESTED_INTEL_MSR_LIST_ADD) || (call == SYZOS_API_NESTED_AMD_SET_INTERCEPT))
 		return sizeof(struct api_call_4);
-	if ((call == SYZOS_API_NESTED_INTEL_VMWRITE_MASK) ||
+	if ((call == SYZOS_API_NESTED_MAP_PAGES) ||
+	    (call == SYZOS_API_NESTED_INTEL_VMWRITE_MASK) ||
 	    (call == SYZOS_API_NESTED_INTEL_EVMCS_WRITE_MASK) ||
 	    (call == SYZOS_API_NESTED_AMD_VMCB_WRITE_MASK) ||
 	    (call == SYZOS_API_NESTED_AMD_INJECT_EVENT))
@@ -1499,67 +1507,119 @@ GUEST_CODE static uint64 get_unused_memory_size()
 	return 0;
 }
 
-// Allocate a page from the X86_SYZOS_ADDR_UNUSED region using a non-reclaiming bump allocator.
+GUEST_CODE static void unused_lock_acquire(volatile struct syzos_globals* globals)
+{
+	while (__atomic_exchange_n(&globals->unused_lock, 1, __ATOMIC_ACQUIRE) != 0)
+		asm volatile("pause");
+}
+
+GUEST_CODE static void unused_lock_release(volatile struct syzos_globals* globals)
+{
+	__atomic_store_n(&globals->unused_lock, 0, __ATOMIC_RELEASE);
+}
+
+GUEST_CODE static uint64 get_unused_total_size(volatile struct syzos_globals* globals)
+{
+	if (globals->total_size == 0)
+		globals->total_size = get_unused_memory_size();
+	return globals->total_size;
+}
+
+// Allocate a page from the top of X86_SYZOS_ADDR_UNUSED downward using a non-reclaiming bump
+// allocator, keeping low 2 MiB-aligned UNUSED memory available for explicit nested mappings.
 GUEST_CODE static uint64 guest_alloc_page()
 {
 	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
-
-	// Lazy initialization of total_size using CAS to prevent races.
-	if (globals->total_size == 0) {
-		uint64 size = get_unused_memory_size();
-		// Attempt to swap 0 with the calculated size.
-		// If another CPU beat us to it, this does nothing (which is fine).
-		__sync_val_compare_and_swap(&globals->total_size, 0, size);
+	unused_lock_acquire(globals);
+	uint64 total = get_unused_total_size(globals);
+	uint64 ptr = 0;
+	if (total >= KVM_PAGE_SIZE && globals->alloc_offset <= total - KVM_PAGE_SIZE) {
+		uint64 cand = X86_SYZOS_ADDR_UNUSED + (total - globals->alloc_offset - KVM_PAGE_SIZE);
+		if (cand >= globals->reserved_unused_end) {
+			globals->alloc_offset += KVM_PAGE_SIZE;
+			ptr = cand;
+		}
 	}
-
-	// Atomic fetch-and-add to reserve space.
-	uint64 offset = __sync_fetch_and_add(&globals->alloc_offset, KVM_PAGE_SIZE);
-
-	if (offset >= globals->total_size)
+	unused_lock_release(globals);
+	if (!ptr)
 		guest_fatal(UEXIT_ASSERT);
 
-	uint64 ptr = X86_SYZOS_ADDR_UNUSED + offset;
 	guest_memset((void*)ptr, 0, KVM_PAGE_SIZE);
 	return ptr;
 }
 
-// Helper to map a page in L2's EPT/NPT.
-GUEST_CODE static void l2_map_page(uint64 cpu_id, uint64 vm_id, uint64 gpa, uint64 host_pa, uint64 flags)
+#define L2_PA_MASK GENMASK_ULL(51, 12)
+#define L2_2M_PA_MASK GENMASK_ULL(51, 21)
+#define L2_1G_PA_MASK GENMASK_ULL(51, 30)
+
+GUEST_CODE static inline bool l2_entry_present(uint64 entry, cpu_vendor_id vendor)
 {
-	// Page table root (PML4).
+	if (vendor == CPU_VENDOR_INTEL)
+		return (entry & EPT_RWX_MASK) != 0;
+	return (entry & X86_PDE64_PRESENT) != 0;
+}
+
+GUEST_CODE static uint64 l2_walk_to_pd(uint64 cpu_id, uint64 vm_id, uint64 gpa, cpu_vendor_id vendor)
+{
 	uint64 pml4_addr = X86_SYZOS_ADDR_VM_PGTABLE(cpu_id, vm_id);
 	volatile uint64* pml4 = (volatile uint64*)pml4_addr;
-
-	// Allocate Level 4 entries.
 	uint64 pml4_idx = (gpa >> 39) & 0x1FF;
-	if (!(pml4[pml4_idx] & X86_PDE64_PRESENT)) {
+	if (!l2_entry_present(pml4[pml4_idx], vendor)) {
 		uint64 page = guest_alloc_page();
 		pml4[pml4_idx] = page | X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_USER;
 	}
 
-	// Allocate Level 3 entries.
-	volatile uint64* pdpt = (volatile uint64*)(pml4[pml4_idx] & ~0xFFF);
+	volatile uint64* pdpt = (volatile uint64*)(pml4[pml4_idx] & L2_PA_MASK);
 	uint64 pdpt_idx = (gpa >> 30) & 0x1FF;
-	if (!(pdpt[pdpt_idx] & X86_PDE64_PRESENT)) {
+	if (!l2_entry_present(pdpt[pdpt_idx], vendor)) {
 		uint64 page = guest_alloc_page();
 		pdpt[pdpt_idx] = page | X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_USER;
-	}
+	} else if (pdpt[pdpt_idx] & X86_PDE64_PS)
+		return 0;
 
-	// Allocate Level 2 entries.
-	volatile uint64* pd = (volatile uint64*)(pdpt[pdpt_idx] & ~0xFFF);
+	return pdpt[pdpt_idx] & L2_PA_MASK;
+}
+
+// Helper to map a 4 KiB page in L2's EPT/NPT, splitting an existing 2 MiB PDE if necessary.
+GUEST_CODE static void l2_map_page(cpu_vendor_id vendor, uint64 cpu_id, uint64 vm_id,
+				   uint64 gpa, uint64 host_pa, uint64 flags, bool overwrite)
+{
+	uint64 pd_addr = l2_walk_to_pd(cpu_id, vm_id, gpa, vendor);
+	if (!pd_addr)
+		return;
+	volatile uint64* pd = (volatile uint64*)pd_addr;
+
 	uint64 pd_idx = (gpa >> 21) & 0x1FF;
-	if (!(pd[pd_idx] & X86_PDE64_PRESENT)) {
+	if (!l2_entry_present(pd[pd_idx], vendor)) {
 		uint64 page = guest_alloc_page();
 		pd[pd_idx] = page | X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_USER;
+	} else if (pd[pd_idx] & X86_PDE64_PS) {
+		uint64 old_pde = pd[pd_idx];
+		uint64 base_pa = old_pde & L2_2M_PA_MASK;
+		uint64 split_flags = (old_pde & (GENMASK_ULL(63, 52) | 0xFFFULL)) & ~X86_PDE64_PS;
+		uint64 pt_page = guest_alloc_page();
+		volatile uint64* new_pt = (volatile uint64*)pt_page;
+		for (uint64 i = 0; i < 512; i++)
+			new_pt[i] = (base_pa + i * KVM_PAGE_SIZE) | split_flags;
+		pd[pd_idx] = pt_page | X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_USER;
 	}
 
-	// Update Level 1 (PT).
-	volatile uint64* pt = (volatile uint64*)(pd[pd_idx] & ~0xFFF);
+	volatile uint64* pt = (volatile uint64*)(pd[pd_idx] & L2_PA_MASK);
 	uint64 pt_idx = (gpa >> 12) & 0x1FF;
+	if (overwrite || !l2_entry_present(pt[pt_idx], vendor))
+		pt[pt_idx] = l2_entry_present(flags, vendor) ? ((host_pa & L2_PA_MASK) | flags) : 0;
+}
 
-	// Map if not present.
-	if (!(pt[pt_idx] & X86_PDE64_PRESENT))
-		pt[pt_idx] = (host_pa & ~0xFFF) | flags;
+// Helper to map a 2 MiB hugepage in L2's EPT/NPT.
+GUEST_CODE static void l2_map_huge_page(cpu_vendor_id vendor, uint64 cpu_id, uint64 vm_id,
+					uint64 gpa, uint64 host_pa, uint64 flags)
+{
+	uint64 pd_addr = l2_walk_to_pd(cpu_id, vm_id, gpa, vendor);
+	if (!pd_addr)
+		return;
+	volatile uint64* pd = (volatile uint64*)pd_addr;
+	uint64 pd_idx = (gpa >> 21) & 0x1FF;
+	pd[pd_idx] = l2_entry_present(flags, vendor) ? ((host_pa & L2_2M_PA_MASK) | flags | X86_PDE64_PS) : 0;
 }
 
 // Allocate the globals page of an L2 VM, see setup_l2_page_tables().
@@ -1628,7 +1688,7 @@ GUEST_CODE static noinline void setup_l2_page_tables(cpu_vendor_id vendor, uint6
 				// The L2 guest is transient and does not need duplicates of L1's GDT/IDT/TSS/Heap.
 				backing = gpa;
 			}
-			l2_map_page(cpu_id, vm_id, gpa, backing, flags);
+			l2_map_page(vendor, cpu_id, vm_id, gpa, backing, flags, false);
 		}
 	}
 }
@@ -2269,28 +2329,33 @@ guest_handle_nested_create_vm(struct api_call_1* cmd, uint64 cpu_id)
 
 GUEST_CODE static uint64 l2_gpa_to_pa(uint64 cpu_id, uint64 vm_id, uint64 gpa)
 {
+	cpu_vendor_id vendor = get_cpu_vendor();
 	uint64 pml4_addr = X86_SYZOS_ADDR_VM_PGTABLE(cpu_id, vm_id);
 	volatile uint64* pml4 = (volatile uint64*)pml4_addr;
-	uint64 pml4_idx = (gpa >> 39) & 0x1FF;
-	if (!(pml4[pml4_idx] & X86_PDE64_PRESENT))
+	uint64 pml4e = pml4[(gpa >> 39) & 0x1FF];
+	if (!l2_entry_present(pml4e, vendor))
 		return 0;
 
-	volatile uint64* pdpt = (volatile uint64*)(pml4[pml4_idx] & ~0xFFF);
-	uint64 pdpt_idx = (gpa >> 30) & 0x1FF;
-	if (!(pdpt[pdpt_idx] & X86_PDE64_PRESENT))
+	volatile uint64* pdpt = (volatile uint64*)(pml4e & L2_PA_MASK);
+	uint64 pdpte = pdpt[(gpa >> 30) & 0x1FF];
+	if (!l2_entry_present(pdpte, vendor))
+		return 0;
+	if (pdpte & X86_PDE64_PS)
+		return (pdpte & L2_1G_PA_MASK) + (gpa & ((1ULL << 30) - 1));
+
+	volatile uint64* pd = (volatile uint64*)(pdpte & L2_PA_MASK);
+	uint64 pde = pd[(gpa >> 21) & 0x1FF];
+	if (!l2_entry_present(pde, vendor))
+		return 0;
+	if (pde & X86_PDE64_PS)
+		return (pde & L2_2M_PA_MASK) + (gpa & (SZ_2M - 1));
+
+	volatile uint64* pt = (volatile uint64*)(pde & L2_PA_MASK);
+	uint64 pte = pt[(gpa >> 12) & 0x1FF];
+	if (!l2_entry_present(pte, vendor))
 		return 0;
 
-	volatile uint64* pd = (volatile uint64*)(pdpt[pdpt_idx] & ~0xFFF);
-	uint64 pd_idx = (gpa >> 21) & 0x1FF;
-	if (!(pd[pd_idx] & X86_PDE64_PRESENT))
-		return 0;
-
-	volatile uint64* pt = (volatile uint64*)(pd[pd_idx] & ~0xFFF);
-	uint64 pt_idx = (gpa >> 12) & 0x1FF;
-	if (!(pt[pt_idx] & X86_PDE64_PRESENT))
-		return 0;
-
-	return (pt[pt_idx] & ~0xFFF) + (gpa & 0xFFF);
+	return (pte & L2_PA_MASK) + (gpa & 0xFFF);
 }
 
 GUEST_CODE static noinline void
@@ -2768,6 +2833,64 @@ guest_handle_nested_set_state_pages(struct api_call_3* cmd, uint64 cpu_id)
 		nested_set_state_pages_intel(cpu_id, vm_id, page_type, addr);
 	} else {
 		nested_set_state_pages_amd(cpu_id, vm_id, page_type, addr);
+	}
+}
+
+GUEST_CODE static noinline void
+guest_handle_nested_map_pages(struct api_call_5* cmd, uint64 cpu_id)
+{
+	uint64 vm_id = cmd->args[0];
+	uint64 l2_gpa = cmd->args[1];
+	uint64 backing_gpa = cmd->args[2];
+	uint64 size = cmd->args[3];
+	uint64 flags = cmd->args[4];
+
+	if (!nested_vm_id_valid(vm_id))
+		return;
+
+	bool is_huge = (flags & X86_PDE64_PS) != 0;
+	uint64 page_size = is_huge ? SZ_2M : KVM_PAGE_SIZE;
+	uint64 page_mask = page_size - 1;
+	if ((l2_gpa & page_mask) || (backing_gpa & page_mask) ||
+	    size == 0 || (size & page_mask))
+		return;
+	if (size > ~0ULL - l2_gpa || size > ~0ULL - backing_gpa)
+		return;
+
+	// Keep L1/L2 private structures below X86_SYZOS_ADDR_UNUSED and IOAPIC above protected.
+	uint64 l2_end = l2_gpa + size;
+	if (l2_gpa < X86_SYZOS_ADDR_UNUSED || l2_end > X86_SYZOS_ADDR_IOAPIC)
+		return;
+
+	uint64 backing_end = backing_gpa + size;
+	if (backing_gpa < X86_SYZOS_ADDR_UNUSED)
+		return;
+
+	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
+	unused_lock_acquire(globals);
+	uint64 total = get_unused_total_size(globals);
+	bool ok = total >= page_size && total <= ~0ULL - X86_SYZOS_ADDR_UNUSED &&
+		  backing_end <= X86_SYZOS_ADDR_UNUSED + total &&
+		  globals->alloc_offset <= total &&
+		  backing_end <= X86_SYZOS_ADDR_UNUSED + (total - globals->alloc_offset);
+	if (ok && globals->reserved_unused_end < backing_end)
+		globals->reserved_unused_end = backing_end;
+	unused_lock_release(globals);
+	if (!ok)
+		return;
+
+	cpu_vendor_id vendor = get_cpu_vendor();
+	uint64 entry_flags = 0;
+	if (vendor == CPU_VENDOR_INTEL)
+		entry_flags = flags & 0x37FULL;
+	else
+		entry_flags = (flags & 0x7ULL) | (flags & (1ULL << 63));
+
+	for (uint64 off = 0; off < size; off += page_size) {
+		if (is_huge)
+			l2_map_huge_page(vendor, cpu_id, vm_id, l2_gpa + off, backing_gpa + off, entry_flags);
+		else
+			l2_map_page(vendor, cpu_id, vm_id, l2_gpa + off, backing_gpa + off, entry_flags, true);
 	}
 }
 

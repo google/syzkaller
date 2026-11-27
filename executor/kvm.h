@@ -238,6 +238,10 @@
 #define X86_PDE64_G (1ULL << 8)
 
 // Intel-specific EPT Flags.
+#define EPT_READ 1ULL
+#define EPT_WRITE (1ULL << 1)
+#define EPT_EXEC (1ULL << 2)
+#define EPT_RWX_MASK (EPT_READ | EPT_WRITE | EPT_EXEC)
 #define EPT_MEMTYPE_WB (6ULL << 3)
 #define EPT_ACCESSED (1ULL << 8)
 #define EPT_DIRTY (1ULL << 9)
@@ -643,6 +647,7 @@
 #define KVM_GUEST_MEM_SIZE (KVM_GUEST_PAGES * KVM_PAGE_SIZE)
 #define SZ_4K 0x00001000
 #define SZ_64K 0x00010000
+#define SZ_2M 0x00200000ULL
 #define GENMASK_ULL(h, l)                   \
 	(((~0ULL) - (1ULL << (l)) + 1ULL) & \
 	 (~0ULL >> (63 - (h))))
