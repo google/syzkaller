@@ -2510,10 +2510,11 @@ guest_run_amd_vm(uint64 cpu_id, uint64 vm_id)
 
 		// 4. Load L2 GPRs from storage.
 		mov %[l2_regs], %%rax
-		// Sync RAX to VMCB (guest RAX).
-		mov 0(%%rax), %%rbx
-		mov %[vmcb_addr], %%rcx
-		mov %%rbx, 0x5f8(%%rcx)
+		// Sync RAX to VMCB (guest RAX). Use rdx (clobbered) and 48(rsp) (pushed vmcb_addr)
+		// because the compiler may allocate %[vmcb_addr] or %[l2_regs] in rbx.
+		mov 0(%%rax), %%rdx
+		mov 48(%%rsp), %%rcx
+		mov %%rdx, 0x5f8(%%rcx)
 
 		mov 8(%%rax), %%rbx
 		mov 16(%%rax), %%rcx
