@@ -60,6 +60,9 @@ static int setup_vm(int vmfd, void* host_mem, size_t mem_size, void** text_slot)
 		errno = EINVAL;
 		return -1;
 	}
+	// Clear host-supplied memory so stale usermem contents (stacks, scratch, ITS tables, tail pages)
+	// do not leak across calls or restarts.
+	memset(host_mem, 0, mem_size);
 	struct addr_size allocator = {.addr = host_mem, .size = mem_size};
 	int slot = 0; // Slot numbers do not matter, they just have to be different.
 
