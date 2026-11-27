@@ -1780,8 +1780,8 @@ nested_vm_exit_handler_intel(struct l2_guest_regs* regs)
 {
 	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
 	// Recover cpu_id from the stack. It was pushed before L1 registers.
-	// Stack: [cpu_id] [launch] [L1 GPRs x6] [L2 GPRs x15]
-	// Index: 22       21       15..20        0..14
+	// Stack: [RFLAGS] [cpu_id] [launch] [L1 GPRs x6] [L2 GPRs x15]
+	// Index: 23       22       21       15..20        0..14
 	// regs points to the start of L2 GPRs.
 	uint64 cpu_id = *(uint64*)((char*)regs + sizeof(struct l2_guest_regs) + 7 * 8);
 	uint64 vm_id = globals->active_vm_id[cpu_id];
@@ -1872,8 +1872,9 @@ __attribute__((naked)) GUEST_CODE static void nested_vm_exit_handler_intel_asm(v
       // 3. Discard launch flag and cpu_id.
       add $16, %%rsp
 
-      // 4. Restore Red Zone.
-      add $128, %%rsp
+      // 4. Restore L1 RFLAGS and Red Zone without clobbering flags.
+      popfq
+      lea 128(%%rsp), %%rsp
 
       // Jump to L1 main flow
       jmp after_vmentry_label
@@ -2374,11 +2375,14 @@ guest_handle_nested_vmentry_intel(uint64 vm_id, uint64 cpu_id, bool is_launch)
 		// 1. Red Zone protection.
 		sub $128, %%rsp
 
-		// 2. Stack Passthrough for Exit Handler.
+		// 2. Save L1 RFLAGS (Intel VM-Exit clears RFLAGS to 0x2, disabling IF).
+		pushfq
+
+		// 3. Stack Passthrough for Exit Handler.
 		push %[cpu_id]
 		push %[launch]
 
-		// 3. Save L1 callee-saved registers.
+		// 4. Save L1 callee-saved registers.
 		push %%rbx
 		push %%rbp
 		push %%r12
@@ -2445,8 +2449,9 @@ guest_handle_nested_vmentry_intel(uint64 vm_id, uint64 cpu_id, bool is_launch)
 		pop %%rbx
 		// pop launch and cpu_id
 		add $16, %%rsp
-		// restore Red Zone
-		add $128, %%rsp
+		// restore L1 RFLAGS and Red Zone without clobbering flags.
+		popfq
+		lea 128(%%rsp), %%rsp
 		jmp 3f
 
 		// 8. Success path (L2 Exit).
