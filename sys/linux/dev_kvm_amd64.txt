@@ -54,6 +54,11 @@ syzos_api_code$x86 {
 	ret	const[0xc3, int8]
 } [packed]
 
+syzos_api_smm_load_code {
+	insns	text[x86_16]
+	rsm	const[0xaa0f, int16]
+} [packed]
+
 type syzos_api$x86[NUM, PAYLOAD] {
 	call	const[NUM, int64]
 	size	bytesize[parent, int64]
@@ -296,6 +301,7 @@ syzos_api_call$x86 [
 	in_dx				syzos_api$x86[105, syzos_api_in_dx]
 	out_dx				syzos_api$x86[106, syzos_api_out_dx]
 	memwrite			syzos_api$x86[110, syzos_api_memwrite$x86]
+	smm_load_code			syzos_api$x86[120, syzos_api_smm_load_code]
 	set_irq_handler			syzos_api$x86[200, syzos_api_set_irq_handler]
 	enable_nested			syzos_api$x86[300, const[0, intptr]]
 	nested_create_vm		syzos_api$x86[301, syzos_api_vm_id]

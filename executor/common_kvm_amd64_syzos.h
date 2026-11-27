@@ -27,6 +27,7 @@ typedef enum {
 	SYZOS_API_IN_DX = 105,
 	SYZOS_API_OUT_DX = 106,
 	SYZOS_API_MEMWRITE = 110,
+	SYZOS_API_SMM_LOAD_CODE = 120,
 	SYZOS_API_SET_IRQ_HANDLER = 200,
 	SYZOS_API_ENABLE_NESTED = 300,
 	SYZOS_API_NESTED_CREATE_VM = 301,
@@ -99,6 +100,11 @@ struct api_call_uexit {
 };
 
 struct api_call_code {
+	struct api_call_header header;
+	uint8 insns[];
+};
+
+struct api_call_smm_load_code {
 	struct api_call_header header;
 	uint8 insns[];
 };
@@ -385,6 +391,7 @@ GUEST_CODE void nested_vm_exit_handler_amd(uint64 exit_reason, struct l2_guest_r
 }
 #endif
 GUEST_CODE static void guest_fatal(uint64 exit_code) __attribute__((noreturn));
+GUEST_CODE static void guest_memcpy(void* dst, void* src, int size);
 GUEST_CODE static uint64 api_call_min_size(uint64 call_id);
 GUEST_CODE static void guest_execute_code(uint8* insns, uint64 size);
 GUEST_CODE static void guest_handle_cpuid(uint32 eax, uint32 ecx);
@@ -395,6 +402,7 @@ GUEST_CODE static void guest_handle_wr_drn(struct api_call_2* cmd);
 GUEST_CODE static void guest_handle_in_dx(struct api_call_2* cmd);
 GUEST_CODE static void guest_handle_out_dx(struct api_call_3* cmd);
 GUEST_CODE static void guest_handle_memwrite(struct api_call_memwrite* cmd);
+GUEST_CODE static void guest_handle_smm_load_code(struct api_call_smm_load_code* cmd);
 GUEST_CODE static void guest_handle_set_irq_handler(struct api_call_2* cmd);
 GUEST_CODE static void guest_handle_enable_nested(struct api_call_1* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_create_vm(struct api_call_1* cmd, uint64 cpu_id);
@@ -596,6 +604,9 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_MEMWRITE) {
 			// Write data to a guest memory address.
 			guest_handle_memwrite((struct api_call_memwrite*)cmd);
+		} else if (call == SYZOS_API_SMM_LOAD_CODE) {
+			// Load 16-bit SMM code into SMRAM.
+			guest_handle_smm_load_code((struct api_call_smm_load_code*)cmd);
 		} else if (call == SYZOS_API_SET_IRQ_HANDLER) {
 			// Set the handler for a particular IRQ.
 			guest_handle_set_irq_handler((struct api_call_2*)cmd);
@@ -719,8 +730,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	    (call == SYZOS_API_NESTED_AMD_VMCB_WRITE_MASK) ||
 	    (call == SYZOS_API_NESTED_AMD_INJECT_EVENT))
 		return sizeof(struct api_call_5);
-	// SYZOS_API_CODE, SYZOS_API_NESTED_AMD_STGI and SYZOS_API_NESTED_AMD_CLGI have no fixed
-	// arguments.
+	// SYZOS_API_CODE, SYZOS_API_SMM_LOAD_CODE, SYZOS_API_NESTED_AMD_STGI and
+	// SYZOS_API_NESTED_AMD_CLGI have no fixed arguments.
 	return sizeof(struct api_call_header);
 }
 
@@ -976,6 +987,23 @@ GUEST_CODE static noinline void guest_handle_memwrite(struct api_call_memwrite* 
 		    : "xmm0", "memory");
 		return;
 	}
+}
+
+// Load 16-bit SMM code at the default SMBASE + 0x8000 entry point and terminate it with RSM.
+// KVM blocks guest access to MSR_IA32_SMBASE (#GP unless host-initiated), so keep writes
+// bounded to the code region below the 0xfe00 state-save area within X86_SYZOS_ADDR_SMRAM.
+GUEST_CODE static noinline void guest_handle_smm_load_code(struct api_call_smm_load_code* cmd)
+{
+	uint64 code_size = 0;
+	if (cmd->header.size > sizeof(struct api_call_header))
+		code_size = cmd->header.size - sizeof(struct api_call_header);
+	if (code_size > X86_SYZOS_SMM_MAX_CODE_SIZE)
+		code_size = X86_SYZOS_SMM_MAX_CODE_SIZE;
+	volatile uint8* entry =
+	    (volatile uint8*)(X86_SYZOS_ADDR_SMRAM + X86_SYZOS_SMM_ENTRY_OFFSET);
+	guest_memcpy((void*)entry, (void*)cmd->insns, (int)code_size);
+	entry[code_size] = 0x0f;
+	entry[code_size + 1] = 0xaa;
 }
 
 // See https://wiki.osdev.org/Interrupt_Descriptor_Table#Gate_Descriptor_2.
