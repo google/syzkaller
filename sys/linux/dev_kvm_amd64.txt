@@ -268,6 +268,21 @@ syzos_api_nested_set_state_pages {
 	addr		syz_nested_page_addr
 }
 
+# EPT/NPT mapping flags: bits 0-2 = R/W/X (Intel) or Present/Write/User (AMD),
+# bits 5:3 = Intel EPT memory type (0=UC, 6=WB), bit 6 = EPT IPAT,
+# bit 7 = large 2 MiB page (X86_PDE64_PS), bits 8-9 = Accessed/Dirty.
+nested_map_flags = 0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x100, 0x200
+nested_map_sizes = 0x1000, 0x2000, 0x10000, 0x200000
+nested_map_addrs = 0x1000000, 0x1001000, 0x1100000, 0x1200000, 0x1201000, 0x1202000, 0x2000000, 0x50000, 0x17f000, 0xfec00000
+
+syzos_api_nested_map_pages {
+	vm_id	syzos_api_vm_id
+	l2_gpa	flags[nested_map_addrs, int64]
+	backing	flags[nested_map_addrs, int64]
+	size	flags[nested_map_sizes, int64]
+	flags	flags[nested_map_flags, int64]
+}
+
 syzos_api_nested_amd_invlpga {
 	addr	flags[kvm_guest_addrs, int64]
 	asid	int64[0:65535]
@@ -310,6 +325,7 @@ syzos_api_call$x86 [
 	nested_vmresume			syzos_api$x86[304, syzos_api_vm_id]
 	nested_load_syzos		syzos_api$x86[310, syzos_api_nested_load_syzos]
 	nested_set_state_pages		syzos_api$x86[320, syzos_api_nested_set_state_pages]
+	nested_map_pages		syzos_api$x86[321, syzos_api_nested_map_pages]
 	nested_intel_vmwrite_mask	syzos_api$x86[340, syzos_api_nested_intel_vmwrite_mask]
 	nested_intel_msr_list_add	syzos_api$x86[341, syzos_api_nested_intel_msr_list_add]
 	nested_intel_invept		syzos_api$x86[342, syzos_api_nested_intel_invept]
