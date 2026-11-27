@@ -102,8 +102,95 @@ typedef enum {
 // (0-15) in the low byte.
 #define UEXIT_EXCEPTION(vector) (0xe2ec0000ULL | (vector))
 
+// Early assembly entry point that configures and enables the identity-mapped Stage-1 MMU
+// before any C stack accesses occur, preserving x0 (size) and x1 (cpu) for guest_main().
+__attribute__((used))
+GUEST_CODE static void
+guest_start_fn(void)
+{
+#if ARM64_ADDR_PT_BASE != 0xfff00000ULL || ARM64_MAIR_VALUE != 0xff00ULL
+#error "guest_start assumes ARM64_ADDR_PT_BASE == 0xfff00000 and ARM64_MAIR_VALUE == 0xff00"
+#endif
+	asm volatile(
+	    R"(.global guest_start
+	       guest_start:
+	       movz x2, #0xfff0, lsl #16
+	       movz x3, #0xff00
+
+	       // Cap PARange at 5 (48-bit IPA/PA).
+	       mrs x4, id_aa64mmfr0_el1
+	       and x4, x4, #0xf
+	       cmp x4, #5
+	       movz x5, #5
+	       csel x4, x5, x4, hi
+
+	       mrs x5, CurrentEL
+	       tbnz x5, #3, 1f
+
+	       // EL1 regime: T0SZ=25 (39-bit VA), WBWA inner/outer, ISH, 4KB granule, EPD1=1.
+	       msr ttbr0_el1, x2
+	       msr mair_el1, x3
+	       movz x5, #0x3519        // IRGN0=WBWA, ORGN0=WBWA, SH0=ISH, TG0=4KB, T0SZ=25
+	       orr x5, x5, #(1 << 23)  // EPD1 = 1 (disable TTBR1_EL1 walks)
+	       orr x5, x5, x4, lsl #32 // IPS = min(PARange, 48-bit)
+	       msr tcr_el1, x5
+	       isb
+	       tlbi vmalle1
+	       dsb sy
+	       isb
+	       mrs x2, sctlr_el1
+	       bic x2, x2, #(1 << 1)   // A = 0 (allow unaligned Normal RAM accesses)
+	       bic x2, x2, #(1 << 19)  // WXN = 0 (allow RWX ARM64_ADDR_SCRATCH_CODE)
+	       movz x3, #0x1005        // I | C | M
+	       orr x2, x2, x3
+	       msr sctlr_el1, x2
+	       isb
+	       b guest_main
+
+	       1:
+	       // EL2 regime: pick TCR_EL2 layout matching HCR_EL2.E2H (bit 34).
+	       msr ttbr0_el2, x2
+	       msr mair_el2, x3
+	       mrs x5, hcr_el2
+	       tbnz x5, #34, 2f
+
+	       // Non-VHE EL2 (E2H=0): bit 31 & bit 23 RES1, PS at bits [18:16].
+	       movz x5, #0x3519
+	       orr x5, x5, #(1 << 23)
+	       orr x5, x5, #(1 << 31)
+	       orr x5, x5, x4, lsl #16
+	       b 3f
+
+	       2:
+	       // VHE EL2 (E2H=1): same layout as TCR_EL1 with EPD1 (bit 23) and IPS at [34:32].
+	       movz x5, #0x3519
+	       orr x5, x5, #(1 << 23)
+	       orr x5, x5, x4, lsl #32
+
+	       3:
+	       msr tcr_el2, x5
+	       isb
+	       tlbi alle2
+	       dsb sy
+	       isb
+	       mrs x2, sctlr_el2
+	       bic x2, x2, #(1 << 1)   // A = 0
+	       bic x2, x2, #(1 << 19)  // WXN = 0
+	       movz x3, #0x1005        // I | C | M
+	       orr x2, x2, x3
+	       msr sctlr_el2, x2
+	       isb
+	       b guest_main)"
+	    :
+	    :
+	    : "memory");
+}
+
 // Main guest function that performs necessary setup and passes the control to the user-provided
 // payload.
+#ifdef __cplusplus
+extern "C" {
+#endif
 __attribute__((used))
 GUEST_CODE static void
 guest_main(uint64 size, uint64 cpu)
@@ -198,6 +285,9 @@ guest_main(uint64 size, uint64 cpu)
 	};
 	guest_uexit((uint64)-1);
 }
+#ifdef __cplusplus
+}
+#endif
 
 // Return the minimum size of a command: the header plus the fixed-size arguments of the call.
 // This must match the descriptions of the calls in sys/linux/dev_kvm_arm64.txt.
@@ -937,7 +1027,7 @@ one_exception_handler_fn()
 	       csel x1, x1, xzr, lo
 	       add x1, x1, #1
 	       lsl x1, x1, #12
-	       # Compute (EL1_or_EL2_stack_bottom - 128) + (cpu_id + 1) * 4KB across EL1/EL2.
+	       # Compute (EL1_or_EL2_stack_bottom - 128) + (cpu_id + 1) * 4KB cleanly across EL1/EL2.
 	       movz x2, #0x0f80
 	       movz x3, #0x7f80
 	       mrs x4, CurrentEL

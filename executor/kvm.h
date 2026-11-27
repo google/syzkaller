@@ -678,6 +678,24 @@
 // EL2 stacks, one page per vCPU (KVM_MAX_VCPU pages), used when KVM_ARM_VCPU_HAS_EL2 is enabled.
 #define ARM64_ADDR_EL2_STACK_BOTTOM 0xffff8000ULL
 #define ARM64_ADDR_EL2_STACK(cpu) (ARM64_ADDR_EL2_STACK_BOTTOM + ((cpu) + 1) * KVM_PAGE_SIZE - 128)
+// Identity-mapped Stage-1 page tables (10 pages: L1, two L2 tables, seven L3 tables).
+#define ARM64_ADDR_PT_BASE 0xfff00000ULL
+#define ARM64_PT_PAGES 10
+
+// Stage-1 translation table descriptor flags (4KB granule).
+#define ARM64_PTE_TYPE_TABLE (3ULL << 0)
+#define ARM64_PTE_TYPE_PAGE (3ULL << 0)
+#define ARM64_PTE_ATTRINDX(idx) ((uint64)(idx) << 2)
+#define ARM64_PTE_RDONLY (1ULL << 7) // AP[2]: 1 = read-only, 0 = read/write (with AP[1] = 0).
+#define ARM64_PTE_SHARED (3ULL << 8) // Inner Shareable (SH[1:0] = 0b11).
+#define ARM64_PTE_AF (1ULL << 10) // Access Flag.
+#define ARM64_PTE_PXN (1ULL << 53) // Privileged Execute-Never (EL1&0 / EL2&0).
+#define ARM64_PTE_UXN (1ULL << 54) // Unprivileged Execute-Never (XN in EL2 E2H=0).
+
+// MAIR_ELx attributes: Attr0 = Device-nGnRnE (0x00), Attr1 = Normal WBWA (0xff).
+#define ARM64_MAIR_IDX_DEVICE 0
+#define ARM64_MAIR_IDX_NORMAL 1
+#define ARM64_MAIR_VALUE 0xff00ULL
 
 // GICv3 ITS tables.
 #define ITS_MAX_DEVICES 16
