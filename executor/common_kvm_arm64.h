@@ -14,6 +14,13 @@
 
 #if SYZ_EXECUTOR || __NR_syz_kvm_setup_cpu || __NR_syz_kvm_add_vcpu || __NR_syz_kvm_setup_syzos_vm
 #include "common_kvm_arm64_syzos.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern char guest_start[];
+#ifdef __cplusplus
+}
+#endif
 #endif
 
 #if SYZ_EXECUTOR || __NR_syz_kvm_setup_cpu || __NR_syz_kvm_add_vcpu
@@ -45,17 +52,108 @@ static void validate_guest_code(void* mem, size_t size)
 	}
 }
 
+#define ARM64_PT_GPA(page_idx) (ARM64_ADDR_PT_BASE + (uint64)(page_idx) * KVM_PAGE_SIZE)
+#define ARM64_L1_IDX(va) (((uint64)(va) >> 30) & 0x1ff)
+#define ARM64_L2_IDX(va) (((uint64)(va) >> 21) & 0x1ff)
+#define ARM64_L3_IDX(va) (((uint64)(va) >> 12) & 0x1ff)
+
+static void arm64_map_l3_range(uint64* l3, uint64 start, uint64 size, uint64 attrs)
+{
+	for (uint64 off = 0; off + KVM_PAGE_SIZE <= size; off += KVM_PAGE_SIZE) {
+		uint64 pa = start + off;
+		l3[ARM64_L3_IDX(pa)] = pa | attrs;
+	}
+}
+
+// Build an identity-mapped 4KB-granule 39-bit Stage-1 table across the 10 preallocated PT pages:
+// - page 0: L1 (entries 0 for [0..1GiB), 3 for [3..4GiB))
+// - pages 1..2: L2 for [0..1GiB) and [3..4GiB)
+// - pages 3..4: L3 low RAM (up to 4 MiB total across two 2 MiB blocks)
+// - page 5: L3 GICv3 MMIO (GICD, GITS, GICR; Device-nGnRnE XN)
+// - page 6: L3 GICv3 ITS tables (Normal WBWA XN)
+// - page 7: L3 unmapped uexit IPA (Device-nGnRnE XN) + dirty-log pages (Normal WBWA XN)
+// - page 8: L3 guest code/executor ROX + dynamic @mrs/@msr scratch code RWX
+// - page 9: L3 page tables + per-vCPU EL1/EL2 stacks (Normal WBWA XN)
+static void setup_arm64_stage1_pt(void* pt_mem, size_t low_ram_size, size_t its_size)
+{
+	uint64* l1 = (uint64*)((uint8*)pt_mem + 0 * KVM_PAGE_SIZE);
+	uint64* l2_0 = (uint64*)((uint8*)pt_mem + 1 * KVM_PAGE_SIZE);
+	uint64* l2_3 = (uint64*)((uint8*)pt_mem + 2 * KVM_PAGE_SIZE);
+	uint64* l3_low0 = (uint64*)((uint8*)pt_mem + 3 * KVM_PAGE_SIZE);
+	uint64* l3_low1 = (uint64*)((uint8*)pt_mem + 4 * KVM_PAGE_SIZE);
+	uint64* l3_gic = (uint64*)((uint8*)pt_mem + 5 * KVM_PAGE_SIZE);
+	uint64* l3_its = (uint64*)((uint8*)pt_mem + 6 * KVM_PAGE_SIZE);
+	uint64* l3_exit = (uint64*)((uint8*)pt_mem + 7 * KVM_PAGE_SIZE);
+	uint64* l3_code = (uint64*)((uint8*)pt_mem + 8 * KVM_PAGE_SIZE);
+	uint64* l3_high = (uint64*)((uint8*)pt_mem + 9 * KVM_PAGE_SIZE);
+
+	// Use AP[2:1] = 0b00 (RW) or 0b10 (RO) with PXN=0/UXN=0 on executable pages so mappings
+	// work uniformly across EL1&0, EL2 (VHE E2H=1), and EL2 (E2H=0).
+	const uint64 dev_rw_xn = ARM64_PTE_TYPE_PAGE | ARM64_PTE_ATTRINDX(ARM64_MAIR_IDX_DEVICE) |
+				 ARM64_PTE_AF | ARM64_PTE_PXN | ARM64_PTE_UXN;
+	const uint64 norm_rw_xn = ARM64_PTE_TYPE_PAGE | ARM64_PTE_ATTRINDX(ARM64_MAIR_IDX_NORMAL) |
+				  ARM64_PTE_SHARED | ARM64_PTE_AF | ARM64_PTE_PXN | ARM64_PTE_UXN;
+	const uint64 norm_ro_x = ARM64_PTE_TYPE_PAGE | ARM64_PTE_ATTRINDX(ARM64_MAIR_IDX_NORMAL) |
+				 ARM64_PTE_SHARED | ARM64_PTE_AF | ARM64_PTE_RDONLY;
+	const uint64 norm_rw_x = ARM64_PTE_TYPE_PAGE | ARM64_PTE_ATTRINDX(ARM64_MAIR_IDX_NORMAL) |
+				 ARM64_PTE_SHARED | ARM64_PTE_AF;
+
+	l1[ARM64_L1_IDX(0x00000000ULL)] = ARM64_PT_GPA(1) | ARM64_PTE_TYPE_TABLE;
+	l1[ARM64_L1_IDX(0xc0000000ULL)] = ARM64_PT_GPA(2) | ARM64_PTE_TYPE_TABLE;
+
+	l2_0[ARM64_L2_IDX(0x00000000ULL)] = ARM64_PT_GPA(3) | ARM64_PTE_TYPE_TABLE;
+	l2_0[ARM64_L2_IDX(0x00200000ULL)] = ARM64_PT_GPA(4) | ARM64_PTE_TYPE_TABLE;
+	l2_0[ARM64_L2_IDX(ARM64_ADDR_GICD_BASE)] = ARM64_PT_GPA(5) | ARM64_PTE_TYPE_TABLE;
+
+	l2_3[ARM64_L2_IDX(ARM64_ADDR_ITS_TABLES)] = ARM64_PT_GPA(6) | ARM64_PTE_TYPE_TABLE;
+	l2_3[ARM64_L2_IDX(ARM64_ADDR_EXIT)] = ARM64_PT_GPA(7) | ARM64_PTE_TYPE_TABLE;
+	l2_3[ARM64_L2_IDX(ARM64_ADDR_USER_CODE)] = ARM64_PT_GPA(8) | ARM64_PTE_TYPE_TABLE;
+	l2_3[ARM64_L2_IDX(ARM64_ADDR_PT_BASE)] = ARM64_PT_GPA(9) | ARM64_PTE_TYPE_TABLE;
+
+	const size_t pmd_size = 0x200000;
+	size_t low0 = low_ram_size < pmd_size ? low_ram_size : pmd_size;
+	arm64_map_l3_range(l3_low0, 0x00000000ULL, low0, norm_rw_xn);
+	if (low_ram_size > pmd_size) {
+		size_t low1 = low_ram_size - pmd_size;
+		if (low1 > pmd_size)
+			low1 = pmd_size;
+		arm64_map_l3_range(l3_low1, pmd_size, low1, norm_rw_xn);
+	}
+
+	arm64_map_l3_range(l3_gic, ARM64_ADDR_GICD_BASE, SZ_64K, dev_rw_xn);
+	arm64_map_l3_range(l3_gic, ARM64_ADDR_GITS_BASE, 2 * SZ_64K, dev_rw_xn);
+	arm64_map_l3_range(l3_gic, ARM64_ADDR_GICR_BASE, KVM_MAX_VCPU * 2 * SZ_64K, dev_rw_xn);
+
+	arm64_map_l3_range(l3_its, ARM64_ADDR_ITS_TABLES, its_size, norm_rw_xn);
+
+	// Map ARM64_ADDR_EXIT as Device-nGnRnE so guest_uexit() translates through Stage-1
+	// and hits KVM's unmapped GPA MMIO exit instead of taking a Stage-1 translation fault.
+	arm64_map_l3_range(l3_exit, ARM64_ADDR_EXIT, KVM_PAGE_SIZE, dev_rw_xn);
+	arm64_map_l3_range(l3_exit, ARM64_ADDR_DIRTY_PAGES, 2 * KVM_PAGE_SIZE, norm_rw_xn);
+
+	arm64_map_l3_range(l3_code, ARM64_ADDR_USER_CODE, KVM_MAX_VCPU * KVM_PAGE_SIZE, norm_ro_x);
+	arm64_map_l3_range(l3_code, SYZOS_ADDR_EXECUTOR_CODE, 4 * KVM_PAGE_SIZE, norm_ro_x);
+	arm64_map_l3_range(l3_code, ARM64_ADDR_SCRATCH_CODE, KVM_PAGE_SIZE, norm_rw_x);
+
+	arm64_map_l3_range(l3_high, ARM64_ADDR_PT_BASE, ARM64_PT_PAGES * KVM_PAGE_SIZE, norm_rw_xn);
+	arm64_map_l3_range(l3_high, ARM64_ADDR_EL1_STACK_BOTTOM, KVM_MAX_VCPU * KVM_PAGE_SIZE, norm_rw_xn);
+	arm64_map_l3_range(l3_high, ARM64_ADDR_EL2_STACK_BOTTOM, KVM_MAX_VCPU * KVM_PAGE_SIZE, norm_rw_xn);
+}
+
 static int setup_vm(int vmfd, void* host_mem, size_t mem_size, void** text_slot)
 {
 	// Guest physical memory layout (must be in sync with executor/kvm.h):
 	// 0x00000000 - unused pages
 	// 0x08000000 - GICv3 distributor region (MMIO, no memory allocated)
+	// 0x08080000 - GICv3 ITS region (MMIO, no memory allocated)
 	// 0x080a0000 - GICv3 redistributor region (MMIO, no memory allocated)
-	// 0xdddd0000 - unmapped region to trigger a page faults for uexits etc. (1 page)
+	// 0xc0000000 - GICv3 ITS tables (1.5 MiB)
+	// 0xdddd0000 - unmapped IPA region for uexit MMIO exits (1 page, Stage-1 Device-nGnRnE)
 	// 0xdddd1000 - writable region with KVM_MEM_LOG_DIRTY_PAGES to fuzz dirty ring (2 pages)
 	// 0xeeee0000 - user code (4 pages)
 	// 0xeeee8000 - executor guest code (4 pages)
 	// 0xeeef0000 - scratch memory for code generated at runtime (1 page)
+	// 0xfff00000 - Stage-1 page tables (10 pages)
 	// 0xffff1000 - EL1 stacks, one page per vCPU (4 pages)
 	// 0xffff8000 - EL2 stacks, one page per vCPU (4 pages)
 	if (!host_mem) {
@@ -138,12 +236,24 @@ static int setup_vm(int vmfd, void* host_mem, size_t mem_size, void** text_slot)
 				      next.size, (uintptr_t)next.addr))
 		return -1;
 
+	next = alloc_guest_mem(&allocator, ARM64_PT_PAGES * KVM_PAGE_SIZE);
+	if (!next.addr) {
+		errno = ENOMEM;
+		return -1;
+	}
+	if (vm_set_user_memory_region(vmfd, slot++, 0, ARM64_ADDR_PT_BASE,
+				      next.size, (uintptr_t)next.addr))
+		return -1;
+	void* pt_mem = next.addr;
+
 	// Map the remaining pages at address 0.
-	if (allocator.size > 0) {
-		next = alloc_guest_mem(&allocator, allocator.size);
+	size_t low_ram_size = allocator.size;
+	if (low_ram_size > 0) {
+		next = alloc_guest_mem(&allocator, low_ram_size);
 		if (vm_set_user_memory_region(vmfd, slot++, 0, 0, next.size, (uintptr_t)next.addr))
 			return -1;
 	}
+	setup_arm64_stage1_pt(pt_mem, low_ram_size, its_size);
 	return 0;
 }
 #endif
@@ -159,8 +269,9 @@ static void vcpu_set_reg(int vcpu_fd, uint64 id, uint64 val)
 // Set up CPU registers.
 static void reset_cpu_regs(int cpufd, int cpu_id, size_t text_size)
 {
-	// PC points to the relative offset of guest_main() within the guest code.
-	vcpu_set_reg(cpufd, KVM_ARM64_REGS_PC, executor_fn_guest_addr(guest_main));
+	// PC points to the relative offset of guest_start() within the guest code, which enables
+	// Stage-1 MMU before branching to guest_main().
+	vcpu_set_reg(cpufd, KVM_ARM64_REGS_PC, executor_fn_guest_addr(guest_start));
 	// Every vCPU needs its own stack: a vCPU that exits to the host stays suspended in the middle
 	// of guest_main(), and another vCPU running in the meantime must not overwrite its frames.
 	vcpu_set_reg(cpufd, KVM_ARM64_REGS_SP_EL1, ARM64_ADDR_EL1_STACK(cpu_id));
