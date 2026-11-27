@@ -51,6 +51,12 @@
 #define X86_SYZOS_ADDR_BOOT_ARGS 0x2F000
 
 #define X86_SYZOS_ADDR_SMRAM 0x30000
+#define X86_SYZOS_SMRAM_PAGES 16
+#define X86_SYZOS_SMM_ENTRY_OFFSET 0x8000
+#define X86_SYZOS_SMM_STATE_OFFSET 0xfe00
+// Reserve 2 bytes at the end of the code region for the trailing RSM (0x0f, 0xaa).
+#define X86_SYZOS_SMM_MAX_CODE_SIZE \
+	(X86_SYZOS_SMM_STATE_OFFSET - X86_SYZOS_SMM_ENTRY_OFFSET - 2)
 // Write to this page to trigger a page fault and stop KVM_RUN.
 #define X86_SYZOS_ADDR_EXIT 0x40000
 // Dedicated address within the exit page for the uexit command.

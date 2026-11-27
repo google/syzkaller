@@ -216,7 +216,7 @@ static const struct mem_region syzos_mem_regions[] = {
     // Global State Page.
     {X86_SYZOS_ADDR_GLOBALS, 1, 0},
     // SMRAM memory (0x30000 - 0x3ffff).
-    {X86_SYZOS_ADDR_SMRAM, 16, 0},
+    {X86_SYZOS_ADDR_SMRAM, X86_SYZOS_SMRAM_PAGES, 0},
     // Unmapped region to trigger a page faults for uexits etc.
     {X86_SYZOS_ADDR_EXIT, 1, MEM_REGION_FLAG_NO_HOST_MEM},
     // Writable region with KVM_MEM_LOG_DIRTY_PAGES to fuzz dirty ring.
@@ -469,6 +469,12 @@ static void setup_shared_tables(struct kvm_syz_vm* vm)
 	// The TSS is shared by all vCPUs, so this is vCPU 0's stack. RSP0 is only used on a privilege
 	// level change, and SYZOS always runs at CPL0, so other vCPUs never switch to it.
 	*(volatile uint64*)(l1_tss + 4) = X86_SYZOS_ADDR_STACK0;
+
+	// Zero out SMRAM and install a default RSM at SMBASE + 0x8000 so KVM_SMI returns cleanly.
+	uint8* smram = (uint8*)gpa_to_hva(vm, X86_SYZOS_ADDR_SMRAM);
+	memset(smram, 0, X86_SYZOS_SMRAM_PAGES * KVM_PAGE_SIZE);
+	smram[X86_SYZOS_SMM_ENTRY_OFFSET] = 0x0f;
+	smram[X86_SYZOS_SMM_ENTRY_OFFSET + 1] = 0xaa;
 
 	setup_pg_table(vm);
 	setup_gdt_64((struct gdt_entry*)(uint64)gpa_to_hva(vm, X86_SYZOS_ADDR_GDT));
@@ -1283,9 +1289,16 @@ static int setup_vm(int vmfd, struct kvm_syz_vm* vm)
 
 		if (r->flags & MEM_REGION_FLAG_EXECUTOR_CODE)
 			install_syzos_code(next.addr, next.size);
-		if (vm_set_user_memory_region(vmfd, slot++, flags, r->gpa, next.size,
+		uint32 cur_slot = slot++;
+		if (vm_set_user_memory_region(vmfd, cur_slot, flags, r->gpa, next.size,
 					      (uintptr_t)next.addr))
 			return -1;
+		// KVM switches to address space 1 while in SMM (HF_SMM_MASK). Alias non-dirty-logged
+		// regions (especially SMRAM and scratch memory) into AS 1; ignore failure on VM types
+		// with a single address space.
+		if (!(r->flags & MEM_REGION_FLAG_DIRTY_LOG))
+			(void)vm_set_user_memory_region(vmfd, cur_slot | (1U << 16), flags, r->gpa,
+							next.size, (uintptr_t)next.addr);
 
 		if (r->flags & MEM_REGION_FLAG_REMAINING)
 			break;
