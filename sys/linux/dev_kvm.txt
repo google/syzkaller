@@ -205,6 +205,7 @@ kvm_reg_list {
 
 kvm_device_attr [
 	attr_arm64	kvm_device_attr_arm64
+	attr_arm64_ppis	kvm_device_attr_arm64_userspace_ppis
 	attr_riscv64	kvm_device_attr_riscv64
 	attr_other	kvm_device_attr_generic
 ]
@@ -221,6 +222,13 @@ kvm_device_attr_arm64 {
 	group	flags[kvm_device_attr_arm64_groups, int32]
 	attr	flags[kvm_device_attr_arm64_attrs, int64]
 	addr	ptr64[inout, int64]
+}
+
+kvm_device_attr_arm64_userspace_ppis {
+	flags	const[0, int32]
+	group	const[KVM_DEV_ARM_VGIC_GRP_CTRL, int32]
+	attr	const[KVM_DEV_ARM_VGIC_USERSPACE_PPIS, int64]
+	addr	ptr64[out, array[int64, 2]]
 }
 
 # Device attributes from arch/riscv/kvm/aia_device.c .
@@ -292,7 +300,7 @@ kvm_attr_imsic_riscv64 {
 # - https://docs.kernel.org/virt/kvm/devices/arm-vgic-its.html,
 # - https://docs.kernel.org/virt/kvm/devices/arm-vgic.html,
 # - https://docs.kernel.org/virt/kvm/devices/arm-vgic-v3.html
-kvm_device_attr_arm64_groups = KVM_DEV_ARM_VGIC_GRP_ADDR, KVM_DEV_ARM_VGIC_GRP_DIST_REGS, KVM_DEV_ARM_VGIC_GRP_CPU_REGS, KVM_DEV_ARM_VGIC_GRP_NR_IRQS, KVM_DEV_ARM_VGIC_GRP_CTRL, KVM_DEV_ARM_VGIC_GRP_REDIST_REGS, KVM_DEV_ARM_VGIC_GRP_CPU_SYSREGS, KVM_DEV_ARM_VGIC_GRP_LEVEL_INFO, KVM_DEV_ARM_VGIC_GRP_ITS_REGS
+kvm_device_attr_arm64_groups = KVM_DEV_ARM_VGIC_GRP_ADDR, KVM_DEV_ARM_VGIC_GRP_DIST_REGS, KVM_DEV_ARM_VGIC_GRP_CPU_REGS, KVM_DEV_ARM_VGIC_GRP_NR_IRQS, KVM_DEV_ARM_VGIC_GRP_CTRL, KVM_DEV_ARM_VGIC_GRP_REDIST_REGS, KVM_DEV_ARM_VGIC_GRP_CPU_SYSREGS, KVM_DEV_ARM_VGIC_GRP_LEVEL_INFO, KVM_DEV_ARM_VGIC_GRP_ITS_REGS, KVM_DEV_ARM_VGIC_GRP_MAINT_IRQ
 kvm_device_attr_arm64_attrs = 0, KVM_VGIC_ITS_ADDR_TYPE, KVM_VGIC_V2_ADDR_TYPE_DIST, KVM_VGIC_V2_ADDR_TYPE_CPU, KVM_VGIC_V3_ADDR_TYPE_DIST, KVM_VGIC_V3_ADDR_TYPE_REDIST, KVM_VGIC_V3_ADDR_TYPE_REDIST_REGION, KVM_VGIC_V5_ADDR_TYPE_IRS, KVM_DEV_ARM_VGIC_CTRL_INIT, KVM_DEV_ARM_ITS_CTRL_RESET, KVM_DEV_ARM_ITS_SAVE_TABLES, KVM_DEV_ARM_ITS_RESTORE_TABLES, KVM_DEV_ARM_VGIC_SAVE_PENDING_TABLES
 
 kvm_device_attr_vm [
@@ -301,13 +309,14 @@ kvm_device_attr_vm [
 ]
 
 kvm_device_attr_vcpu [
-	attr_pmu_irq	kvm_vcpu_attr_pmu_irq
-	attr_pmu_init	kvm_vcpu_attr_pmu_init
-	attr_pmu_filter	kvm_vcpu_attr_pmu_filter
-	attr_set_pmu	kvm_vcpu_attr_set_pmu
-	attr_irq_timer	kvm_vcpu_attr_irq_timer
-	attr_pvtime_ipa	kvm_vcpu_attr_pvtime_ipa
-	attr_other	kvm_device_attr_generic
+	attr_pmu_irq		kvm_vcpu_attr_pmu_irq
+	attr_pmu_init		kvm_vcpu_attr_pmu_init
+	attr_pmu_filter		kvm_vcpu_attr_pmu_filter
+	attr_set_pmu		kvm_vcpu_attr_set_pmu
+	attr_pmu_nr_counters	kvm_vcpu_attr_pmu_nr_counters
+	attr_irq_timer		kvm_vcpu_attr_irq_timer
+	attr_pvtime_ipa		kvm_vcpu_attr_pvtime_ipa
+	attr_other		kvm_device_attr_generic
 ]
 
 kvm_vm_attr_group_arm64 = KVM_ARM_VM_SMCCC_CTRL
@@ -350,7 +359,14 @@ kvm_vcpu_attr_set_pmu {
 	addr	ptr64[in, int32]
 }
 
-kvm_vcpu_timer_attributes = KVM_ARM_VCPU_TIMER_IRQ_VTIMER, KVM_ARM_VCPU_TIMER_IRQ_PTIMER
+kvm_vcpu_attr_pmu_nr_counters {
+	flags	const[0, int32]
+	group	const[KVM_ARM_VCPU_PMU_V3_CTRL, int32]
+	attr	const[KVM_ARM_VCPU_PMU_V3_SET_NR_COUNTERS, int64]
+	addr	ptr64[in, int32[0:31]]
+}
+
+kvm_vcpu_timer_attributes = KVM_ARM_VCPU_TIMER_IRQ_VTIMER, KVM_ARM_VCPU_TIMER_IRQ_PTIMER, KVM_ARM_VCPU_TIMER_IRQ_HVTIMER, KVM_ARM_VCPU_TIMER_IRQ_HPTIMER
 
 kvm_vcpu_attr_irq_timer {
 	flags	const[0, int32]

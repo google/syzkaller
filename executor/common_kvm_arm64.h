@@ -193,7 +193,12 @@ static void setup_cpu_with_opts(int vmfd, int cpufd, const struct kvm_opt* opt, 
 	ioctl(vmfd, KVM_ARM_PREFERRED_TARGET, &init);
 	init.features[0] = features;
 	// Use the modified struct kvm_vcpu_init to initialize the virtual CPU.
-	ioctl(cpufd, KVM_ARM_VCPU_INIT, &init);
+	int ret = ioctl(cpufd, KVM_ARM_VCPU_INIT, &init);
+	if (ret == 0 && (features & (1U << KVM_ARM_VCPU_SVE))) {
+		// KVM requires SVE-enabled vCPUs to be finalized before KVM_RUN.
+		int feat = KVM_ARM_VCPU_SVE;
+		ioctl(cpufd, KVM_ARM_VCPU_FINALIZE, &feat);
+	}
 }
 
 #endif
