@@ -1695,6 +1695,10 @@ GUEST_CODE static noinline void init_vmcs_control_fields(uint64 cpu_id, uint64 v
 		vmwrite(VMCS_VM_FUNCTION_CONTROL, 0);
 	if (vmcs_field_exists(VMCS_EPTP_LIST_ADDRESS))
 		vmwrite(VMCS_EPTP_LIST_ADDRESS, 0);
+	if (vmcs_field_exists(VMCS_XSS_EXIT_BITMAP))
+		vmwrite(VMCS_XSS_EXIT_BITMAP, 0);
+	if (vmcs_field_exists(VMCS_ENCLS_EXITING_BITMAP))
+		vmwrite(VMCS_ENCLS_EXITING_BITMAP, 0);
 	vmwrite(VMCS_PAGE_FAULT_ERROR_CODE_MASK, 0);
 	vmwrite(VMCS_PAGE_FAULT_ERROR_CODE_MATCH, -1);
 	vmwrite(VMCS_CR3_TARGET_COUNT, 0);
