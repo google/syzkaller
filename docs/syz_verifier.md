@@ -53,7 +53,7 @@ After cloning the repository (see how
 [here](/docs/linux/setup.md#go-and-syzkaller)), build the tool as:
 
 ```
-make verifier runner executor
+make verifier executor
 ```
 
 To start using the tool, separate configuration files need to be created for
@@ -80,7 +80,7 @@ and per-program comparison progress.
 
 # How to interpret the results
 
-Results can be found in `workdir/results`.
+Results can be found in `workdir/crashes`.
 
 When `syz-verifier` finds a mismatch in a program, it will create a report for
 that program. The report lists the results returned for each system call, by
