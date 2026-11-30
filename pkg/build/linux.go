@@ -186,6 +186,7 @@ func runMake(params Params, extraArgs ...string) error {
 		"KBUILD_BUILD_USER=syzkaller",
 		"KBUILD_BUILD_HOST=syzkaller",
 	)
+	cmd.Env = append(cmd.Env, params.Env...)
 	output, err := osutil.Run(time.Hour, cmd)
 	params.Tracer.Logf("build log:\n%s", output)
 	return err

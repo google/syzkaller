@@ -42,7 +42,9 @@ type Params struct {
 	Config       []byte
 	Tracer       debugtracer.DebugTracer
 	BuildCPUs    int // If 0, all CPUs will be used.
-	Build        json.RawMessage
+	// Extra KEY=VALUE environment variables for the kernel build (only used for Linux builds).
+	Env   []string
+	Build json.RawMessage
 }
 
 // ImageDetails contains information that is returned from the Image function.
