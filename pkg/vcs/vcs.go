@@ -38,7 +38,8 @@ type Repo interface {
 	// FetchTags forces the fetching of tags from the specified remote repository.
 	FetchTags(repo string) error
 
-	// SwitchCommit checkouts the specified commit without fetching.
+	// SwitchCommit checks out the specified commit without fetching it,
+	// though it may still fetch submodules if present.
 	SwitchCommit(commit string) (*Commit, error)
 
 	// Commit returns info about the specified commit hash.
