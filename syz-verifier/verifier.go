@@ -165,7 +165,10 @@ func (vrf *Verifier) verifierLoop(ctx context.Context) {
 	if err != nil {
 		return
 	}
-
+	if len(totalEnabledSyscalls) == 0 {
+		log.Errorf("no common enabled syscalls across kernels, nothing to verify")
+		return
+	}
 	// Record the time of the first connection and initialize syscall stats.
 	vrf.firstConnect.Store(time.Now().Unix())
 	statSyscalls := stat.New("syscalls", "Number of enabled syscalls", stat.Simple, stat.NoGraph, stat.Link("/syscalls"))
@@ -182,8 +185,13 @@ func (vrf *Verifier) verifierLoop(ctx context.Context) {
 			return
 		default:
 		}
-
+		if !prog.OnlyContains(totalEnabledSyscalls) {
+			log.Logf(2, "skipping program %d/%d: contains one or more disabled syscalls",
+				progIdx+1, len(vrf.programs))
+			continue
+		}
 		log.Logf(1, "comparing program %d/%d", progIdx+1, len(vrf.programs))
+
 		// Create requests for all kernels.
 		requests, responses, wg := vrf.createRequests(prog)
 
