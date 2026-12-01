@@ -265,14 +265,23 @@ func NewLKMLRepo(dir string) Repo {
 }
 
 func Patch(dir string, patch []byte) error {
+	// Mount .git and its alternates read-only as defense-in-depth alongside git apply,
+	// so untrusted patches cannot modify config, hooks, or alternates trusted by later git runs.
+	roDirs := GitReadOnlyDirs(dir)
 	runApply := func(extraArgs ...string) ([]byte, error) {
 		args := append([]string{"-c", "core.hooksPath=/dev/null", "apply", "-p1", "--ignore-whitespace"}, extraArgs...)
 		args = append(args, "-")
 		cmd := osutil.Command("git", args...)
 		cmd.Dir = dir
 		cmd.Stdin = bytes.NewReader(patch)
-		if err := osutil.Sandbox(cmd, osutil.SandboxMountRW(dir),
-			osutil.SandboxEnv(sandboxedGitEnv()...)); err != nil {
+		opts := []osutil.SandboxOption{
+			osutil.SandboxMountRW(dir),
+			osutil.SandboxEnv(sandboxedGitEnv()...),
+		}
+		if len(roDirs) > 0 {
+			opts = append(opts, osutil.SandboxMountRO(roDirs...))
+		}
+		if err := osutil.Sandbox(cmd, opts...); err != nil {
 			return nil, err
 		}
 		if len(cmd.Env) > 0 {
