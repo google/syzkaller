@@ -8,13 +8,19 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/google/syzkaller/dashboard/dashapi"
 	"github.com/google/syzkaller/pkg/instance"
+	"github.com/google/syzkaller/pkg/mgrconfig"
+	"github.com/google/syzkaller/pkg/osutil"
 	"github.com/google/syzkaller/pkg/report"
 	"github.com/google/syzkaller/pkg/vcs"
+	"github.com/google/syzkaller/sys/targets"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAggregateTestResults(t *testing.T) {
@@ -170,4 +176,89 @@ func TestFillJobDoneCrash(t *testing.T) {
 	assert.Nil(t, emptyResp.CrashGuiltyFiles)
 	assert.False(t, emptyResp.CrashCorrupted)
 	assert.False(t, emptyResp.CrashSuppressed)
+}
+
+type pollDashMock struct {
+	resp     *dashapi.CommitPollResp
+	uploaded []dashapi.Commit
+}
+
+func (m *pollDashMock) ReportBuildError(req *dashapi.BuildErrorReq) error { return nil }
+func (m *pollDashMock) UploadBuild(build *dashapi.Build) error            { return nil }
+
+func (m *pollDashMock) BuilderPoll(manager string) (*dashapi.BuilderPollResp, error) {
+	return nil, nil
+}
+
+func (m *pollDashMock) ClientInfo() (*dashapi.ClientInfoResp, error) { return nil, nil }
+func (m *pollDashMock) LogError(name, msg string, args ...any)       {}
+func (m *pollDashMock) CommitPoll() (*dashapi.CommitPollResp, error) { return m.resp, nil }
+
+func (m *pollDashMock) UploadCommits(commits []dashapi.Commit) error {
+	m.uploaded = append(m.uploaded, commits...)
+	return nil
+}
+
+func TestPollManagerCommitsInitJobRepo(t *testing.T) {
+	tmp := osutil.SandboxTempDir(t)
+	remoteDir := filepath.Join(tmp, "remote")
+	remote := vcs.MakeTestRepo(t, remoteDir)
+	remote.Git("checkout", "-b", "master")
+	c1 := remote.CommitChange("first commit\n\nReported-by: bot+tag123@example.com")
+
+	// Prepare a manager checkout so initJobRepo also exercises the --reference clone path.
+	mgrKernelDir := filepath.Join(tmp, "manager", "kernel")
+	mgrRepo, err := vcs.NewRepo(targets.Linux, "qemu", mgrKernelDir)
+	require.NoError(t, err)
+	_, err = mgrRepo.Poll(remoteDir, "master")
+	require.NoError(t, err)
+	// Add a newer commit on remote after mgrKernelDir was cloned.
+	c2 := remote.CommitChange("second commit")
+
+	baseDir := filepath.Join(tmp, "jobs")
+	jobKernelDir := filepath.Join(baseDir, targets.Linux, "kernel")
+	require.NoError(t, osutil.MkdirAll(filepath.Join(jobKernelDir, ".git")))
+	staleFile := filepath.Join(jobKernelDir, "untrusted-job-artifact")
+	require.NoError(t, os.WriteFile(staleFile, []byte("from-job"), 0644))
+	tamperedGitConfig := filepath.Join(jobKernelDir, ".git", "config")
+	require.NoError(t, os.WriteFile(tamperedGitConfig, []byte("[core]\n\tbare = true\n"), 0644))
+
+	dash := &pollDashMock{
+		resp: &dashapi.CommitPollResp{
+			ReportEmail: "bot@example.com",
+			Repos: []dashapi.Repo{
+				{URL: remoteDir, Branch: "master"},
+			},
+			Commits: []string{"second commit"},
+		},
+	}
+	jp := &JobProcessor{
+		baseDir:      baseDir,
+		knownCommits: make(map[string]bool),
+	}
+	mgr := &Manager{
+		name:           "test-mgr",
+		dash:           dash,
+		kernelBuildDir: mgrKernelDir,
+		managercfg: &mgrconfig.Config{
+			Type: "qemu",
+			Derived: mgrconfig.Derived{
+				TargetOS: targets.Linux,
+			},
+		},
+	}
+
+	require.NoError(t, jp.pollManagerCommits(mgr))
+	assert.NoFileExists(t, staleFile)
+	assert.NoDirExists(t, filepath.Join(baseDir, targets.Linux, "poll-kernel"))
+	assert.FileExists(t, filepath.Join(jobKernelDir, ".git", "objects", "info", "alternates"))
+
+	byTitle := make(map[string]dashapi.Commit, len(dash.uploaded))
+	for _, c := range dash.uploaded {
+		byTitle[c.Title] = c
+	}
+	require.Contains(t, byTitle, c1.Title)
+	assert.Equal(t, []string{"tag123"}, byTitle[c1.Title].BugIDs)
+	require.Contains(t, byTitle, c2.Title)
+	assert.Equal(t, c2.Hash, byTitle[c2.Title].Hash)
 }
