@@ -132,6 +132,26 @@ func TestCheckoutCommitLocal(t *testing.T) {
 	require.Equal(t, want.Hash, com.Hash)
 }
 
+func TestGitPushCommit(t *testing.T) {
+	osutil.RequireSandbox(t)
+	baseDir := osutil.SandboxTempDir(t)
+	src := CreateTestRepo(t, baseDir, "src")
+	local := newGitRepo(filepath.Join(baseDir, "local"), nil, nil)
+	com, err := local.Poll(src.Dir, "master")
+	require.NoError(t, err)
+
+	remoteDir := filepath.Join(baseDir, "remote.git")
+	_, err = osutil.RunCmd(time.Minute, "", "git", "init", "--bare", remoteDir)
+	require.NoError(t, err)
+
+	require.NoError(t, local.PushCommit(remoteDir, com.Hash))
+
+	out, err := osutil.RunCmd(time.Minute, remoteDir, "git", "-c", "safe.directory=*",
+		"rev-parse", "refs/tags/tag-"+com.Hash)
+	require.NoError(t, err)
+	assert.Equal(t, com.Hash+"\n", string(out))
+}
+
 func TestMetadata(t *testing.T) {
 	t.Parallel()
 	repoDir := t.TempDir()
