@@ -189,13 +189,28 @@ func (jp *JobProcessor) pollManagerCommits(mgr *Manager) error {
 	if len(resp.Repos) == 0 {
 		return fmt.Errorf("no repos")
 	}
+	repoDir := filepath.Join(jp.baseDir, mgr.managercfg.TargetOS, "kernel")
+	inited := false
+	ensureRepo := func() error {
+		if inited {
+			return nil
+		}
+		if err := jp.initJobRepo(mgr, repoDir); err != nil {
+			return err
+		}
+		inited = true
+		return nil
+	}
 	commits := make(map[string]*vcs.Commit)
 	for i, repo := range resp.Repos {
 		if brokenRepo(repo.URL) {
 			continue
 		}
 		if resp.ReportEmail != "" {
-			commits1, err := jp.pollRepo(mgr, repo.URL, repo.Branch, resp.ReportEmail)
+			if err := ensureRepo(); err != nil {
+				return err
+			}
+			commits1, err := jp.pollRepo(mgr, repoDir, repo.URL, repo.Branch, resp.ReportEmail)
 			if err != nil {
 				jp.Errorf("failed to poll %v %v: %v", repo.URL, repo.Branch, err)
 				continue
@@ -214,7 +229,10 @@ func (jp *JobProcessor) pollManagerCommits(mgr *Manager) error {
 			}
 		}
 		if i == 0 && len(resp.Commits) != 0 {
-			commits1, err := jp.getCommitInfo(mgr, repo.URL, repo.Branch, resp.Commits)
+			if err := ensureRepo(); err != nil {
+				return err
+			}
+			commits1, err := jp.getCommitInfo(mgr, repoDir, repo.URL, repo.Branch, resp.Commits)
 			if err != nil {
 				jp.Errorf("failed to poll %v %v: %v", repo.URL, repo.Branch, err)
 				continue
@@ -243,8 +261,7 @@ func (jp *JobProcessor) pollManagerCommits(mgr *Manager) error {
 	return mgr.dash.UploadCommits(results)
 }
 
-func (jp *JobProcessor) pollRepo(mgr *Manager, URL, branch, reportEmail string) ([]*vcs.Commit, error) {
-	dir := filepath.Join(jp.baseDir, mgr.managercfg.TargetOS, "kernel")
+func (jp *JobProcessor) pollRepo(mgr *Manager, dir, URL, branch, reportEmail string) ([]*vcs.Commit, error) {
 	repo, err := vcs.NewRepo(mgr.managercfg.TargetOS, mgr.managercfg.Type, dir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create kernel repo: %w", err)
@@ -255,8 +272,7 @@ func (jp *JobProcessor) pollRepo(mgr *Manager, URL, branch, reportEmail string) 
 	return repo.ExtractFixTagsFromCommits("HEAD", reportEmail)
 }
 
-func (jp *JobProcessor) getCommitInfo(mgr *Manager, URL, branch string, commits []string) ([]*vcs.Commit, error) {
-	dir := filepath.Join(jp.baseDir, mgr.managercfg.TargetOS, "kernel")
+func (jp *JobProcessor) getCommitInfo(mgr *Manager, dir, URL, branch string, commits []string) ([]*vcs.Commit, error) {
 	repo, err := vcs.NewRepo(mgr.managercfg.TargetOS, mgr.managercfg.Type, dir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create kernel repo: %w", err)
