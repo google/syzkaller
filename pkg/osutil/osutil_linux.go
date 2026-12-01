@@ -91,6 +91,9 @@ func Sandbox(cmd *exec.Cmd, opts ...SandboxOption) error {
 	if cfg.allowNet {
 		bwrapOpts = append(bwrapOpts, bwrap.WithNetworkProxy())
 	}
+	if cfg.hostNet {
+		bwrapOpts = append(bwrapOpts, bwrap.WithHostNet())
+	}
 	if len(cfg.readOnly) > 0 {
 		bwrapOpts = append(bwrapOpts, bwrap.WithReadOnly(cfg.readOnly...))
 	}

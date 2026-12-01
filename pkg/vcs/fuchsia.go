@@ -38,7 +38,7 @@ func (ctx *fuchsia) Poll(repo, branch string) (*Commit, error) {
 			"fuchsia: can only check out 'main' or 'master' branch of https://fuchsia.googlesource.com/fuchsia",
 		)
 	}
-	if _, err := runSandboxed(ctx.dir, "./.jiri_root/bin/jiri", "update"); err != nil {
+	if _, err := runFuchsia(ctx.dir, "./.jiri_root/bin/jiri", "update"); err != nil {
 		if err := ctx.initRepo(); err != nil {
 			return nil, err
 		}
@@ -62,12 +62,27 @@ func (ctx *fuchsia) initRepo() error {
 		"base64 --decode | bash"
 	// TODO: Remove the second `jiri update` once the `prebuilt_versions` hook is fixed.
 	// Expect and ignore an error from the bootstrap script's invocation of `jiri update`.
-	_, _ = runSandboxed(tmpDir, "bash", "-c", cmd)
+	_, _ = runFuchsia(tmpDir, "bash", "-c", cmd)
 	// Run `jiri update` a second time; it should succeed.
-	if _, err := runSandboxed(filepath.Join(tmpDir, "fuchsia"), "./.jiri_root/bin/jiri", "update"); err != nil {
+	if _, err := runFuchsia(filepath.Join(tmpDir, "fuchsia"), "./.jiri_root/bin/jiri", "update"); err != nil {
 		return err
 	}
 	return osutil.Rename(filepath.Join(tmpDir, "fuchsia"), ctx.dir)
+}
+
+// runFuchsia executes Fuchsia repository tooling (jiri/bootstrap) inside bwrap with host
+// networking (--share-net). Go binaries such as jiri/cipd do not understand libcurl's
+// Unix-socket socks5h://localhost/... proxy URL and would fail closed, causing initRepo()
+// to repeatedly wipe and re-bootstrap the checkout. Filesystem, PID, IPC, capability,
+// user, and environment isolation remain active, and git operations on ctx.repo still
+// use the filtered proxy.
+func runFuchsia(dir, command string, args ...string) ([]byte, error) {
+	cmd := osutil.Command(command, args...)
+	cmd.Dir = dir
+	if err := osutil.Sandbox(cmd, osutil.SandboxFuchsiaHostNet(), osutil.SandboxMountRW(dir)); err != nil {
+		return nil, err
+	}
+	return osutil.Run(time.Hour, cmd)
 }
 
 func (ctx *fuchsia) CheckoutBranch(repo, branch string) (*Commit, error) {

@@ -348,15 +348,6 @@ func ParseReleaseTag(tag string) (v1, v2, rc, v3 int) {
 	return
 }
 
-func runSandboxed(dir, command string, args ...string) ([]byte, error) {
-	cmd := osutil.Command(command, args...)
-	cmd.Dir = dir
-	if err := osutil.Sandbox(cmd, osutil.SandboxAllowNet(), osutil.SandboxMountRW(dir)); err != nil {
-		return nil, err
-	}
-	return osutil.Run(time.Hour, cmd)
-}
-
 var (
 	gitLocalRepoRe = regexp.MustCompile(`^file:///[a-zA-Z0-9-_./~]+(/)?$`)
 	// nolint: lll

@@ -37,6 +37,7 @@ type Option func(*config)
 
 type config struct {
 	netProxy    bool
+	hostNet     bool
 	customProxy *proxy
 	readOnly    []string
 	readWrite   []string
@@ -54,6 +55,15 @@ func withCustomProxy(p *proxy) Option {
 func WithNetworkProxy() Option {
 	return func(c *config) {
 		c.netProxy = true
+	}
+}
+
+// WithHostNet retains the host network namespace inside bwrap (--share-net).
+// Use only for tools that cannot operate over the filtered proxy; mutually
+// exclusive with WithNetworkProxy.
+func WithHostNet() Option {
+	return func(c *config) {
+		c.hostNet = true
 	}
 }
 
@@ -217,6 +227,9 @@ func Wrap(cmd *exec.Cmd, opts ...Option) error {
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	if cfg.netProxy && cfg.hostNet {
+		return errors.New("bwrap: WithNetworkProxy and WithHostNet are mutually exclusive")
+	}
 	creds, err := lookupUser()
 	if err != nil {
 		return err
@@ -241,7 +254,11 @@ func Wrap(cmd *exec.Cmd, opts ...Option) error {
 	if len(origArgs) == 0 {
 		origArgs = []string{origPath}
 	}
-	args := slices.Concat([]string{bwrapPath}, bwrapBaseArgs, envArgs)
+	args := slices.Concat([]string{bwrapPath}, bwrapBaseArgs)
+	if cfg.hostNet {
+		args = append(args, "--share-net")
+	}
+	args = append(args, envArgs...)
 	for _, p := range bwrapSystemMounts {
 		args = append(args, "--ro-bind-try", p, p)
 	}

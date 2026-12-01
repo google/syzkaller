@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -299,6 +301,22 @@ func TestSandbox(t *testing.T) {
 		out, err := run([]SandboxOption{SandboxAllowNet()}, "curl", "-sS", "http://127.0.0.1:80")
 		require.Error(t, err)
 		require.Contains(t, out, "cannot complete SOCKS5 connection")
+
+		// With SandboxFuchsiaHostNet, host loopback is reachable while fs/env isolation stays intact.
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = fmt.Fprint(w, "host-net-ok")
+		}))
+		defer srv.Close()
+
+		_, err = run([]SandboxOption{SandboxAllowNet()}, "curl", "-fsS", srv.URL)
+		require.Error(t, err)
+
+		out, err = run([]SandboxOption{SandboxFuchsiaHostNet()}, "curl", "-fsS", srv.URL)
+		require.NoError(t, err, "output: %s", out)
+		assert.Equal(t, "host-net-ok", out)
+
+		conflictCmd := Command("true")
+		assert.Error(t, Sandbox(conflictCmd, SandboxAllowNet(), SandboxFuchsiaHostNet()))
 
 		// SandboxEnv forwards explicit variables while host secrets are scrubbed.
 		t.Setenv("GEMINI_API_KEY", "secret-key")

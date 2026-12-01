@@ -6,6 +6,8 @@ package vcs
 import (
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/mail"
 	"os"
 	"path/filepath"
@@ -641,4 +643,25 @@ bare@email.com
 			require.Equal(t, test.Want, ParseMaintainersLinux([]byte(test.Input)), test.Input)
 		})
 	}
+}
+
+func TestRunFuchsiaHostNet(t *testing.T) {
+	osutil.RequireSandbox(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, "fuchsia-host-net")
+	}))
+	defer srv.Close()
+
+	workDir := osutil.SandboxTempDir(t)
+	hiddenDir := osutil.SandboxTempDir(t)
+	hiddenFile := filepath.Join(hiddenDir, "secret")
+	osutil.WriteSandboxFile(t, hiddenFile, []byte("secret"))
+	require.NoError(t, osutil.SandboxChown(workDir, hiddenDir))
+
+	out, err := runFuchsia(workDir, "sh", "-c", fmt.Sprintf(
+		"curl -fsS %q && ! test -e %q && touch %q/ok",
+		srv.URL, hiddenFile, workDir))
+	require.NoError(t, err, "output: %s", out)
+	assert.Equal(t, "fuchsia-host-net", string(out))
+	assert.FileExists(t, filepath.Join(workDir, "ok"))
 }
