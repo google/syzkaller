@@ -5,10 +5,13 @@ package email
 
 import (
 	"fmt"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/google/syzkaller/pkg/aflow/ai"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestParsePatch(t *testing.T) {
@@ -18,6 +21,20 @@ func TestParsePatch(t *testing.T) {
 			assert.Equal(tt, test.diff, diff, "diff mismatch")
 		})
 	}
+}
+
+func TestParsePatchManyLines(t *testing.T) {
+	// A patch made of many short lines must be parsed in linear time and memory:
+	// incoming emails are untrusted, and building the diff by string concatenation
+	// used to allocate over 1 GB for this 64 KB input.
+	msg := "--- a/f\n+++ b/f\n@@ -1 +1 @@\n" + strings.Repeat("+\n", 32<<10)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	diff := ParsePatch([]byte(msg))
+	runtime.ReadMemStats(&after)
+	require.Equal(t, msg, diff)
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(16<<20), "ParsePatch allocated too much")
 }
 
 var tests = []struct {
