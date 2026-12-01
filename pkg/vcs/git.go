@@ -612,7 +612,13 @@ func (git *gitRepo) cherryPick(commit string) error {
 func (git *gitRepo) PushCommit(repo, commit string) error {
 	tagName := "tag-" + commit // assign tag to guarantee remote persistence
 	git.Run("tag", tagName)    // ignore errors on re-tagging
-	if _, err := git.runWithNet("push", repo, "tag", tagName); err != nil {
+	// PushCommit only pushes to the operator-configured git_archive remote.
+	// Run git push unsandboxed so external credential helpers (e.g. gcloud.sh in
+	// tools/docker/syzbot/Dockerfile) can access host credentials and direct network.
+	pushGit := *git.Git
+	pushGit.Sandbox = false
+	if _, err := pushGit.runWithNet("-c", "safe.directory=*", "-c", "gc.auto=0",
+		"push", repo, "tag", tagName); err != nil {
 		return fmt.Errorf("git push %s tag %s: %w", repo, tagName, err)
 	}
 	return nil
