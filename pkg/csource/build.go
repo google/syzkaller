@@ -50,8 +50,44 @@ func BuildExecutor(t *testing.T, target *prog.Target, rootDir string, cflags ...
 }
 
 func build(target *prog.Target, src []byte, dir, file string, cflags ...string) (string, error) {
+	sysTarget := targets.Get(target.OS, target.Arch)
+	if file != "" {
+		return buildDirect(target, sysTarget, dir, file, cflags)
+	}
+	return buildSandboxed(target, sysTarget, src, cflags)
+}
+
+func buildDirect(target *prog.Target, sysTarget *targets.Target, dir, file string,
+	cflags []string) (string, error) {
+	// We call the binary syz-executor because it sometimes shows in bug titles,
+	// and we don't want 2 different bugs for when a crash is triggered during fuzzing and during repro.
+	bin, err := osutil.TempFile("syz-executor")
+	if err != nil {
+		return "", err
+	}
+	// Pass -o bin directly to the compiler so the external linker writes the executable;
+	// copying multi-megabyte binaries inside Go opens a write fd that concurrent forks in tests
+	// can briefly inherit across fork/execve, triggering ETXTBSY ("text file busy").
+	compiler, flags := compilerArgs(target, sysTarget, bin, file, cflags)
+	cmd := osutil.Command(compiler, flags...)
+	cmd.Dir = dir
+	if out, err := osutil.Run(5*time.Minute, cmd); err != nil {
+		os.Remove(bin)
+		fileSrc, _ := os.ReadFile(file)
+		return "", fmt.Errorf("failed to build program: %w\n%s\n%s\ncompiler invocation: %v %v",
+			err, fileSrc, out, compiler, flags)
+	}
+	if err := os.Chmod(bin, osutil.DefaultExecPerm); err != nil {
+		os.Remove(bin)
+		return "", err
+	}
+	return bin, nil
+}
+
+func buildSandboxed(target *prog.Target, sysTarget *targets.Target, src []byte,
+	cflags []string) (string, error) {
 	tempBase := ""
-	if file == "" && runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" {
 		// Avoid $TMPDIR values that bwrap forbids (e.g. /var/tmp) or cannot traverse as syzkaller.
 		tempBase = "/tmp"
 	}
@@ -60,38 +96,25 @@ func build(target *prog.Target, src []byte, dir, file string, cflags ...string) 
 		return "", err
 	}
 	defer os.RemoveAll(tempDir)
+	if err := osutil.SandboxChown(tempDir); err != nil {
+		return "", err
+	}
 	// Compile into a temporary directory rather than bind-mounting the output file directly:
 	// linkers unlink or rename over the -o path, which fails with EBUSY on a file mount.
+	// Use a path relative to cmd.Dir (tempDir) so symlinked temp paths still match inside bwrap.
 	const outName = "syz-executor"
-	outBin := filepath.Join(tempDir, outName)
-	if file == "" {
-		// Relative to cmd.Dir (tempDir) so symlinked temp paths still match inside bwrap.
-		outBin = outName
-	}
-
-	sysTarget := targets.Get(target.OS, target.Arch)
-	compiler, flags := compilerArgs(target, sysTarget, outBin, file, cflags)
+	compiler, flags := compilerArgs(target, sysTarget, outName, "", cflags)
 	cmd := osutil.Command(compiler, flags...)
-	cmd.Dir = dir
-	if file == "" {
-		if err := osutil.SandboxChown(tempDir); err != nil {
-			return "", err
-		}
-		cmd.Dir = tempDir
-		cmd.Stdin = bytes.NewReader(src)
-		// C sources can come from untrusted places (e.g. LLM-generated C reproducers),
-		// where #include or .incbin would otherwise read arbitrary host files into diagnostics.
-		if err := osutil.Sandbox(cmd,
-			osutil.SandboxMountRW(tempDir),
-			osutil.SandboxMountRO(sysTarget.ToolchainDirs()...)); err != nil {
-			return "", err
-		}
+	cmd.Dir = tempDir
+	cmd.Stdin = bytes.NewReader(src)
+	// C sources can come from untrusted places (e.g. LLM-generated C reproducers),
+	// where #include or .incbin would otherwise read arbitrary host files into diagnostics.
+	if err := osutil.Sandbox(cmd,
+		osutil.SandboxMountRW(tempDir),
+		osutil.SandboxMountRO(sysTarget.ToolchainDirs()...)); err != nil {
+		return "", err
 	}
-	out, err := osutil.Run(5*time.Minute, cmd)
-	if err != nil {
-		if file != "" {
-			src, _ = os.ReadFile(file)
-		}
+	if out, err := osutil.Run(5*time.Minute, cmd); err != nil {
 		return "", fmt.Errorf("failed to build program: %w\n%s\n%s\ncompiler invocation: %v %v",
 			err, src, out, compiler, flags)
 	}
