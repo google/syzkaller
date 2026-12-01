@@ -539,6 +539,40 @@ func TestWrap(t *testing.T) {
 	assert.Equal(t, "from-host-server", string(bytes.TrimSpace(rawOut)))
 }
 
+func TestWrapHostNet(t *testing.T) {
+	uid, gid := requireBwrap(t)
+	baseDir, err := os.MkdirTemp("", "bwrap-hostnet-*")
+	require.NoError(t, err)
+	defer os.RemoveAll(baseDir)
+	require.NoError(t, os.Chmod(baseDir, 0755))
+
+	workDir := filepath.Join(baseDir, "work")
+	require.NoError(t, os.MkdirAll(workDir, 0755))
+	require.NoError(t, os.Chown(workDir, int(uid), int(gid)))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, "from-host-server")
+	}))
+	defer srv.Close()
+
+	// Verify WithHostNet retains host networking while still enforcing user/fs/cap isolation.
+	script := fmt.Sprintf(
+		"curl -sS %q && echo && ! touch %q/hostnet-denied 2>/dev/null && "+
+			"grep -q '^CapEff:\t0000000000000000$' /proc/self/status",
+		srv.URL+"/hello", workDir,
+	)
+	hostNetCmd := exec.Command("sh", "-c", script)
+	hostNetCmd.Dir = workDir
+	require.NoError(t, Wrap(hostNetCmd, WithHostNet()))
+	hostNetOut, err := hostNetCmd.CombinedOutput()
+	require.NoError(t, err, "output: %s", hostNetOut)
+	assert.Equal(t, "from-host-server", string(bytes.TrimSpace(hostNetOut)))
+
+	conflictNetCmd := exec.Command("true")
+	conflictNetCmd.Dir = workDir
+	assert.Error(t, Wrap(conflictNetCmd, WithNetworkProxy(), WithHostNet()))
+}
+
 func TestWrapPaths(t *testing.T) {
 	uid, gid := requireBwrap(t)
 	baseDir, err := os.MkdirTemp("", "bwrap-test-*")
