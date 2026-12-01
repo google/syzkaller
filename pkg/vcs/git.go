@@ -9,12 +9,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/mail"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -751,7 +753,10 @@ func (git Git) RunTimeout(timeout time.Duration, args ...string) ([]byte, error)
 }
 
 func (git Git) runTimeout(timeout time.Duration, isolateNet bool, args ...string) ([]byte, error) {
-	cmd, err := git.buildCommand(osutil.Command, isolateNet, args...)
+	cmd, cleanup, err := git.buildCommand(osutil.Command, isolateNet, args...)
+	if cleanup != nil {
+		defer cleanup()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -759,20 +764,30 @@ func (git Git) runTimeout(timeout time.Duration, isolateNet bool, args ...string
 }
 
 func (git Git) buildCommand(makeCmd func(string, ...string) *exec.Cmd, isolateNet bool,
-	args ...string) (*exec.Cmd, error) {
+	args ...string) (*exec.Cmd, func(), error) {
 	prefix := []string{"-c", "core.hooksPath=/dev/null"}
 	var extraRO []string
+	var cleanup func()
 	if git.Sandbox && !isolateNet {
-		if mountPath, cookieFile := gitCookieMount(); cookieFile != "" {
+		var cookieFile string
+		var err error
+		cookieFile, cleanup, err = gitCookieMount()
+		if err != nil {
+			return nil, nil, err
+		}
+		if cookieFile != "" {
 			prefix = append(prefix, "-c", "http.cookiefile="+cookieFile)
-			extraRO = append(extraRO, mountPath)
+			extraRO = append(extraRO, cookieFile)
 		}
 	}
 	cmd := makeCmd("git", slices.Concat(prefix, args)...)
 	cmd.Dir = git.Dir
 	if !git.Sandbox {
+		if cleanup != nil {
+			cleanup()
+		}
 		cmd.Env = unsandboxedGitEnv(git.Env...)
-		return cmd, nil
+		return cmd, nil, nil
 	}
 	opts := []osutil.SandboxOption{
 		osutil.SandboxMountRW(git.Dir),
@@ -786,31 +801,99 @@ func (git Git) buildCommand(makeCmd func(string, ...string) *exec.Cmd, isolateNe
 		opts = append(opts, osutil.SandboxMountRO(roDirs...))
 	}
 	if err := osutil.Sandbox(cmd, opts...); err != nil {
-		return nil, err
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, nil, err
 	}
 	if len(cmd.Env) > 0 {
 		// Sandboxing is disabled; strip outer git variables from the host fallback env.
 		cmd.Env = unsandboxedGitEnv(git.Env...)
 	}
-	return cmd, nil
+	return cmd, cleanup, nil
 }
 
 // gitCookieMount reads the host's http.cookiefile from global or system git config
-// (never from repo-local .git/config) and returns the read-only mount path and resolved
-// cookie file path. libcurl restricts cookies to matching domains and secure=TRUE.
-func gitCookieMount() (string, string) {
+// (never from repo-local .git/config), stages an ephemeral 0400 copy owned by the
+// sandbox user under /tmp, and returns its read-only mount path and cleanup callback.
+// libcurl restricts cookies to matching domains and secure=TRUE.
+func gitCookieMount() (string, func(), error) {
+	if runtime.GOOS != "linux" {
+		return "", nil, nil
+	}
+	if err := osutil.CheckSandbox(); errors.Is(err, osutil.ErrSandboxDisabled) {
+		return "", nil, nil
+	} else if err != nil {
+		return "", nil, err
+	}
 	cookieFile := hostGitCookieFile()
 	if cookieFile == "" {
-		return "", ""
+		return "", nil, nil
 	}
-	// Mount the dedicated .git-credential-cache directory so long fetches observe atomic
-	// os.rename() token refreshes (e.g. from git-cookie-authdaemon). For any other path
-	// (e.g. ~/.gitcookies), bind only the file itself so we never mount $HOME.
-	mountPath := cookieFile
-	if dir := filepath.Dir(cookieFile); filepath.Base(dir) == ".git-credential-cache" {
-		mountPath = dir
+	return stageCookieFile(cookieFile)
+}
+
+func stageCookieFile(src string) (string, func(), error) {
+	const maxCookieFileSize = 16 << 20
+	in, err := os.Open(src)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to open cookie file %q: %w", src, err)
 	}
-	return mountPath, cookieFile
+	defer in.Close()
+	fi, err := in.Stat()
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to stat cookie file %q: %w", src, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("cookie file %q is not a regular file", src)
+	}
+	// Stage under /tmp so we never inherit a TMPDIR under /var/tmp (forbidden in bwrap)
+	// or a 0700 root-owned directory untraversable by the sandbox user.
+	tmpDir, err := os.MkdirTemp("/tmp", "syz-git-cookie-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to create cookie staging dir: %w", err)
+	}
+	cleanup := func() {
+		os.RemoveAll(tmpDir)
+	}
+	staged := filepath.Join(tmpDir, "cookie")
+	out, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0400)
+	if err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("failed to create staged cookie file: %w", err)
+	}
+	n, copyErr := io.Copy(out, io.LimitReader(in, maxCookieFileSize+1))
+	chmodErr := out.Chmod(0400)
+	closeErr := out.Close()
+	if copyErr != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("failed to copy cookie file %q: %w", src, copyErr)
+	}
+	if n > maxCookieFileSize {
+		cleanup()
+		return "", nil, fmt.Errorf("cookie file %q exceeds max size (%d bytes)", src, maxCookieFileSize)
+	}
+	if chmodErr != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("failed to chmod staged cookie file: %w", chmodErr)
+	}
+	if closeErr != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("failed to close staged cookie file: %w", closeErr)
+	}
+	// Chown the staged file while tmpDir is still 0700 root:root, then hand tmpDir over.
+	if err := osutil.SandboxChown(staged); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("failed to chown staged cookie file: %w", err)
+	}
+	if err := osutil.SandboxChown(tmpDir); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("failed to chown cookie staging dir: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(staged); err == nil {
+		staged = resolved
+	}
+	return staged, cleanup, nil
 }
 
 func hostGitCookieFile() string {
@@ -861,7 +944,10 @@ func hostGitCookieFile() string {
 // Apply invokes git apply for a series of git patches.
 // It is different from Patch() in that it normally handles raw patch emails.
 func (git Git) Apply(patch []byte) error {
-	cmd, err := git.buildCommand(osutil.Command, true, "apply", "-")
+	cmd, cleanup, err := git.buildCommand(osutil.Command, true, "apply", "-")
+	if cleanup != nil {
+		defer cleanup()
+	}
 	if err != nil {
 		return err
 	}
@@ -925,9 +1011,12 @@ func (git Git) fetchCommits(since, base, user, domain string, greps []string, fi
 	args = append(args, base)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd, err := git.buildCommand(func(bin string, a ...string) *exec.Cmd {
+	cmd, cleanup, err := git.buildCommand(func(bin string, a ...string) *exec.Cmd {
 		return osutil.CommandContext(ctx, bin, a...)
 	}, true, args...)
+	if cleanup != nil {
+		defer cleanup()
+	}
 	if err != nil {
 		return nil, err
 	}
