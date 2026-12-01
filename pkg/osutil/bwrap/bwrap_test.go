@@ -150,6 +150,19 @@ func TestBwrapMountArgs(t *testing.T) {
 				"--ro-bind", "/tmp/parent/work/sub", "/tmp/parent/work/sub",
 			},
 		},
+		{
+			name: "allowed subtrees under var and home",
+			mounts: map[string]bool{
+				"/var/lib/foo":                          false,
+				"/home/user/repo":                       true,
+				"/home/syzkaller/.git-credential-cache": false,
+			},
+			want: []string{
+				"--ro-bind", "/home/syzkaller/.git-credential-cache", "/home/syzkaller/.git-credential-cache",
+				"--bind", "/home/user/repo", "/home/user/repo",
+				"--ro-bind", "/var/lib/foo", "/var/lib/foo",
+			},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -159,7 +172,8 @@ func TestBwrapMountArgs(t *testing.T) {
 		})
 	}
 	for _, forbidden := range []string{
-		"/", "/tmp", "/proc", "/proc/self", "/dev", "/dev/shm",
+		"/", "/tmp", "/var", "/var/tmp", "/home", "/home/syzkaller",
+		"/proc", "/proc/self", "/dev", "/dev/shm",
 		"/sys", "/run", "/etc", "/etc/shadow", "/boot",
 	} {
 		_, err := bwrapMountArgs(map[string]bool{forbidden: false, "/work": true})
@@ -549,12 +563,22 @@ func TestWrapPaths(t *testing.T) {
 
 	etcLink := filepath.Join(baseDir, "etc-link")
 	require.NoError(t, os.Symlink("/etc", etcLink))
-	for _, badDir := range []string{"/", "/tmp", "/var/tmp", "/var/tmp/sub", "/home/syzkaller", "/etc", etcLink} {
+	homeLink := filepath.Join(baseDir, "home-link")
+	require.NoError(t, os.Symlink("/home", homeLink))
+	varLink := filepath.Join(baseDir, "var-link")
+	require.NoError(t, os.Symlink("/var", varLink))
+	for _, badDir := range []string{
+		"/", "/tmp", "/var", "/var/tmp", "/var/tmp/sub", "/home", "/home/syzkaller",
+		"/etc", etcLink, homeLink, varLink,
+	} {
 		bad := exec.Command("true")
 		bad.Dir = badDir
 		assert.Error(t, Wrap(bad), "expected cmd.Dir=%q to be rejected", badDir)
 	}
-	for _, badRO := range []string{"/var/tmp", "/home/syzkaller", etcLink, filepath.Join(etcLink, "passwd")} {
+	for _, badRO := range []string{
+		"/var", "/var/tmp", "/home", "/home/syzkaller",
+		etcLink, filepath.Join(etcLink, "passwd"), homeLink, varLink,
+	} {
 		bad := exec.Command("true")
 		bad.Dir = workDir
 		assert.Error(t, Wrap(bad, WithReadOnly(badRO)), "expected RO mount %q to be rejected", badRO)

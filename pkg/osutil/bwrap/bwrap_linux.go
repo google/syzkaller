@@ -180,6 +180,12 @@ var (
 		"/boot",
 		"/var/tmp",
 	}
+	// Special tmpfs mounts created by Wrap whose parent directories (/var, /home)
+	// must not be bind-mounted, as doing so would shadow the ephemeral tmpfs.
+	bwrapShadowedMounts = []string{
+		"/var/tmp",
+		sandboxHome,
+	}
 )
 
 // SandboxUser returns the UID and GID of the unprivileged syzkaller sandbox user.
@@ -421,8 +427,9 @@ func resolvePath(p string) (string, error) {
 	return filepath.EvalSymlinks(abs)
 }
 
-// bwrapMountArgs returns the bwrap arguments that bind the given host paths at the same paths
-// inside the sandbox. The map values tell whether the path must be writable.
+// bwrapMountArgs returns the bwrap arguments that bind the given cleaned, symlink-resolved
+// host paths at the same paths inside the sandbox. The map values tell whether the path
+// must be writable.
 // Bwrap applies binds in the order they are given, so a bind of a directory shadows
 // all earlier binds of its descendants. Sorting the paths places every directory before
 // its descendants, so that the most specific mount always determines the access mode.
@@ -430,7 +437,9 @@ func bwrapMountArgs(mounts map[string]bool) ([]string, error) {
 	paths := slices.Sorted(maps.Keys(mounts))
 	var args []string
 	for _, p := range paths {
-		if p == "/" || p == "/tmp" || p == sandboxHome || isUnderAny(p, bwrapForbiddenMounts) {
+		if p == "/" || p == "/tmp" || p == sandboxHome ||
+			isUnderAny(p, bwrapForbiddenMounts) ||
+			isAncestorOfAny(p, bwrapShadowedMounts) {
 			return nil, fmt.Errorf("bwrap: refusing to mount %q", p)
 		}
 		flag := "--ro-bind"
@@ -469,9 +478,25 @@ func bwrapBindArgs(flag, p string, boundPaths []string) []string {
 	return args
 }
 
+// isUnderAny reports whether cleaned, symlink-resolved path p equals or lies beneath any path in roots.
 func isUnderAny(p string, roots []string) bool {
 	for _, r := range roots {
 		if p == r || strings.HasPrefix(p, r+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// isAncestorOfAny reports whether cleaned, symlink-resolved path p is a strict directory ancestor
+// of any literal sandbox path in targets.
+func isAncestorOfAny(p string, targets []string) bool {
+	if p == "/" {
+		return len(targets) > 0
+	}
+	prefix := p + "/"
+	for _, t := range targets {
+		if strings.HasPrefix(t, prefix) {
 			return true
 		}
 	}
