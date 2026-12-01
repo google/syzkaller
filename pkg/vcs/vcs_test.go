@@ -146,9 +146,9 @@ func TestGitCookieSandbox(t *testing.T) {
 	const cookieData = ".example.com\tTRUE\t/\tTRUE\t0\to\ttoken1\n"
 	cacheCookie := filepath.Join(cacheDir, "cookie")
 	require.NoError(t, osutil.WriteFile(cacheCookie, []byte(cookieData)))
-	resolvedCacheDir, err := filepath.EvalSymlinks(cacheDir)
+	require.NoError(t, osutil.WriteFile(filepath.Join(cacheDir, "cookie.lock"), []byte("lock\n")))
+	resolvedCacheCookie, err := filepath.EvalSymlinks(cacheCookie)
 	require.NoError(t, err)
-	resolvedCacheCookie := filepath.Join(resolvedCacheDir, "cookie")
 
 	globalCfg := filepath.Join(homeDir, ".gitconfig")
 	t.Setenv("GIT_CONFIG_GLOBAL", globalCfg)
@@ -161,20 +161,38 @@ func TestGitCookieSandbox(t *testing.T) {
 	}
 	setGlobalCookie(cacheCookie)
 
-	// .git-credential-cache mounts the directory RO for networked git, but not offline git.
-	mountPath, cookieFile := gitCookieMount()
-	assert.Equal(t, resolvedCacheDir, mountPath)
-	assert.Equal(t, resolvedCacheCookie, cookieFile)
+	// .git-credential-cache stages only the cookie copy (not the host dir) for networked git.
+	cookieFile, cleanup, err := gitCookieMount()
+	require.NoError(t, err)
+	require.NotNil(t, cleanup)
+	assert.NotEqual(t, resolvedCacheCookie, cookieFile)
+	assert.True(t, osutil.IsSandboxOwned(t, cookieFile))
+	assert.True(t, osutil.IsSandboxOwned(t, filepath.Dir(cookieFile)))
+	cleanup()
+	_, statErr := os.Stat(filepath.Dir(cookieFile))
+	assert.ErrorIs(t, statErr, os.ErrNotExist)
 
 	out, err := SandboxedGit(repoDir).runWithNet("config", "--get", "http.cookiefile")
 	require.NoError(t, err)
-	assert.Equal(t, resolvedCacheCookie, strings.TrimSpace(string(out)))
-	_, err = SandboxedGit(repoDir).runWithNet("hash-object", resolvedCacheCookie)
+	stagedPath := strings.TrimSpace(string(out))
+	assert.NotEqual(t, resolvedCacheCookie, stagedPath)
+	_, statErr = os.Stat(filepath.Dir(stagedPath))
+	assert.ErrorIs(t, statErr, os.ErrNotExist)
+	content, err := SandboxedGit(repoDir).runWithNet(
+		"-c", `alias.readcookie=!cat "$(git config --get http.cookiefile)"`,
+		"readcookie",
+	)
 	require.NoError(t, err)
-	_, err = SandboxedGit(repoDir).Run("hash-object", resolvedCacheCookie)
+	assert.Equal(t, cookieData, string(content))
+	_, err = SandboxedGit(repoDir).runWithNet("hash-object", resolvedCacheCookie)
+	require.Error(t, err)
+	cookieLock := filepath.Join(filepath.Dir(resolvedCacheCookie), "cookie.lock")
+	_, err = SandboxedGit(repoDir).runWithNet("hash-object", cookieLock)
+	require.Error(t, err)
+	_, err = SandboxedGit(repoDir).Run("config", "--get", "http.cookiefile")
 	require.Error(t, err)
 
-	// Custom cookie file (via symlink) binds only the resolved file, not $HOME.
+	// Custom cookie file (via symlink) stages only the file, never exposing $HOME or sibling files.
 	customCookie := filepath.Join(homeDir, ".gitcookies")
 	siblingSecret := filepath.Join(homeDir, "sibling-secret")
 	cookieLink := filepath.Join(homeDir, "cookies-link")
@@ -185,25 +203,124 @@ func TestGitCookieSandbox(t *testing.T) {
 	require.NoError(t, err)
 	setGlobalCookie(cookieLink)
 
-	mountPath, cookieFile = gitCookieMount()
-	assert.Equal(t, resolvedCustom, mountPath)
-	assert.Equal(t, resolvedCustom, cookieFile)
-	_, err = SandboxedGit(repoDir).runWithNet("hash-object", resolvedCustom)
+	content, err = SandboxedGit(repoDir).runWithNet(
+		"-c", `alias.readcookie=!cat "$(git config --get http.cookiefile)"`,
+		"readcookie",
+	)
 	require.NoError(t, err)
+	assert.Equal(t, cookieData, string(content))
+	_, err = SandboxedGit(repoDir).runWithNet("hash-object", resolvedCustom)
+	require.Error(t, err)
 	_, err = SandboxedGit(repoDir).runWithNet("hash-object", siblingSecret)
 	require.Error(t, err)
 
+	// Sandbox-disabled runs skip staging completely.
+	t.Run("disabled", func(t *testing.T) {
+		t.Setenv("SYZ_DISABLE_SANDBOXING", "yes")
+		c, cl, err := gitCookieMount()
+		require.NoError(t, err)
+		assert.Nil(t, cl)
+		assert.Empty(t, c)
+	})
+
 	// Missing cookie file and repo-local .git/config entries are ignored.
 	require.NoError(t, os.Remove(customCookie))
-	m, c := gitCookieMount()
-	assert.Empty(t, m)
+	c, cleanup, err := gitCookieMount()
+	require.NoError(t, err)
+	assert.Nil(t, cleanup)
 	assert.Empty(t, c)
 
 	setGlobalCookie("")
 	repo.Git("config", "http.cookiefile", cacheCookie)
-	m, c = gitCookieMount()
-	assert.Empty(t, m)
+	c, cleanup, err = gitCookieMount()
+	require.NoError(t, err)
+	assert.Nil(t, cleanup)
 	assert.Empty(t, c)
+}
+
+func TestGitCookieSandboxStaging(t *testing.T) {
+	osutil.RequireSandbox(t)
+	repoDir := osutil.SandboxTempDir(t)
+	MakeTestRepo(t, repoDir)
+	homeDir := osutil.SandboxTempDir(t)
+	const cookieData = ".example.com\tTRUE\t/\tTRUE\t0\to\ttoken1\n"
+
+	globalCfg := filepath.Join(homeDir, ".gitconfig")
+	t.Setenv("GIT_CONFIG_GLOBAL", globalCfg)
+	setGlobalCookie := func(path string) {
+		cfg := fmt.Sprintf("[http]\n\tcookiefile = %s\n", path)
+		require.NoError(t, osutil.WriteFile(globalCfg, []byte(cfg)))
+	}
+
+	sandboxOwnedDir := filepath.Join(homeDir, "sandbox-owned", ".git-credential-cache")
+	require.NoError(t, osutil.MkdirAll(filepath.Dir(sandboxOwnedDir)))
+	require.NoError(t, os.Mkdir(sandboxOwnedDir, 0700))
+	sandboxOwnedCookie := filepath.Join(sandboxOwnedDir, "cookie")
+	require.NoError(t, os.WriteFile(sandboxOwnedCookie, []byte(cookieData), 0600))
+	require.NoError(t, osutil.SandboxChown(sandboxOwnedCookie, sandboxOwnedDir))
+
+	rootDir := filepath.Join(homeDir, "root-dir", ".git-credential-cache")
+	require.NoError(t, osutil.MkdirAll(filepath.Dir(rootDir)))
+	require.NoError(t, os.Mkdir(rootDir, 0700))
+	rootDirCookie := filepath.Join(rootDir, "cookie")
+	require.NoError(t, os.WriteFile(rootDirCookie, []byte(cookieData), 0644))
+
+	rootFileDir := filepath.Join(homeDir, "root-file", ".git-credential-cache")
+	require.NoError(t, osutil.MkdirAll(filepath.Dir(rootFileDir)))
+	require.NoError(t, os.Mkdir(rootFileDir, 0700))
+	require.NoError(t, osutil.SandboxChown(rootFileDir))
+	rootFileCookie := filepath.Join(rootFileDir, "cookie")
+	require.NoError(t, os.WriteFile(rootFileCookie, []byte(cookieData), 0600))
+
+	rootAncestorHome := filepath.Join(homeDir, "root-home")
+	require.NoError(t, os.Mkdir(rootAncestorHome, 0700))
+	rootAncestorDir := filepath.Join(rootAncestorHome, ".git-credential-cache")
+	require.NoError(t, osutil.MkdirAll(rootAncestorDir))
+	rootAncestorCookie := filepath.Join(rootAncestorDir, "cookie")
+	require.NoError(t, os.WriteFile(rootAncestorCookie, []byte(cookieData), 0644))
+
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{name: "0700-sandbox-owned", path: sandboxOwnedCookie},
+		{name: "0700-root-dir", path: rootDirCookie},
+		{name: "0600-root-file", path: rootFileCookie},
+		{name: "0700-root-ancestor", path: rootAncestorCookie},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolvedOrig, err := filepath.EvalSymlinks(tc.path)
+			require.NoError(t, err)
+			setGlobalCookie(tc.path)
+
+			cookieFile, cleanup, err := gitCookieMount()
+			require.NoError(t, err)
+			require.NotNil(t, cleanup)
+			assert.NotEqual(t, resolvedOrig, cookieFile)
+			assert.True(t, osutil.IsSandboxOwned(t, cookieFile))
+			assert.True(t, osutil.IsSandboxOwned(t, filepath.Dir(cookieFile)))
+			cleanup()
+			_, statErr := os.Stat(filepath.Dir(cookieFile))
+			assert.ErrorIs(t, statErr, os.ErrNotExist)
+
+			out, err := SandboxedGit(repoDir).runWithNet(
+				"-c", `alias.readcookie=!cat "$(git config --get http.cookiefile)"`,
+				"readcookie",
+			)
+			require.NoError(t, err)
+			assert.Equal(t, cookieData, string(out))
+
+			stagedPathOut, err := SandboxedGit(repoDir).runWithNet("config", "--get", "http.cookiefile")
+			require.NoError(t, err)
+			stagedPath := strings.TrimSpace(string(stagedPathOut))
+			assert.NotEqual(t, resolvedOrig, stagedPath)
+			_, statErr = os.Stat(filepath.Dir(stagedPath))
+			assert.ErrorIs(t, statErr, os.ErrNotExist)
+
+			_, err = SandboxedGit(repoDir).runWithNet("hash-object", resolvedOrig)
+			require.Error(t, err)
+		})
+	}
 }
 
 func TestCanonicalizeCommit(t *testing.T) {
