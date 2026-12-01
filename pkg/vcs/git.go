@@ -105,10 +105,14 @@ func isGitRepo(dir string) bool {
 // .git/objects/info/alternates (created by git clone --shared / --reference) so
 // sandboxed commands can read shared objects without callers passing them manually.
 func GitAlternateDirs(repoDir string) []string {
-	if repoDir == "" {
+	return gitAlternateDirs(gitDirPath(repoDir))
+}
+
+func gitAlternateDirs(gitDir string) []string {
+	if gitDir == "" {
 		return nil
 	}
-	data, err := osutil.ReadFileInRoot(repoDir, filepath.FromSlash(".git/objects/info/alternates"))
+	data, err := osutil.ReadFileInRoot(gitDir, filepath.FromSlash("objects/info/alternates"))
 	if err != nil {
 		return nil
 	}
@@ -119,27 +123,52 @@ func GitAlternateDirs(repoDir string) []string {
 			continue
 		}
 		if !filepath.IsAbs(alt) {
-			alt = filepath.Join(repoDir, ".git", "objects", alt)
+			alt = filepath.Join(gitDir, "objects", alt)
 		}
 		alt = filepath.Clean(alt)
-		if alt != "/" && osutil.IsExist(filepath.Join(alt, "pack")) &&
-			osutil.IsExist(filepath.Join(alt, "info")) {
+		if alt != "/" && isDirNoSymlink(alt) &&
+			isDirNoSymlink(filepath.Join(alt, "pack")) &&
+			isDirNoSymlink(filepath.Join(alt, "info")) &&
+			!slices.Contains(dirs, alt) {
 			dirs = append(dirs, alt)
 		}
 	}
 	return dirs
 }
 
-// GitReadOnlyDirs returns repoDir's .git (if present) and its shared object directories.
-// Sandboxed non-git commands that get repoDir mounted read-write (builds, kernel scripts)
-// should mount these read-only, so that they can't tamper with the repository config
-// or alternates, which are later trusted by git commands.
+// GitReadOnlyDirs returns repoDir's .git directory (if present and not a symlink)
+// and its shared object directories. Sandboxed non-git commands that get repoDir mounted
+// read-write (builds, kernel scripts) should mount these read-only, so that they can't
+// tamper with the repository config or alternates, which are later trusted by git commands.
 func GitReadOnlyDirs(repoDir string) []string {
-	dirs := GitAlternateDirs(repoDir)
-	if gitDir := filepath.Join(repoDir, ".git"); osutil.IsExist(gitDir) {
-		dirs = append(dirs, gitDir)
+	gitDir := gitDirPath(repoDir)
+	if gitDir == "" {
+		return nil
 	}
-	return dirs
+	return append(gitAlternateDirs(gitDir), gitDir)
+}
+
+// TODO: regular .git files ("gitdir: ...") used by git submodules and worktrees are
+// skipped for now. Supporting them safely requires bounded root-confined reads and
+// validating resolved targets without following symlinks inside writable directories.
+func gitDirPath(repoDir string) string {
+	if repoDir == "" {
+		return ""
+	}
+	absRepo, err := filepath.Abs(repoDir)
+	if err != nil {
+		return ""
+	}
+	gitDir := filepath.Join(absRepo, ".git")
+	if !isDirNoSymlink(gitDir) {
+		return ""
+	}
+	return gitDir
+}
+
+func isDirNoSymlink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.IsDir()
 }
 
 func (git *gitRepo) Poll(repo, branch string) (*Commit, error) {
