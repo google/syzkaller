@@ -5,6 +5,7 @@ package vcs
 
 import (
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -107,4 +108,80 @@ git log -1 --format='%an <%ae> (maintainer:TEST)'
 	require.NoError(t, err)
 	require.Len(t, subMtrs, 1)
 	assert.Equal(t, userEmail, subMtrs[0].Address.Address)
+}
+
+func TestGitReadOnlyDirs(t *testing.T) {
+	assert.Nil(t, GitReadOnlyDirs(""))
+	assert.Nil(t, GitAlternateDirs(""))
+
+	tmp := t.TempDir()
+	noGit := filepath.Join(tmp, "no-git")
+	require.NoError(t, os.MkdirAll(noGit, 0755))
+	assert.Nil(t, GitReadOnlyDirs(noGit))
+
+	// Real .git directory + alternates.
+	realRepo := filepath.Join(tmp, "real")
+	realGit := filepath.Join(realRepo, ".git")
+	altDir := filepath.Join(tmp, "shared-objects")
+	require.NoError(t, os.MkdirAll(filepath.Join(realGit, "objects", "info"), 0755))
+	require.NoError(t, os.MkdirAll(filepath.Join(altDir, "pack"), 0755))
+	require.NoError(t, os.MkdirAll(filepath.Join(altDir, "info"), 0755))
+	symAltDir := filepath.Join(tmp, "sym-alt")
+	require.NoError(t, os.Symlink(altDir, symAltDir))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(realGit, "objects", "info", "alternates"),
+		[]byte(altDir+"\n"+altDir+"\n"+symAltDir+"\n"), 0644,
+	))
+	assert.Equal(t, []string{altDir}, GitAlternateDirs(realRepo))
+	assert.Equal(t, []string{altDir, realGit}, GitReadOnlyDirs(realRepo))
+
+	// Symlink and non-directory .git entries must be ignored.
+	hostSecret := filepath.Join(tmp, "host-secret")
+	require.NoError(t, os.WriteFile(hostSecret, []byte("secret"), 0644))
+	outsideDir := filepath.Join(tmp, "outside-dir")
+	require.NoError(t, os.MkdirAll(outsideDir, 0755))
+
+	badCases := []struct {
+		name  string
+		setup func(dir string)
+	}{
+		{
+			name:  "symlink to host dir",
+			setup: func(dir string) { require.NoError(t, os.Symlink(outsideDir, filepath.Join(dir, ".git"))) },
+		},
+		{
+			name:  "symlink to host file",
+			setup: func(dir string) { require.NoError(t, os.Symlink(hostSecret, filepath.Join(dir, ".git"))) },
+		},
+		{
+			name: "regular file",
+			setup: func(dir string) {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+outsideDir+"\n"), 0644))
+			},
+		},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			badDir := filepath.Join(realRepo, "bad", strings.ReplaceAll(tc.name, " ", "-"))
+			require.NoError(t, os.MkdirAll(badDir, 0755))
+			tc.setup(badDir)
+			assert.Nil(t, GitAlternateDirs(badDir))
+			assert.Nil(t, GitReadOnlyDirs(badDir))
+		})
+	}
+
+	// enclosingGitReadOnlyDirs must walk past an untrusted nested .git file/symlink to realRepo/.git.
+	nestedSym := filepath.Join(realRepo, "bad", "nested-sym")
+	require.NoError(t, os.MkdirAll(nestedSym, 0755))
+	require.NoError(t, os.Symlink(outsideDir, filepath.Join(nestedSym, ".git")))
+	root, dirs := enclosingGitReadOnlyDirs(nestedSym)
+	assert.Equal(t, realRepo, root)
+	assert.Equal(t, []string{altDir, realGit}, dirs)
+
+	nestedFile := filepath.Join(realRepo, "bad", "nested-file")
+	require.NoError(t, os.MkdirAll(nestedFile, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(nestedFile, ".git"), []byte("gitdir: "+outsideDir+"\n"), 0644))
+	root, dirs = enclosingGitReadOnlyDirs(nestedFile)
+	assert.Equal(t, realRepo, root)
+	assert.Equal(t, []string{altDir, realGit}, dirs)
 }
