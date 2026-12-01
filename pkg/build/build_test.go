@@ -158,6 +158,26 @@ func makeLinuxBuildParams(t *testing.T, dir string) Params {
 	}
 }
 
+func TestCuttlefishBazelSandbox(t *testing.T) {
+	osutil.RequireSandbox(t)
+	kernelDir := osutil.SandboxTempDir(t)
+	vcs.MakeTestRepo(t, kernelDir)
+	toolsDir := filepath.Join(kernelDir, "tools")
+	require.NoError(t, osutil.MkdirAll(toolsDir))
+	bazelScript := filepath.Join(toolsDir, "bazel")
+	require.NoError(t, osutil.WriteExecFile(bazelScript, []byte(`#!/bin/sh
+set -eu
+! touch .git/escape 2>/dev/null
+! sh -c ': >> .git/config' 2>/dev/null
+touch bazel-ok
+`)))
+	require.NoError(t, osutil.SandboxChown(toolsDir, bazelScript))
+
+	require.NoError(t, cuttlefish{}.runBazel(kernelDir))
+	assert.FileExists(t, filepath.Join(kernelDir, "bazel-ok"))
+	assert.NoFileExists(t, filepath.Join(kernelDir, ".git", "escape"))
+}
+
 func TestCompilerIdentity(t *testing.T) {
 	t.Parallel()
 	for _, compiler := range []string{"gcc", "clang", "bazel"} {

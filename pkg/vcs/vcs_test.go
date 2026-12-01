@@ -53,6 +53,9 @@ func TestPatchForbidden(t *testing.T) {
 	patch1 := []byte("--- /dev/null\n+++ b/.git/file.txt\n@@ -0,0 +1 @@\n+injected\n")
 	require.Error(t, Patch(dir, patch1))
 
+	patchConfig := []byte("--- /dev/null\n+++ b/.git/config\n@@ -0,0 +1 @@\n+injected\n")
+	require.Error(t, Patch(dir, patchConfig))
+
 	// Path traversal must be blocked.
 	patch2 := []byte("--- a/../file.txt\n+++ b/../file.txt\n@@ -0,0 +1 @@\n+injected\n")
 	require.Error(t, Patch(dir, patch2))

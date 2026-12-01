@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/syzkaller/pkg/osutil"
+	"github.com/google/syzkaller/pkg/vcs"
 )
 
 const (
@@ -38,7 +39,13 @@ func (c cuttlefish) runBazel(kernelDir string) error {
 	cmd.Dir = kernelDir
 	// Cuttlefish GKI Bazel checkouts vendor dependencies offline, and JVM/Bazel does not
 	// support libcurl's socks5h:// Unix-socket proxy URL set by SandboxAllowNet anyway.
-	if err := osutil.Sandbox(cmd, osutil.SandboxMountRW(kernelDir)); err != nil {
+	// Mount .git and its alternates read-only so untrusted Bazel targets cannot modify
+	// repository config, hooks, or alternates trusted by subsequent git commands.
+	opts := []osutil.SandboxOption{osutil.SandboxMountRW(kernelDir)}
+	if roDirs := vcs.GitReadOnlyDirs(kernelDir); len(roDirs) > 0 {
+		opts = append(opts, osutil.SandboxMountRO(roDirs...))
+	}
+	if err := osutil.Sandbox(cmd, opts...); err != nil {
 		return fmt.Errorf("failed to sandbox build command: %w", err)
 	}
 	_, err := osutil.Run(time.Hour, cmd)
