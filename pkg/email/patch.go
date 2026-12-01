@@ -18,12 +18,14 @@ import (
 
 func ParsePatch(message []byte) (diff string) {
 	s := bufio.NewScanner(bytes.NewReader(message))
+	var buf strings.Builder
 	diffStarted := false
 	for s.Scan() {
 		ln := s.Text()
 		if lineMatchesDiffStart(ln) {
 			diffStarted = true
-			diff += ln + "\n"
+			buf.WriteString(ln)
+			buf.WriteByte('\n')
 			continue
 		}
 		if diffStarted {
@@ -34,12 +36,14 @@ func ParsePatch(message []byte) (diff string) {
 			if ln == "" || strings.HasPrefix(ln, " ") || strings.HasPrefix(ln, "+") ||
 				strings.HasPrefix(ln, "-") || strings.HasPrefix(ln, "@") ||
 				strings.HasPrefix(ln, "================") {
-				diff += ln + "\n"
+				buf.WriteString(ln)
+				buf.WriteByte('\n')
 				continue
 			}
 			diffStarted = false
 		}
 	}
+	diff = buf.String()
 	if diff != "" {
 		diff = strings.TrimRight(diff, "\n") + "\n"
 	}
