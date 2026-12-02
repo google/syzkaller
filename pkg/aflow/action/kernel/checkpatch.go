@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/syzkaller/pkg/aflow/tool/patchdiff"
+	"github.com/google/syzkaller/pkg/build"
 	"github.com/google/syzkaller/pkg/osutil"
 )
 
@@ -26,11 +27,14 @@ func Checkpatch(repo string) (string, bool, error) {
 	cmd := osutil.Command(filepath.Join(repo, "scripts", "checkpatch.pl"), "--no-tree", "-")
 	cmd.Stdin = strings.NewReader(diff)
 	if err := osutil.Sandbox(cmd, osutil.SandboxMountRO(repo)); err != nil {
-		return "", false, err
+		return "", false, &build.InfraError{Title: err.Error()}
 	}
 
 	output, err := osutil.Run(1*time.Minute, cmd)
 	if err != nil {
+		if infraErr := build.BwrapInfraError(err); infraErr != err {
+			return "", false, infraErr
+		}
 		if verr, ok := errors.AsType[*osutil.VerboseError](err); ok {
 			return string(verr.Output), true, nil
 		}

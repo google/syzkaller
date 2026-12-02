@@ -114,7 +114,7 @@ func runSandboxed(timeout time.Duration, dir, command string, arg ...string) ([]
 		return nil, &InfraError{Title: err.Error()}
 	}
 	out, err := osutil.Run(timeout, cmd)
-	return out, bwrapInfraError(err)
+	return out, BwrapInfraError(err)
 }
 
 // genSSHKeys generates a pair of ssh keys inside the given directory, named key and key.pub.

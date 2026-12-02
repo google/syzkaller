@@ -49,7 +49,7 @@ func (c cuttlefish) runBazel(kernelDir string) error {
 		return &InfraError{Title: fmt.Sprintf("failed to sandbox build command: %v", err)}
 	}
 	_, err := osutil.Run(time.Hour, cmd)
-	return bwrapInfraError(err)
+	return BwrapInfraError(err)
 }
 
 func (c cuttlefish) readCompiler(archivePath string) (string, error) {
