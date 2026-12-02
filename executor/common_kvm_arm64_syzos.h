@@ -917,20 +917,33 @@ one_exception_handler_fn()
 	"mov x0, #" #vector "\n" \
 	"b one_exception_handler\n"
 
-// Current EL with SPx synchronous handler: resume SVC64 (SYZOS_API_SVC) via eret, and treat all
-// other synchronous faults (UDF, BRK, aborts, etc.) as fatal.
-#define SYNC_EL1H_ENTRY         \
-	".balign 0x80\n"        \
-	"msr tpidrro_el0, x0\n" \
-	"mrs x0, esr_el1\n"     \
-	"lsr x0, x0, #26\n"     \
-	"cmp x0, #0x15\n"       \
-	"mrs x0, tpidrro_el0\n" \
-	"b.ne 1f\n"             \
-	"eret\n"                \
-	"1:\n"                  \
-	"mov x0, #4\n"          \
-	"b one_exception_handler\n"
+// Current EL with SPx synchronous handler: resume SVC64 (SYZOS_API_SVC) via eret; handle
+// self-hosted hardware debug exceptions (BREAKPT_CUR=0x31, SOFTSTP_CUR=0x33, WATCHPT_CUR=0x35)
+// by masking debug exceptions in SPSR_EL1.D so eret resumes cleanly past the trapped instruction
+// while keeping ESR_EL1/ELR_EL1/FAR_EL1 observable; treat all other synchronous faults (UDF, BRK,
+// aborts, etc.) as fatal.
+#define SYNC_EL1H_ENTRY             \
+	".balign 0x80\n"            \
+	"msr tpidrro_el0, x0\n"     \
+	"mrs x0, esr_el1\n"         \
+	"lsr x0, x0, #26\n"         \
+	"cmp x0, #0x15\n"           \
+	"b.eq 1f\n"                 \
+	"cmp x0, #0x31\n"           \
+	"b.eq 2f\n"                 \
+	"cmp x0, #0x33\n"           \
+	"b.eq 2f\n"                 \
+	"cmp x0, #0x35\n"           \
+	"b.eq 2f\n"                 \
+	"mov x0, #4\n"              \
+	"b one_exception_handler\n" \
+	"2:\n"                      \
+	"mrs x0, spsr_el1\n"        \
+	"orr x0, x0, #0x200\n"      \
+	"msr spsr_el1, x0\n"        \
+	"1:\n"                      \
+	"mrs x0, tpidrro_el0\n"     \
+	"eret\n"
 
 // clang-format off
 // guest_vector_table_fn() is never used, it is just needed to declare guest_vector_table()
