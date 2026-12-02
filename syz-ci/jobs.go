@@ -477,7 +477,11 @@ func (jp *JobProcessor) bisect(job *Job, mgrcfg *mgrconfig.Config) error {
 			return fmt.Errorf("failed to read baseline config: %w", err)
 		}
 	}
-	err := jp.prepareBisectionRepo(mgrcfg, req, mgr.kernelBuildDir)
+	var roDirs []string
+	if osutil.IsExist(mgr.kernelBuildDir) {
+		roDirs = []string{mgr.kernelBuildDir}
+	}
+	err := jp.prepareBisectionRepo(mgrcfg, req, roDirs)
 	if err != nil {
 		return err
 	}
@@ -523,7 +527,7 @@ func (jp *JobProcessor) bisect(job *Job, mgrcfg *mgrconfig.Config) error {
 			Userspace:        mgr.mgrcfg.Userspace,
 			BuilderImage:     mgr.mgrcfg.KernelBuilderImage,
 			Backports:        mgr.backportCommits(),
-			RepoReadOnlyDirs: []string{mgr.kernelBuildDir},
+			RepoReadOnlyDirs: roDirs,
 		},
 		Syzkaller: bisect.SyzkallerConfig{
 			Repo:   jp.cfg.SyzkallerRepo,
@@ -755,13 +759,14 @@ func (jp *JobProcessor) initJobRepo(mgr *Manager, repoDir string) error {
 	return nil
 }
 
-func (jp *JobProcessor) prepareBisectionRepo(mgrcfg *mgrconfig.Config, req *dashapi.JobPollResp, refDir string) error {
+func (jp *JobProcessor) prepareBisectionRepo(mgrcfg *mgrconfig.Config, req *dashapi.JobPollResp,
+	roDirs []string) error {
 	if req.MergeBaseRepo == "" {
 		// No need to.
 		return nil
 	}
 	repo, err := vcs.NewRepo(mgrcfg.TargetOS, mgrcfg.Type, mgrcfg.KernelBuildSrc,
-		vcs.OptReadOnlyDirs(refDir))
+		vcs.OptReadOnlyDirs(roDirs...))
 	if err != nil {
 		return fmt.Errorf("failed to create kernel repo: %w", err)
 	}

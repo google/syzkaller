@@ -262,3 +262,69 @@ func TestPollManagerCommitsInitJobRepo(t *testing.T) {
 	require.Contains(t, byTitle, c2.Title)
 	assert.Equal(t, c2.Hash, byTitle[c2.Title].Hash)
 }
+
+func TestBisectMissingManagerKernelDir(t *testing.T) {
+	osutil.RequireSandbox(t)
+	tmp := osutil.SandboxTempDir(t)
+	remote := vcs.MakeTestRepo(t, filepath.Join(tmp, "remote"))
+	remote.Git("checkout", "-b", "master")
+	c1 := remote.CommitChange("first")
+	mergeBaseRemote := vcs.MakeTestRepo(t, filepath.Join(tmp, "merge-base"))
+	mergeBaseRemote.Git("checkout", "-b", "next")
+	mergeBaseRemote.CommitChange("next-first")
+	image := filepath.Join(tmp, "image")
+	require.NoError(t, osutil.WriteFile(image, nil))
+	binDir := osutil.SandboxTempDir(t)
+
+	cfg := &Config{
+		SyzkallerRepo: remote.Dir,
+		BisectBinDir:  binDir,
+	}
+	mgr, err := createManager(filepath.Join(tmp, "manager"), cfg, &ManagerConfig{
+		Name:      "test",
+		Repo:      remote.Dir,
+		Branch:    "master",
+		Userspace: image,
+		managercfg: &mgrconfig.Config{
+			Name:    "test",
+			Type:    targets.GVisor,
+			VM:      []byte("{}"),
+			Derived: mgrconfig.Derived{TargetOS: targets.Linux, TargetArch: targets.AMD64, TargetVMArch: targets.AMD64},
+		},
+	}, false)
+	require.NoError(t, err)
+	require.NoDirExists(t, mgr.kernelBuildDir)
+
+	jp := &JobProcessor{
+		JobManager: &JobManager{cfg: cfg},
+		baseDir:    filepath.Join(tmp, "jobs"),
+	}
+	resp := jp.process(&Job{
+		mgr: mgr,
+		req: &dashapi.JobPollResp{
+			ID:              "bisect-job",
+			Type:            dashapi.JobBisectCause,
+			Manager:         mgr.name,
+			KernelRepo:      remote.Dir,
+			KernelBranch:    "master",
+			KernelCommit:    c1.Hash,
+			KernelConfig:    []byte("CONFIG_FOO=y\n"),
+			SyzkallerCommit: c1.Hash,
+		},
+	})
+	// VCS setup and bisect.Run's CheckoutBranch must succeed without mgr.kernelBuildDir;
+	// execution reaches BuildSyzkaller on the synthetic repo instead of failing in bwrap.
+	require.Zero(t, resp.Flags&dashapi.BisectResultInfraError)
+	require.NotContains(t, string(resp.Error), "no such file or directory")
+	require.Contains(t, string(resp.Error), "syzkaller")
+
+	// prepareBisectionRepo must also succeed when MergeBaseRepo is set and mgr.kernelBuildDir is missing.
+	jobRepoDir := filepath.Join(tmp, "merge-base-job-kernel")
+	mgrcfg := mgr.jobConfig()
+	mgrcfg.KernelBuildSrc = jobRepoDir
+	require.NoError(t, jp.prepareBisectionRepo(mgrcfg, &dashapi.JobPollResp{
+		MergeBaseRepo:   mergeBaseRemote.Dir,
+		MergeBaseBranch: "next",
+	}, nil))
+	require.DirExists(t, filepath.Join(jobRepoDir, ".git"))
+}
