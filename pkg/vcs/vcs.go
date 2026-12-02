@@ -6,8 +6,10 @@ package vcs
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/mail"
+	"os/exec"
 	"regexp"
 	"runtime"
 	"slices"
@@ -291,15 +293,18 @@ func Patch(dir string, patch []byte) error {
 	}
 	// Do --check first to not mess with partially consistent state.
 	if output, err := runApply("--check"); err != nil {
+		if _, ok := errors.AsType[*exec.ExitError](err); !ok {
+			return err
+		}
 		// If it reverses clean, then it's already applied.
 		if _, err := runApply("--reverse", "--check"); err == nil {
 			return fmt.Errorf("patch is already applied")
 		}
-		return fmt.Errorf("failed to apply patch:\n%s", output)
+		return fmt.Errorf("failed to apply patch: %w\n%s", err, output)
 	}
 	// Now apply for real.
 	if output, err := runApply(); err != nil {
-		return fmt.Errorf("failed to apply patch after dry run:\n%s", output)
+		return fmt.Errorf("failed to apply patch after dry run: %w\n%s", err, output)
 	}
 	return nil
 }

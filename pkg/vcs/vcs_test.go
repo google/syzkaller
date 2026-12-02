@@ -42,6 +42,11 @@ func TestPatch(t *testing.T) {
 
 			err = Patch(dir, patch)
 			require.ErrorContains(t, err, "patch is already applied")
+
+			badPatch := []byte("--- a/missing.txt\n+++ b/missing.txt\n@@ -1 +1 @@\n-foo\n+bar\n")
+			err = Patch(dir, badPatch)
+			require.ErrorContains(t, err, "failed to apply patch:")
+			require.ErrorContains(t, err, "missing.txt")
 		})
 	}
 }
@@ -61,6 +66,18 @@ func TestPatchForbidden(t *testing.T) {
 	// Path traversal must be blocked.
 	patch2 := []byte("--- a/../file.txt\n+++ b/../file.txt\n@@ -0,0 +1 @@\n+injected\n")
 	require.Error(t, Patch(dir, patch2))
+}
+
+func TestPatchErrorPropagation(t *testing.T) {
+	patch := []byte("--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-a\n+b\n")
+	err := Patch(filepath.Join(t.TempDir(), "missing"), patch)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NotContains(t, err.Error(), "failed to apply patch")
+
+	osutil.RequireSandbox(t)
+	err = Patch("/tmp", patch)
+	require.ErrorContains(t, err, "refusing to mount")
+	require.NotContains(t, err.Error(), "failed to apply patch")
 }
 
 func TestGitIgnoreFsmonitor(t *testing.T) {
