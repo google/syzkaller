@@ -1,0 +1,102 @@
+FILE: drivers/base/power/wakeup.c
+
+BUG: scheduling while atomic: swapper/0/0/0x00000102
+Modules linked in:
+Preemption disabled at:
+[<81bb8634>] schedule_preempt_disabled+0x20/0x24 kernel/sched/core.c:7434
+Kernel panic - not syncing: scheduling while atomic: panic_on_warn set ...
+CPU: 0 UID: 0 PID: 0 Comm: swapper/0 Not tainted syzkaller #0 PREEMPT 
+Hardware name: ARM-Versatile Express
+Call trace: 
+[<80201a08>] (dump_backtrace) from [<80201afc>] (show_stack+0x18/0x1c arch/arm/kernel/traps.c:257)
+ r7:8321c4bc r6:00000000 r5:82328c7c r4:00000001
+[<80201ae4>] (show_stack) from [<8021e858>] (__dump_stack lib/dump_stack.c:94 [inline])
+[<80201ae4>] (show_stack) from [<8021e858>] (dump_stack_lvl+0x5c/0x70 lib/dump_stack.c:120)
+[<8021e7fc>] (dump_stack_lvl) from [<8021e884>] (dump_stack+0x18/0x1c lib/dump_stack.c:129)
+ r7:8321c4bc r6:00000000 r5:83218380 r4:83483d7c
+[<8021e86c>] (dump_stack) from [<802026b8>] (vpanic+0x114/0x320 kernel/panic.c:651)
+[<802025a4>] (vpanic) from [<802028f8>] (trace_suspend_resume+0x0/0x100 kernel/panic.c:788)
+ r7:830d7880
+[<802028c4>] (panic) from [<80251b58>] (check_panic_on_warn kernel/panic.c:525 [inline])
+[<802028c4>] (panic) from [<80251b58>] (get_taint+0x0/0x1c kernel/panic.c:520)
+ r3:8320b188 r2:00000001 r1:82319200 r0:82316170
+[<80251ae0>] (check_panic_on_warn) from [<8028fe80>] (__schedule_bug+0x80/0x94 kernel/sched/core.c:6090)
+[<8028fe00>] (__schedule_bug) from [<81bb7d60>] (schedule_debug kernel/sched/core.c:6119 [inline])
+[<8028fe00>] (__schedule_bug) from [<81bb7d60>] (__schedule+0xd20/0x147c kernel/sched/core.c:7133)
+ r5:83201b98 r4:00000000
+[<81bb7040>] (__schedule) from [<81bb84e8>] (__schedule_loop kernel/sched/core.c:7361 [inline])
+[<81bb7040>] (__schedule) from [<81bb84e8>] (schedule+0x2c/0xec kernel/sched/core.c:7376)
+ r10:00000000 r9:7fffffff r8:83201b3c r7:00000002 r6:83218380 r5:83201b98
+ r4:83218380
+[<81bb84bc>] (schedule) from [<81bbff50>] (schedule_timeout+0xcc/0x114 kernel/time/sleep_timeout.c:75)
+ r5:83201b98 r4:7fffffff
+[<81bbfe84>] (schedule_timeout) from [<81bb909c>] (do_wait_for_common kernel/sched/completion.c:100 [inline])
+[<81bbfe84>] (schedule_timeout) from [<81bb909c>] (__wait_for_common+0x90/0x1b8 kernel/sched/completion.c:121)
+ r6:83201b94 r5:83201b98 r4:83218380
+[<81bb900c>] (__wait_for_common) from [<81bb91e4>] (wait_for_common kernel/sched/completion.c:132 [inline])
+[<81bb900c>] (__wait_for_common) from [<81bb91e4>] (wait_for_completion+0x20/0x24 kernel/sched/completion.c:153)
+ r10:83201d34 r9:00002e00 r8:00000101 r7:00000000 r6:dddcff80 r5:83361770
+ r4:00000000
+[<81bb91c4>] (wait_for_completion) from [<8030596c>] (__synchronize_srcu+0x9c/0xcc kernel/rcu/srcutree.c:1477)
+[<803058d0>] (__synchronize_srcu) from [<80305a38>] (synchronize_srcu_expedited kernel/rcu/srcutree.c:1502 [inline])
+[<803058d0>] (__synchronize_srcu) from [<80305a38>] (synchronize_srcu+0x78/0x14c kernel/rcu/srcutree.c:1558)
+ r5:60000113 r4:83361770
+[<803059c0>] (synchronize_srcu) from [<80c27800>] (wakeup_source_remove drivers/base/power/wakeup.c:201 [inline])
+[<803059c0>] (synchronize_srcu) from [<80c27800>] (wakeup_source_unregister.part.0+0x64/0x1b4 drivers/base/power/wakeup.c:237)
+ r7:00000000 r6:86ddfc40 r5:00000113 r4:87aa3c00
+[<80c2779c>] (wakeup_source_unregister.part.0) from [<80c27968>] (wakeup_source_unregister+0x18/0x1c drivers/base/power/wakeup.c:236)
+ r7:00000000 r6:86ddfc40 r5:868dd000 r4:868dd008
+[<80c27950>] (wakeup_source_unregister) from [<81331ba0>] (mmc_host_classdev_release+0x1c/0x58 drivers/mmc/core/host.c:69)
+[<81331b84>] (mmc_host_classdev_release) from [<80c03f40>] (device_release+0x40/0xb0 drivers/base/core.c:2640)
+ r5:87abc000 r4:868dd008
+[<80c03f00>] (device_release) from [<81b8b3b0>] (kobject_cleanup lib/kobject.c:689 [inline])
+[<80c03f00>] (device_release) from [<81b8b3b0>] (kobject_release lib/kobject.c:720 [inline])
+[<80c03f00>] (device_release) from [<81b8b3b0>] (kref_put include/linux/kref.h:65 [inline])
+[<80c03f00>] (device_release) from [<81b8b3b0>] (kobject_put+0xa0/0x258 lib/kobject.c:737)
+ r5:81d5e268 r4:868dd008
+[<81b8b310>] (kobject_put) from [<80c040b4>] (put_device+0x18/0x1c drivers/base/core.c:3884)
+ r8:00000101 r7:8135038c r6:868dd000 r5:00000000 r4:868dd000
+[<80c0409c>] (put_device) from [<81332304>] (mmc_free_host+0x30/0x34 drivers/mmc/core/host.c:703)
+[<813322d4>] (mmc_free_host) from [<813504ec>] (vub300_delete drivers/mmc/host/vub300.c:379 [inline])
+[<813322d4>] (mmc_free_host) from [<813504ec>] (kref_put include/linux/kref.h:65 [inline])
+[<813322d4>] (mmc_free_host) from [<813504ec>] (vub300_inactivity_timer_expired drivers/mmc/host/vub300.c:747 [inline])
+[<813322d4>] (mmc_free_host) from [<813504ec>] (vub300_inactivity_timer_expired+0x160/0x1b8 drivers/mmc/host/vub300.c:742)
+ r5:00000000 r4:868ddaec
+[<8135038c>] (vub300_inactivity_timer_expired) from [<80331320>] (call_timer_fn+0x30/0x268 kernel/time/timer.c:1748)
+ r7:8135038c r6:83218380 r5:868ddaec r4:868ddaec
+[<803312f0>] (call_timer_fn) from [<803317f4>] (expire_timers kernel/time/timer.c:1799 [inline])
+[<803312f0>] (call_timer_fn) from [<803317f4>] (__run_timers+0x29c/0x420 kernel/time/timer.c:2374)
+ r10:83201d34 r9:00002e00 r8:00000000 r7:8135038c r6:8320b194 r5:868ddaec
+ r4:dddc7000
+[<80331558>] (__run_timers) from [<803319e0>] (__run_timer_base kernel/time/timer.c:2386 [inline])
+[<80331558>] (__run_timers) from [<803319e0>] (__run_timer_base kernel/time/timer.c:2378 [inline])
+[<80331558>] (__run_timers) from [<803319e0>] (run_timer_base+0x68/0x78 kernel/time/timer.c:2395)
+ r10:83218380 r9:00000082 r8:00000101 r7:00000004 r6:00000002 r5:00000001
+ r4:dddc7000
+[<80331978>] (run_timer_base) from [<80331a0c>] (run_timer_softirq+0x1c/0x34 kernel/time/timer.c:2405)
+ r4:83203084
+[<803319f0>] (run_timer_softirq) from [<8025b2b4>] (handle_softirqs+0x160/0x4e8 kernel/softirq.c:645)
+[<8025b154>] (handle_softirqs) from [<8025b7d8>] (__do_softirq kernel/softirq.c:679 [inline])
+[<8025b154>] (handle_softirqs) from [<8025b7d8>] (invoke_softirq kernel/softirq.c:519 [inline])
+[<8025b154>] (handle_softirqs) from [<8025b7d8>] (__irq_exit_rcu+0x150/0x1d4 kernel/softirq.c:758)
+ r10:824e697c r9:83218380 r8:00000000 r7:83201e88 r6:824e697c r5:82521180
+ r4:83218380
+[<8025b688>] (__irq_exit_rcu) from [<8025bb20>] (irq_exit+0x10/0x18 kernel/softirq.c:787)
+ r5:82521180 r4:830d70ec
+[<8025bb10>] (irq_exit) from [<81bb36bc>] (generic_handle_arch_irq+0x7c/0x80 kernel/irq/handle.c:293)
+[<81bb3640>] (generic_handle_arch_irq) from [<80200bdc>] (__irq_svc+0x7c/0xbc arch/arm/kernel/entry-armv.S:228)
+Exception stack(0x83201e88 to 0x83201ed0)
+1e80:                   00000000 82328c7c 0005eee4 00000001 83218380 00000000
+1ea0: 00000000 830d62f0 00000000 8320b20c 824e697c 83201ef4 83201ec8 83201ed8
+1ec0: 81bb4360 81bb4f30 20000013 ffffffff
+ r9:83218380 r8:00000000 r7:83201ebc r6:ffffffff r5:20000013 r4:81bb4f30
+[<81bb4ee4>] (default_idle_call) from [<802b8ae0>] (cpuidle_idle_call kernel/sched/idle.c:199 [inline])
+[<81bb4ee4>] (default_idle_call) from [<802b8ae0>] (do_idle+0x240/0x3c0 kernel/sched/idle.c:355)
+ r7:830d62f0 r6:00000000 r5:8320b1e8 r4:83218380
+[<802b88a0>] (do_idle) from [<802b8f70>] (cpu_startup_entry+0x30/0x34 kernel/sched/idle.c:454)
+ r10:83217db4 r9:8245fad4 r8:00000000 r7:dddf03ec r6:8320b140 r5:8321eec0
+ r4:000000e5
+[<802b8f40>] (cpu_startup_entry) from [<81bb52bc>] (rest_init+0x110/0x114 init/main.c:732)
+[<81bb51ac>] (rest_init) from [<8300148c>] (start_kernel+0x864/0x880 init/main.c:1190)
+[<83000c28>] (start_kernel) from [<00000000>] (0x0)
+Rebooting in 86400 seconds..

@@ -101,7 +101,10 @@ func ctorLinux(cfg *config) (reporterImpl, []string, error) {
 		regexp.MustCompile(`^kernel/printk/printk.*.c`),
 		regexp.MustCompile(`^kernel/softirq.c`),
 		regexp.MustCompile(`^kernel/kthread.c`),
-		regexp.MustCompile(`^kernel/sched/.*.c`),
+		regexp.MustCompile(`^kernel/sched/completion\.c`),
+		regexp.MustCompile(`^kernel/sched/swait\.c`),
+		regexp.MustCompile(`^kernel/sched/wait\.c`),
+		regexp.MustCompile(`^kernel/sched/wait_bit\.c`),
 		regexp.MustCompile(`^kernel/stacktrace.c`),
 		regexp.MustCompile(`^kernel/task_work\.c`),
 		regexp.MustCompile(`^kernel/time/sleep_timeout\.c`),
@@ -120,7 +123,10 @@ func ctorLinux(cfg *config) (reporterImpl, []string, error) {
 		`(hardirqs|softirqs)\s+last\s+(enabled|disabled)|` +
 			`,\s+at:\s+|` +
 			`^\s*#\d+:|` +
-			`^Register r\d+ information`,
+			`^Register r\d+ information|` +
+			`\b(___?might_sleep|__might_resched|sched_show_task|dump_cpu_task)\b|` +
+			`\b(try_to_wake_up|default_wake_function|wake_up_process|wake_up_state)\b|` +
+			`Illegal context switch in RCU`,
 	)
 	// These pattern do _not_ start a new report, i.e. can be in a middle of another report.
 	ctx.reportStartIgnores = []*regexp.Regexp{
@@ -963,8 +969,12 @@ func (ctx *linux) extractGuiltyFile(rep *Report) string {
 	return ctx.extractGuiltyFileRaw(rep.Title, rep.Report[rep.reportPrefixLen:])
 }
 
+var schedCoreFileRe = regexp.MustCompile(`^kernel/sched/core\.c`)
+
 func (ctx *linux) extractGuiltyFileRaw(title string, report []byte) string {
+	var extraIgnores []*regexp.Regexp
 	if strings.HasPrefix(title, "INFO: rcu detected stall") {
+		extraIgnores = []*regexp.Regexp{schedCoreFileRe}
 		// Special case for rcu stalls.
 		// There are too many frames that we want to skip before actual guilty frames,
 		// we would need to ignore too many files and that would be fragile.
@@ -973,16 +983,28 @@ func (ctx *linux) extractGuiltyFileRaw(title string, report []byte) string {
 		for _, interruptEnd := range []string{"apic_timer_interrupt+0x",
 			"el1h_64_irq+0x", "Exception stack"} {
 			if pos := bytes.Index(report, []byte(interruptEnd)); pos != -1 {
-				if file := ctx.extractGuiltyFileImpl(report[pos:]); file != "" {
+				if file := ctx.extractGuiltyFileImpl(report[pos:], extraIgnores...); file != "" {
 					return file
 				}
 			}
 		}
+	} else if strings.HasPrefix(title, "INFO: task hung") ||
+		strings.HasPrefix(title, "INFO: task can't die") ||
+		strings.HasPrefix(title, "kernel panic: hung_task") ||
+		strings.HasPrefix(title, "BUG: workqueue lockup") ||
+		strings.HasPrefix(title, "BUG: scheduling while atomic") {
+		extraIgnores = []*regexp.Regexp{schedCoreFileRe}
 	}
-	return ctx.extractGuiltyFileImpl(report)
+	return ctx.extractGuiltyFileImpl(report, extraIgnores...)
 }
 
-func (ctx *linux) extractGuiltyFileImpl(report []byte) string {
+func (ctx *linux) extractGuiltyFileImpl(report []byte, extraIgnores ...*regexp.Regexp) string {
+	isIgnored := func(file, line []byte) bool {
+		return matchesAny(file, ctx.guiltyFileIgnores) ||
+			matchesAny(file, extraIgnores) ||
+			ctx.guiltyLineIgnore.Match(line)
+	}
+
 	// Extract the first possible guilty file.
 	guilty := ""
 	var line []byte
@@ -1001,7 +1023,7 @@ func (ctx *linux) extractGuiltyFileImpl(report []byte) string {
 			guilty = string(file)
 		}
 
-		if matchesAny(file, ctx.guiltyFileIgnores) || ctx.guiltyLineIgnore.Match(line) {
+		if isIgnored(file, line) {
 			continue
 		}
 		guilty = path.Clean(string(file))
@@ -1017,7 +1039,7 @@ func (ctx *linux) extractGuiltyFileImpl(report []byte) string {
 			continue
 		}
 		file := match[1]
-		if matchesAny(file, ctx.guiltyFileIgnores) || ctx.guiltyLineIgnore.Match(line) {
+		if isIgnored(file, line) {
 			continue
 		}
 		clean := path.Clean(string(file))
