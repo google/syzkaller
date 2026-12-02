@@ -315,7 +315,9 @@ func Wrap(cmd *exec.Cmd, opts ...Option) error {
 			"--setenv", "GIT_PROXY_COMMAND", sandboxGitScript,
 		)
 	}
-	args = append(args, "--", execPath)
+	// Lock the ephemeral root tmpfs itself read-only (non-recursively) after all
+	// mountpoints and --dir targets have been created so writes cannot hit /.
+	args = append(args, "--remount-ro", "/", "--", execPath)
 	args = append(args, origArgs[1:]...)
 	cmd.Path = bwrapPath
 	cmd.Args = args

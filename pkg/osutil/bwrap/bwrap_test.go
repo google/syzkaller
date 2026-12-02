@@ -454,7 +454,8 @@ func TestWrap(t *testing.T) {
 	cmd := exec.Command("sh", "-c", fmt.Sprintf(
 		"echo $HOME:$CCACHE_DISABLE:$RUSTUP_HOME:$CARGO_HOME:$EXPLICIT_VAR:${GOOGLE_API_KEY:-empty} && "+
 			"! grep -qa top-secret-api-key /proc/1/environ && "+
-			"grep -q '^CapEff:\t0000000000000000$' /proc/self/status && test ! -e %q",
+			"grep -q '^CapEff:\t0000000000000000$' /proc/self/status && test ! -e %q && "+
+			"! touch /ro-root-check 2>/dev/null && touch /tmp/tmp-ok $HOME/home-ok",
 		secretFile))
 	cmd.Dir = workDir
 	require.NoError(t, Wrap(cmd, WithEnv("EXPLICIT_VAR=allowed-val")))
