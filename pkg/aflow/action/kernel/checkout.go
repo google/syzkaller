@@ -162,14 +162,15 @@ func checkoutScratch(ctx *aflow.Context, args checkoutScratchArgs) (checkoutScra
 
 // fullGitClone checks out the commit with the complete commit history,
 // which is required by the git tools we give to LLM agents.
-// Cloning from a local repo hardlinks the objects, so the history costs us nothing.
+// Cloning from a local repo uses --shared (writing objects/info/alternates instead of copying
+// multi-gigabyte packfiles across bwrap bind mounts where link(2) fails with EXDEV).
 func fullGitClone(dir, remoteDir, commit string) error {
 	if err := osutil.SandboxChown(dir); err != nil {
 		return err
 	}
 	git := vcs.SandboxedGit(dir, remoteDir)
 	// Clone without a checkout, otherwise git materializes the remote HEAD first.
-	if _, err := git.RunTimeout(time.Hour, "clone", "--no-checkout", remoteDir, "."); err != nil {
+	if _, err := git.RunTimeout(time.Hour, "clone", "--shared", "--no-checkout", remoteDir, "."); err != nil {
 		return err
 	}
 	_, err := git.RunTimeout(time.Hour, "checkout", commit)
@@ -179,7 +180,9 @@ func fullGitClone(dir, remoteDir, commit string) error {
 // shallowGitClone creates a checkout with a single commit.
 // It's only suitable for checkouts that are used for code edits and builds.
 func shallowGitClone(dir, remoteDir string) error {
-	git := vcs.SandboxedGit(dir, remoteDir)
+	// remoteDir itself may have been cloned with --shared, so mount its alternates too.
+	roDirs := append([]string{remoteDir}, vcs.GitAlternateDirs(remoteDir)...)
+	git := vcs.SandboxedGit(dir, roDirs...)
 	if _, err := git.RunTimeout(time.Hour, "init"); err != nil {
 		return err
 	}

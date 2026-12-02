@@ -35,6 +35,10 @@ func TestCheckout(t *testing.T) {
 
 	res, err := checkout(ctx, checkoutArgs{KernelRepo: repo.Dir, KernelCommit: commit})
 	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(res.KernelSrc, ".git", "objects", "info", "alternates"))
+	packs, err := filepath.Glob(filepath.Join(res.KernelSrc, ".git", "objects", "pack", "*"))
+	require.NoError(t, err)
+	require.Empty(t, packs)
 	require.Equal(t, commit, headCommit(t, res.KernelSrc))
 	// The git tools work on KernelSrc, so it must contain the full commit history.
 	require.Equal(t, wantCommits, gitLogCommits(t, res.KernelSrc))
