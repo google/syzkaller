@@ -194,7 +194,7 @@ func runMake(params Params, extraArgs ...string) error {
 	}
 	output, err := osutil.Run(time.Hour, cmd)
 	params.Tracer.Logf("build log:\n%s", output)
-	return bwrapInfraError(err)
+	return BwrapInfraError(err)
 }
 
 func LinuxMakeArgs(target *targets.Target, compiler, linker, ccache, buildDir string, jobs int) []string {

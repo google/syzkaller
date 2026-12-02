@@ -96,10 +96,10 @@ func BuildKernel(buildDir, srcDir, cfg, targetOS, targetArch, targetVMArch strin
 	cmd := osutil.Command(configScript, configArgs...)
 	cmd.Dir = buildDir
 	if err := osutil.Sandbox(cmd, osutil.SandboxMountRW(buildDir), osutil.SandboxMountRO(roDirs...)); err != nil {
-		return err
+		return &build.InfraError{Title: err.Error()}
 	}
 	if _, err := osutil.Run(time.Hour, cmd); err != nil {
-		return err
+		return build.BwrapInfraError(err)
 	}
 	image := filepath.FromSlash(build.LinuxKernelImage(targetVMArch))
 	makeArgs := build.LinuxMakeArgs(target, targets.DefaultLLVMCompiler, targets.DefaultLLVMLinker,
@@ -115,7 +115,7 @@ func BuildKernel(buildDir, srcDir, cfg, targetOS, targetArch, targetVMArch strin
 	makeCmd := osutil.Command("make", makeArgs...)
 	makeCmd.Dir = buildDir
 	if err := osutil.Sandbox(makeCmd, osutil.SandboxMountRW(buildDir), osutil.SandboxMountRO(roDirs...)); err != nil {
-		return err
+		return &build.InfraError{Title: err.Error()}
 	}
 	if _, err := osutil.Run(time.Hour, makeCmd); err != nil {
 		buildErr := build.ExtractRootCause(err, targets.Linux, srcDir)
