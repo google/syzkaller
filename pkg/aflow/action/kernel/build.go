@@ -5,6 +5,7 @@
 package kernel
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -118,6 +119,9 @@ func BuildKernel(buildDir, srcDir, cfg, targetOS, targetArch, targetVMArch strin
 	}
 	if _, err := osutil.Run(time.Hour, makeCmd); err != nil {
 		buildErr := build.ExtractRootCause(err, targets.Linux, srcDir)
+		if _, ok := errors.AsType[*build.InfraError](buildErr); ok {
+			return buildErr
+		}
 		if buildErr == err {
 			return aflow.FlowError(err)
 		}

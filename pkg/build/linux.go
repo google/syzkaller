@@ -190,11 +190,11 @@ func runMake(params Params, extraArgs ...string) error {
 		osutil.SandboxMountRO(roDirs...),
 		osutil.SandboxEnv(slices.Concat(kbuildEnv, params.Env)...),
 	); err != nil {
-		return err
+		return &InfraError{Title: err.Error()}
 	}
 	output, err := osutil.Run(time.Hour, cmd)
 	params.Tracer.Logf("build log:\n%s", output)
-	return err
+	return bwrapInfraError(err)
 }
 
 func LinuxMakeArgs(target *targets.Target, compiler, linker, ccache, buildDir string, jobs int) []string {

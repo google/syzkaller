@@ -5,6 +5,7 @@ package build
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/syzkaller/pkg/debugtracer"
 	"github.com/google/syzkaller/pkg/osutil"
@@ -245,6 +247,71 @@ func TestExtractRootCause(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExtractRootCauseBwrap(t *testing.T) {
+	for _, out := range []string{
+		"bwrap: setting up uid map: Permission denied\n",
+		"\nbwrap: execvp /usr/bin/make: No such file or directory\n",
+	} {
+		err := &osutil.VerboseError{Output: []byte(out), ExitCode: 1}
+		got := ExtractRootCause(err, targets.Linux, "")
+		infra, ok := errors.AsType[*InfraError](got)
+		require.True(t, ok, "expected *InfraError for %q, got %T (%v)", out, got, got)
+		assert.Equal(t, strings.TrimSpace(out), infra.Title)
+		assert.Equal(t, []byte(out), infra.Output)
+	}
+
+	// Only leading bwrap: diagnostics must trigger InfraError, not mid-log compiler lines.
+	midLog := "  CC foo.o\nfoo.c:1:2: error: bad\nbwrap: fake line\n"
+	got := ExtractRootCause(&osutil.VerboseError{Output: []byte(midLog), ExitCode: 2}, targets.Linux, "")
+	_, ok := errors.AsType[*KernelError](got)
+	assert.True(t, ok, "expected *KernelError for build log, got %T (%v)", got, got)
+}
+
+func TestSandboxInfraError(t *testing.T) {
+	osutil.RequireSandbox(t)
+
+	dir := osutil.SandboxTempDir(t)
+	badEnvParams := Params{
+		TargetOS:   targets.Linux,
+		TargetArch: targets.AMD64,
+		VMType:     "qemu",
+		KernelDir:  dir,
+		OutputDir:  t.TempDir(),
+		Config:     []byte("CONFIG_FOO=y\n"),
+		Env:        []string{"INVALID_ENV_ENTRY"},
+	}
+	_, err := Image(badEnvParams)
+	_, ok := errors.AsType[*InfraError](err)
+	assert.True(t, ok, "Image osutil.Sandbox error must be *InfraError, got %T (%v)", err, err)
+	err = Clean(badEnvParams)
+	_, ok = errors.AsType[*InfraError](err)
+	assert.True(t, ok, "Clean osutil.Sandbox error must be *InfraError, got %T (%v)", err, err)
+
+	missingMakeParams := badEnvParams
+	missingMakeParams.Env = nil
+	missingMakeParams.Make = "/nonexistent-syz-make"
+	_, err = Image(missingMakeParams)
+	_, ok = errors.AsType[*InfraError](err)
+	assert.True(t, ok, "Image bwrap execvp error must be *InfraError, got %T (%v)", err, err)
+	err = Clean(missingMakeParams)
+	_, ok = errors.AsType[*InfraError](err)
+	assert.True(t, ok, "Clean bwrap execvp error must be *InfraError, got %T (%v)", err, err)
+
+	err = cuttlefish{}.runBazel("/tmp")
+	_, ok = errors.AsType[*InfraError](err)
+	assert.True(t, ok, "cuttlefish sandbox error must be *InfraError, got %T (%v)", err, err)
+	err = cuttlefish{}.runBazel(dir)
+	_, ok = errors.AsType[*InfraError](err)
+	assert.True(t, ok, "cuttlefish bwrap execvp error must be *InfraError, got %T (%v)", err, err)
+
+	_, err = runSandboxed(time.Second, "/tmp", "true")
+	_, ok = errors.AsType[*InfraError](err)
+	assert.True(t, ok, "fuchsia sandbox error must be *InfraError, got %T (%v)", err, err)
+	_, err = runSandboxed(time.Second, dir, "/nonexistent-syz-fx")
+	_, ok = errors.AsType[*InfraError](err)
+	assert.True(t, ok, "fuchsia bwrap execvp error must be *InfraError, got %T (%v)", err, err)
 }
 
 type RootCauseTest struct {

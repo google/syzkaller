@@ -46,10 +46,10 @@ func (c cuttlefish) runBazel(kernelDir string) error {
 		opts = append(opts, osutil.SandboxMountRO(roDirs...))
 	}
 	if err := osutil.Sandbox(cmd, opts...); err != nil {
-		return fmt.Errorf("failed to sandbox build command: %w", err)
+		return &InfraError{Title: fmt.Sprintf("failed to sandbox build command: %v", err)}
 	}
 	_, err := osutil.Run(time.Hour, cmd)
-	return err
+	return bwrapInfraError(err)
 }
 
 func (c cuttlefish) readCompiler(archivePath string) (string, error) {
