@@ -143,7 +143,8 @@ jobs:
     container:
       image: gcr.io/syzkaller/env@sha256:9b30f0a771980bb75689e310febc65b91e8245bf6739c8b8cbd6d853b43c7fe0
       options: --cap-add=SYS_ADMIN --security-opt apparmor=unconfined --security-opt seccomp=unconfined --security-opt systempaths=unconfined
-    timeout-minutes: 15 # Q1 2024 experiments may affect timeout, let's relax it
+    # Sandboxed unit tests in bwrap add overhead under -race.
+    timeout-minutes: 20
     env:
       GOPATH: /__w/syzkaller/syzkaller/gopath
       CI: true
