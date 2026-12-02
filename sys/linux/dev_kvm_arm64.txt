@@ -80,11 +80,21 @@ kvm_arm_device_addr {
 	addr	flags[kvm_guest_addrs, int64]
 }
 
+# Architectural DBGBCR<n>_EL1 and DBGWCR<n>_EL1 control bits (Arm ARM D24.2):
+# - bit 0: E (enable)
+# - bits 2:1: PMC/PAC (privilege mode control: 0b01 = EL1, 0b10 = EL0, 0b11 = EL0/EL1)
+# - bits 4:3 (DBGWCR): LSC (load = 0x8, store = 0x10, both = 0x18)
+# - bits 12:5: BAS (byte address select: 0x20 = 1B for DBGWCR, 0x1e0 = 4B, 0x1fe0 = 8B)
+# - bit 13: HMC (EL2), bit 20: WT/BT (linked), bits 23:20 (DBGBCR): BT (context match = 0x300000)
+# - bits 28:24 (DBGWCR): MASK (address mask, e.g. 0xc000000 = 4 KiB page)
+kvm_dbg_bcr_arm64 = 0x1, 0x2, 0x4, 0x6, 0x1e0, 0x1fe0, 0x2000, 0x100000, 0x300000
+kvm_dbg_wcr_arm64 = 0x1, 0x2, 0x4, 0x6, 0x8, 0x10, 0x18, 0x20, 0x1e0, 0x1fe0, 0x2000, 0x100000, 0xc000000
+
 kvm_guest_debug_arch_arm64 {
-	dbg_bcr	array[int64, 16]
-	dbg_bvr	array[int64, 16]
-	dbg_wcr	array[int64, 16]
-	dbg_wvr	array[int64, 16]
+	dbg_bcr	array[flags[kvm_dbg_bcr_arm64, int64], 16]
+	dbg_bvr	array[flags[kvm_guest_addrs, int64], 16]
+	dbg_wcr	array[flags[kvm_dbg_wcr_arm64, int64], 16]
+	dbg_wvr	array[flags[kvm_guest_addrs, int64], 16]
 }
 
 ioctl$KVM_SET_GUEST_DEBUG_arm64(fd fd_kvmcpu, cmd const[KVM_SET_GUEST_DEBUG], arg ptr[in, kvm_guest_debug[kvm_guest_debug_arch_arm64]])

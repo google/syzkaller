@@ -1,0 +1,34 @@
+#
+# requires: arch=arm64 -threaded
+#
+r0 = openat$kvm(0, &AUTO='/dev/kvm\x00', 0x0, 0x0)
+r1 = ioctl$KVM_CREATE_VM(r0, AUTO, 0x0)
+r2 = syz_kvm_setup_syzos_vm$arm64(r1, &(0x7f0000c00000/0x400000)=nil)
+
+# Test OS Lock state and debug trap error paths:
+# - vCPU 0: OSLAR_EL1 = 1 (0x6030000000138084) sets OSLSR_EL1.OSLK (0xa) and blocks a watchpoint
+#   on 0xdddd1000, leaving sentinel ELR_EL1 = 0x1234 untouched.
+# - vCPU 1: reading write-only OSLAR_EL1 injects UNDEF -> UEXIT_EXCEPTION(4) (0xe2ec0004).
+# - vCPU 2: writing read-only OSLSR_EL1 (0x603000000013808c) injects UNDEF -> UEXIT_EXCEPTION(4).
+#
+r3 = syz_kvm_add_vcpu$arm64(r2, &AUTO={0x0, &AUTO=[@msr={AUTO, AUTO, {0x6030000000138084, 0x1}}, @msr={AUTO, AUTO, {0x603000000013c201, 0x1234}}, @msr={AUTO, AUTO, {0x6030000000138006, 0xdddd1000}}, @msr={AUTO, AUTO, {0x6030000000138007, 0x1ffb}}, @msr={AUTO, AUTO, {0x6030000000138012, 0xa000}}, @msr={AUTO, AUTO, {0x603000000013da11, 0x1c0}}, @memwrite={AUTO, AUTO, @generic={0xdddd1000, 0x0, 0x42, 0x8}}], AUTO}, 0x0, 0x0)
+r4 = ioctl$KVM_GET_VCPU_MMAP_SIZE(r0, AUTO)
+r5 = mmap$KVM_VCPU(&(0x7f0000009000/0x1000)=nil, r4, 0x3, 0x1, r3, 0x0)
+r6 = syz_kvm_add_vcpu$arm64(r2, &AUTO={0x0, &AUTO=[@mrs={AUTO, AUTO, {0x6030000000138084}}], AUTO}, 0x0, 0x0)
+r7 = mmap$KVM_VCPU(&(0x7f000000a000/0x1000)=nil, r4, 0x3, 0x1, r6, 0x0)
+r8 = syz_kvm_add_vcpu$arm64(r2, &AUTO={0x0, &AUTO=[@msr={AUTO, AUTO, {0x603000000013808c, 0x0}}], AUTO}, 0x0, 0x0)
+r9 = mmap$KVM_VCPU(&(0x7f000000b000/0x1000)=nil, r4, 0x3, 0x1, r8, 0x0)
+
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$arm64(r3, r5, 0xffffffffffffffff)
+
+# 0x603000000013808c = OSLSR_EL1, 0x6030000000100046 = ELR_EL1 core reg.
+#
+syz_kvm_assert_reg$arm64(r3, 0x603000000013808c, 0xa)
+syz_kvm_assert_reg$arm64(r3, 0x6030000000100046, 0x1234)
+
+ioctl$KVM_RUN(r6, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$arm64(r6, r7, 0xe2ec0004)
+
+ioctl$KVM_RUN(r8, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$arm64(r8, r9, 0xe2ec0004)
