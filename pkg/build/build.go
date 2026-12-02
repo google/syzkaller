@@ -240,6 +240,9 @@ func ExtractRootCause(err error, OS, kernelSrc string) error {
 	if !errors.As(err, &verr) {
 		return err
 	}
+	if infraErr := bwrapInfraError(err); infraErr != err {
+		return infraErr
+	}
 	reason, file := extractCauseInner(verr.Output, kernelSrc)
 	if len(reason) == 0 {
 		return err
@@ -264,6 +267,24 @@ func ExtractRootCause(err error, OS, kernelSrc string) error {
 		kernelErr.Recipients = maintainers
 	}
 	return kernelErr
+}
+
+// bwrapInfraError converts bubblewrap runtime diagnostics into *InfraError so host
+// sandbox failures are never misclassified as kernel build failures.
+func bwrapInfraError(err error) error {
+	var verr *osutil.VerboseError
+	if !errors.As(err, &verr) {
+		return err
+	}
+	trimmed := bytes.TrimSpace(verr.Output)
+	if !bytes.HasPrefix(trimmed, []byte("bwrap: ")) {
+		return err
+	}
+	title, _, _ := bytes.Cut(trimmed, []byte{'\n'})
+	return &InfraError{
+		Title:  string(title),
+		Output: verr.Output,
+	}
 }
 
 func extractCauseInner(s []byte, kernelSrc string) ([]byte, string) {

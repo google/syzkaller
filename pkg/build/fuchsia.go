@@ -111,9 +111,10 @@ func runSandboxed(timeout time.Duration, dir, command string, arg ...string) ([]
 	}
 	if err := osutil.Sandbox(cmd, osutil.SandboxAllowNet(),
 		osutil.SandboxMountRW(dir), osutil.SandboxMountRO(roPaths...)); err != nil {
-		return nil, err
+		return nil, &InfraError{Title: err.Error()}
 	}
-	return osutil.Run(timeout, cmd)
+	out, err := osutil.Run(timeout, cmd)
+	return out, bwrapInfraError(err)
 }
 
 // genSSHKeys generates a pair of ssh keys inside the given directory, named key and key.pub.
