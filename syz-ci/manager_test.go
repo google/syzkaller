@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/syzkaller/dashboard/dashapi"
 	"github.com/google/syzkaller/pkg/build"
@@ -283,4 +284,17 @@ func TestIsBuildInfraError(t *testing.T) {
 	assert.False(t, isBuildInfraError(errors.New("plain")))
 	assert.False(t, isBuildInfraError(&build.KernelError{Report: []byte("kernel")}))
 	assert.False(t, isBuildInfraError(&osutil.VerboseError{Err: errors.New("make failed")}))
+}
+
+func TestStartupImageUse(t *testing.T) {
+	now := time.Now()
+	fresh := &BuildInfo{Time: now.Add(-time.Hour)}
+	stale := &BuildInfo{Time: now.Add(-kernelRebuildPeriod)}
+	assert.Equal(t, rebuildImage, startupImageUse(nil, targets.Linux, now))
+	assert.Equal(t, useFreshImage, startupImageUse(fresh, targets.Linux, now))
+	// After a syz-ci restart, managers with old images must keep fuzzing until they get to rebuild.
+	assert.Equal(t, useStaleImage, startupImageUse(stale, targets.Linux, now))
+	// Fuchsia images include syz-executor, so they are always rebuilt.
+	assert.Equal(t, rebuildImage, startupImageUse(fresh, targets.Fuchsia, now))
+	assert.Equal(t, rebuildImage, startupImageUse(stale, targets.Fuchsia, now))
 }
