@@ -271,12 +271,26 @@ func MergeCSVData(ctx context.Context, config *Config, reader io.Reader, results
 	} else {
 		schema = fields
 	}
+	if config.Base.Commit != "" {
+		if mr, ok := config.FileVersProvider.(*monoRepo); ok {
+			if err := mr.ensureCommit(config.Base); err != nil {
+				return fmt.Errorf("ensure base commit %s: %w", config.Base.Commit, err)
+			}
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	errStreamChan := make(chan error, 2)
 	recordsChan := make(chan *FileRecord)
 	go func() {
 		defer close(recordsChan)
 		defer func() { errStreamChan <- nil }()
 		for {
+			select {
+			case <-ctx.Done():
+				return
+			default:
+			}
 			fields, err := csvReader.Read()
 			if err == io.EOF {
 				break
@@ -302,12 +316,15 @@ func MergeCSVData(ctx context.Context, config *Config, reader io.Reader, results
 		}
 	}()
 	errMerging := mergeChanData(ctx, config, recordsChan, results)
+	cancel()
 	errStream := <-errStreamChan
-	if errMerging != nil || errStream != nil {
-		return fmt.Errorf("errors merging stream data:\nmerger err: %w\nstream reader err: %w",
-			errMerging, errStream)
+	if errMerging != nil {
+		errMerging = fmt.Errorf("merger err: %w", errMerging)
 	}
-	return nil
+	if errStream != nil {
+		errStream = fmt.Errorf("stream reader err: %w", errStream)
+	}
+	return errors.Join(errMerging, errStream)
 }
 
 type FileRecords struct {
@@ -317,8 +334,8 @@ type FileRecords struct {
 
 func mergeChanData(ctx context.Context, cfg *Config, recordChan <-chan *FileRecord, results chan<- *FileMergeResult,
 ) error {
-	g := errgroup.Group{}
-	frecordChan := groupFileRecords(ctx, recordChan)
+	g, gCtx := errgroup.WithContext(ctx)
+	frecordChan := groupFileRecords(gCtx, recordChan)
 
 	for range cfg.Jobs {
 		g.Go(func() error {
@@ -328,7 +345,7 @@ func mergeChanData(ctx context.Context, cfg *Config, recordChan <-chan *FileReco
 					return fmt.Errorf("failed to batchFileData(%s): %w", frecord.fileName, err)
 				}
 				select {
-				case <-ctx.Done():
+				case <-gCtx.Done():
 					return nil
 				case results <- &FileMergeResult{
 					FilePath:    frecord.fileName,
@@ -347,11 +364,24 @@ func groupFileRecords(ctx context.Context, recordChan <-chan *FileRecord) chan F
 		defer close(frecordChan)
 		targetFile := ""
 		var records []*FileRecord
-		for record := range recordChan {
+		for {
+			var record *FileRecord
+			var ok bool
 			select {
 			case <-ctx.Done():
 				return
-			default:
+			case record, ok = <-recordChan:
+				if !ok {
+					if targetFile != "" {
+						select {
+						case <-ctx.Done():
+						case frecordChan <- FileRecords{
+							fileName: targetFile,
+							records:  records}:
+						}
+					}
+					return
+				}
 			}
 			curTargetFile := record.FilePath
 			if targetFile == "" {
@@ -369,12 +399,6 @@ func groupFileRecords(ctx context.Context, recordChan <-chan *FileRecord) chan F
 				targetFile = curTargetFile
 			}
 			records = append(records, record)
-		}
-		select {
-		case <-ctx.Done():
-		case frecordChan <- FileRecords{
-			fileName: targetFile,
-			records:  records}:
 		}
 	}()
 	return frecordChan
