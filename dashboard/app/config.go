@@ -164,7 +164,9 @@ type AIConfig struct {
 	UploadPatchesToGerrit bool
 	// Whether to automatically create C reproducer generation jobs for eligible bugs.
 	AutoReproC bool
-	Stages     []AIPatchStageConfig
+	// AI patch reporting stages. All of them are considered public, so patches are generated
+	// and reported only for public bugs (see canPatchBug).
+	Stages []AIPatchStageConfig
 	// SecurityAssessment maps the results of the security assessment workflow to bug labels.
 	SecurityAssessment func(*Bug, ai.AssessmentSecurityOutputs) SecurityAssessmentLabels `json:"-"`
 
@@ -768,6 +770,10 @@ func checkNamespace(ns string, cfg *Config, namespaces, clientNames map[string]b
 	}
 	if cfg.AI != nil {
 		checkAIConfig(ns, cfg.AI)
+		if aiPatchesPublished(cfg.AI) && cfg.AccessLevel != AccessPublic {
+			// Published AI patches are public, they would disclose the bugs.
+			panic(fmt.Sprintf("%v: publishing AI patches is only supported in public namespaces", ns))
+		}
 	}
 	checkKernelRepos(ns, cfg, cfg.Repos)
 	checkNamespaceReporting(ns, cfg)

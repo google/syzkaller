@@ -15,10 +15,12 @@ import (
 
 	"cloud.google.com/go/spanner"
 	"google.golang.org/appengine/v2"
+	aemail "google.golang.org/appengine/v2/mail"
 
 	"github.com/google/syzkaller/dashboard/app/aidb"
 	"github.com/google/syzkaller/dashboard/dashapi"
 	"github.com/google/syzkaller/pkg/aflow/ai"
+	"github.com/google/syzkaller/pkg/email"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/appengine/v2/memcache"
@@ -2069,4 +2071,137 @@ func TestAIReportCommandOwnEmail(t *testing.T) {
 	require.Len(t, reportings[0].Comments, 1)
 	assert.True(t, reportings[0].Comments[0].OwnEmail)
 	assert.True(t, reportings[0].Comments[0].Processed)
+}
+
+func TestAIPatchNonPublicBug(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	report := c.setupNonPublicBug(t, &AIConfig{
+		Stages: []AIPatchStageConfig{
+			{Name: "public", ServingIntegration: "lore", MailingList: "public@test.com"},
+		},
+	})
+	_, extID, err := email.RemoveAddrContext(report.Sender)
+	require.NoError(t, err)
+	bug, _, _ := c.loadBug(extID)
+	ctx := c.transformContext(c.ctx)
+
+	// The patches would disclose the bug, so they are not generated for non-public bugs.
+	require.Empty(t, c.pollAIWorkflow(t, ai.WorkflowPatching).ID)
+	require.False(t, workflowsForBug(ctx, bug, true)[ai.WorkflowPatching])
+	_, err = aiBugJobCreate(ctx, string(ai.WorkflowPatching), bug, nil)
+	require.ErrorIs(t, err, ErrClientBadRequest)
+
+	// Even if such a job appears, its patch is not published.
+	jobID, err := bugJobCreate(ctx, string(ai.WorkflowPatching), ai.WorkflowPatching, bug, nil)
+	require.NoError(t, err)
+	c.finishAIPatchJob(t, jobID, nil)
+	c.assertNoPendingReport(t, "lore")
+
+	// Once the bug is public, the patch is reported.
+	c.incomingEmail(report.Sender, "#syz upstream\n", EmailOptCC(report.To))
+	publicReport := c.pollEmailBug()
+	require.Equal(t, []string{"test@syzkaller.com"}, publicReport.To)
+	_, publicExtID, err := email.RemoveAddrContext(publicReport.Sender)
+	require.NoError(t, err)
+	resp := c.pollAndConfirmReport(t, "lore", "<public>")
+	assert.Equal(t, []string{"public@test.com"}, resp.Result.To)
+	require.NotNil(t, resp.Result.Patch)
+	assert.Contains(t, resp.Result.Patch.Closes, appURL(c.ctx)+"/bug?extid="+publicExtID)
+
+	// And patching jobs can be created.
+	bug, _, _ = c.loadBug(extID)
+	require.True(t, workflowsForBug(ctx, bug, true)[ai.WorkflowPatching])
+	_, err = aiBugJobCreate(ctx, string(ai.WorkflowPatching), bug, nil)
+	require.NoError(t, err)
+}
+
+func TestAIPatchUnreportedPublicBug(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	const ns = "ains"
+	aiCfg := &AIConfig{
+		Stages: []AIPatchStageConfig{
+			{Name: "public", ServingIntegration: "lore", MailingList: "public@test.com"},
+		},
+	}
+	checkAIConfig(ns, aiCfg)
+	c.transformContext = func(ctx context.Context) context.Context {
+		return contextWithConfig(ctx, replaceNamespaceConfig(ctx, ns, func(cfg *Config) *Config {
+			ret := *cfg
+			ret.AI = aiCfg
+			return &ret
+		}))
+	}
+
+	build := testBuild(1)
+	require.NoError(t, c.aiClient.UploadBuild(build))
+	_, err := c.aiClient.ReportCrash(testCrashWithRepro(build, 1))
+	require.NoError(t, err)
+
+	ctx := c.transformContext(c.ctx)
+	bug, _ := c.loadSingleBug()
+	require.NotEmpty(t, bug.Reporting)
+	require.True(t, bug.Reporting[0].Reported.IsZero())
+	extID := bug.Reporting[0].ID
+
+	// The bug has not been reported yet, but its first reporting stage is public.
+	c.pollAIWorkflow(t, ai.WorkflowPatching)
+	jobID, err := aiBugJobCreate(ctx, string(ai.WorkflowPatching), bug, nil)
+	require.NoError(t, err)
+	c.finishAIPatchJob(t, jobID, nil)
+
+	resp := c.pollAndConfirmReport(t, "lore", "<public>")
+	require.NotNil(t, resp.Result.Patch)
+	assert.Contains(t, resp.Result.Patch.Closes, appURL(c.ctx)+"/bug?extid="+extID)
+	wantReportedBy, err := email.AddAddrContext(ownEmail(ctx), extID)
+	require.NoError(t, err)
+	assert.Contains(t, resp.Result.Patch.ReportedBy, wantReportedBy)
+}
+
+func TestAIPatchNonPublicBugUnpublished(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	// If the namespace does not publish AI patches, they can be generated for any bug.
+	report := c.setupNonPublicBug(t, &AIConfig{})
+	_, extID, err := email.RemoveAddrContext(report.Sender)
+	require.NoError(t, err)
+	bug, _, _ := c.loadBug(extID)
+	c.pollAIWorkflow(t, ai.WorkflowPatching)
+	_, err = aiBugJobCreate(c.transformContext(c.ctx), string(ai.WorkflowPatching), bug, nil)
+	require.NoError(t, err)
+}
+
+// setupNonPublicBug adds a non-public reporting stage in front of the public one, and reports
+// a bug with a reproducer to it. It returns the report of the bug.
+func (ctx *Ctx) setupNonPublicBug(t *testing.T, aiCfg *AIConfig) *aemail.Message {
+	t.Helper()
+	const ns = "ains"
+	checkAIConfig(ns, aiCfg)
+	ctx.transformContext = func(c context.Context) context.Context {
+		return contextWithConfig(c, replaceNamespaceConfig(c, ns, func(cfg *Config) *Config {
+			ret := *cfg
+			ret.AI = aiCfg
+			ret.Reporting = append([]Reporting{{
+				AccessLevel: AccessUser,
+				Name:        "ai-private-reporting",
+				DailyLimit:  1000,
+				Config:      &EmailConfig{Email: "private@syzkaller.com"},
+			}}, cfg.Reporting...)
+			checkNamespaceReporting(ns, &ret)
+			return &ret
+		}))
+	}
+
+	build := testBuild(1)
+	require.NoError(t, ctx.aiClient.UploadBuild(build))
+	_, err := ctx.aiClient.ReportCrash(testCrashWithRepro(build, 1))
+	require.NoError(t, err)
+
+	report := ctx.pollEmailBug()
+	require.Equal(t, []string{"private@syzkaller.com"}, report.To)
+	return report
 }
