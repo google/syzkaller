@@ -50,21 +50,50 @@ then
   exit
 fi
 
+# Match osutil.Sandbox ownership: when running as root with sandboxing enabled,
+# syz-covermerger runs git as the unprivileged syzkaller user, so keep the repo
+# owned and operated by syzkaller to avoid git dubious ownership failures.
+use_sandbox_user() {
+  [ "$(id -u)" = "0" ] && [ "${SYZ_DISABLE_SANDBOXING:-}" != "yes" ] && id syzkaller >/dev/null 2>&1
+}
+
+run_git() {
+  if use_sandbox_user; then
+    local syz_home
+    syz_home=$(getent passwd syzkaller | cut -d: -f6)
+    HOME="${syz_home:-/tmp}" setpriv --reuid=syzkaller --regid=syzkaller --clear-groups git "$@"
+  else
+    git "$@"
+  fi
+}
+
 echo "Workdir: $workdir"
-base_dir="${workdir}repos/linux_kernels"
-if [ ! -d $base_dir ]; then
+base_dir="${workdir%/}/repos/linux_kernels"
+if [ ! -d "$base_dir/.git" ]; then
   echo "base dir doesn't exist, cloning"
-  git clone $repo $base_dir
+  tmp_dir="${base_dir}.tmp"
+  rm -rf "$tmp_dir" "$base_dir"
+  mkdir -p "$tmp_dir"
+  if use_sandbox_user; then
+    chown syzkaller:syzkaller "$tmp_dir"
+  fi
+  if ! run_git clone "$repo" "$tmp_dir"; then
+    rm -rf "$tmp_dir"
+    exit 1
+  fi
+  mv "$tmp_dir" "$base_dir"
+elif use_sandbox_user && [ "$(stat -c %u "$base_dir/.git")" != "$(id -u syzkaller)" ]; then
+  chown -Rh syzkaller:syzkaller "$base_dir"
 fi
-cd $base_dir
-remote=$(git remote -v | grep $repo | head -n1 | awk '{print $1;}')
-git fetch --tags $remote
-git checkout $remote/$branch
+cd "$base_dir"
+remote=$(run_git remote -v | grep "$repo" | head -n1 | awk '{print $1;}')
+run_git fetch --tags "$remote"
+run_git checkout "$remote/$branch"
 cd -
 
 # get the last merged commit at to_date
 # sometimes many commits have same time and are shuffled
-base_commit=$(git --git-dir=${base_dir}/.git log --date=iso-local --before ${to_date}T23:59:59 --pretty=format:"%cd %H" -1000 | \
+base_commit=$(run_git --git-dir="${base_dir}/.git" log --date=iso-local --before "${to_date}T23:59:59" --pretty=format:"%cd %H" -1000 | \
   sort -rn | { head -1; cat >/dev/null; } | rev | cut -d' ' -f1 | rev)
 if [ -z "$base_commit" ]
 then
