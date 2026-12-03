@@ -165,6 +165,47 @@ type Bug struct {
 	// AIBisectFix is the same as AIBisectCause, but for fix bisection.
 	// If StillPresent is set, it also delays auto-obsoletion of the bug.
 	AIBisectFix BugAIBisect
+	// AIPatch is the state of the AI-generated patches for the bug (if any).
+	// It's a periodically updated copy of what is stored in the AI database (see handleAIPatchSync),
+	// so it may be slightly outdated.
+	AIPatch BugAIPatch
+}
+
+// BugAIPatch is the state of the AI-generated patches for a bug. If there are several patches,
+// it describes the one that matters the most (see aiPatchStatePriority).
+// The zero value means that there were no patching jobs for the bug.
+type BugAIPatch struct {
+	// The job that generated the version of the patch the state is about: the approved version,
+	// the rejected one, or the latest reported one for candidates. If there is no patch (yet),
+	// the patching job.
+	JobID string       `datastore:",noindex"`
+	State AIPatchState `datastore:",noindex"`
+	// When the first version of the patch was reported for review (zero if not reported yet).
+	Posted time.Time `datastore:",noindex"`
+	// The time of the last comment on the patch, not counting our own emails.
+	LastComment time.Time `datastore:",noindex"`
+	// Link to the latest report of the JobID's version of the patch (empty if it was not reported).
+	Link string `datastore:",noindex"`
+}
+
+type AIPatchState string
+
+const (
+	// The patching job has not finished yet.
+	AIPatchPending AIPatchState = "pending"
+	// The patching job has failed.
+	AIPatchFailed AIPatchState = "failed"
+	// There is a patch, no version of it has been approved, and the newest one has not been rejected.
+	AIPatchCandidate AIPatchState = "candidate"
+	// A version of the patch has been approved, i.e. sent to the public mailing lists.
+	AIPatchApproved AIPatchState = "approved"
+	// The newest version of the patch has been rejected, and no version has been approved.
+	AIPatchRejected AIPatchState = "rejected"
+)
+
+func (patch BugAIPatch) equal(other BugAIPatch) bool {
+	return patch.JobID == other.JobID && patch.State == other.State && patch.Link == other.Link &&
+		patch.Posted.Equal(other.Posted) && patch.LastComment.Equal(other.LastComment)
 }
 
 // BugAIBisect holds the result of an AI cause or fix bisection job of a bug.
