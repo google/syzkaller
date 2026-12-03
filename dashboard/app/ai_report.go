@@ -309,6 +309,10 @@ func apiAIPollReport(ctx context.Context, req *dashapi.PollExternalReportReq) (a
 			continue
 		}
 		stageCfg := &nsCfg.AI.Stages[idx]
+		bug, canReport := bugForAIPatch(ctx, job)
+		if !canReport {
+			continue
+		}
 		if job.Type != ai.WorkflowPatching && job.Type != ai.WorkflowPatchIteration {
 			log.Errorf(ctx, "unsupported job type for external reporting: %s (job %v)", job.Type, job.ID)
 			return nil, fmt.Errorf("unsupported job type: %s", job.Type)
@@ -348,8 +352,8 @@ func apiAIPollReport(ctx context.Context, req *dashapi.PollExternalReportReq) (a
 		if result.Patch != nil {
 			var links []string
 			var closes []string
-			if job.BugID.Valid {
-				link, reporter := jobBugInfo(ctx, job.BugID)
+			if bug != nil {
+				link, reporter := bugInfoForPatch(ctx, bug)
 				closes = append(closes, link)
 				if reporter != "" && !email.ContainsEmail(result.Patch.ReportedBy, reporter) {
 					result.Patch.ReportedBy = append([]string{reporter}, result.Patch.ReportedBy...)
@@ -386,6 +390,42 @@ func apiAIPollReport(ctx context.Context, req *dashapi.PollExternalReportReq) (a
 		}, nil
 	}
 	return &dashapi.PollExternalReportResp{}, nil
+}
+
+// aiPatchesPublished says whether AI-generated patches of the namespace leave the dashboard:
+// they are reported to the AI reporting stages (all of them are public for now) or uploaded to gerrit.
+func aiPatchesPublished(cfg *AIConfig) bool {
+	return cfg != nil && (len(cfg.Stages) != 0 || cfg.UploadPatchesToGerrit)
+}
+
+// isPublic says whether the bug is visible to everybody.
+func (bug *Bug) isPublic(ctx context.Context) bool {
+	return bug.reportingAccessLevel(ctx) == AccessPublic
+}
+
+// canPatchBug says whether AI patching jobs may be created for the bug.
+// Published AI patches would disclose the bug, so they are only possible for public bugs.
+func canPatchBug(ctx context.Context, bug *Bug) bool {
+	return bug.isPublic(ctx) || !aiPatchesPublished(getNsConfig(ctx, bug.Namespace).AI)
+}
+
+// bugForAIPatch returns the bug of the job (nil if the job is not associated with a bug) and says
+// whether the patches of the job may be published. Patching jobs are not created for the bugs
+// whose patches may not be published (see canPatchBug), so this is only the last line of defense.
+func bugForAIPatch(ctx context.Context, job *aidb.Job) (*Bug, bool) {
+	if !job.BugID.Valid {
+		return nil, true
+	}
+	bug, err := loadBug(ctx, job.BugID.StringVal)
+	if err != nil {
+		log.Errorf(ctx, "failed to load the bug of AI job %v: %v", job.ID, err)
+		return nil, false
+	}
+	if !bug.isPublic(ctx) {
+		log.Errorf(ctx, "AI job %v: refusing to publish a patch for non-public bug %v", job.ID, job.BugID.StringVal)
+		return nil, false
+	}
+	return bug, true
 }
 
 func makeNewReportResult(ctx context.Context, job *aidb.Job, reporting *aidb.JobReporting,
