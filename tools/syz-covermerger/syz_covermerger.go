@@ -56,6 +56,10 @@ func main() {
 
 func do() error {
 	defer tool.Init()()
+	provider := makeProvider()
+	if closer, ok := provider.(io.Closer); ok {
+		defer closer.Close()
+	}
 	config := &covermerger.Config{
 		Jobs:    runtime.NumCPU(),
 		Workdir: *flagWorkdir,
@@ -63,7 +67,7 @@ func do() error {
 			Repo:   *flagRepo,
 			Commit: *flagCommit,
 		},
-		FileVersProvider: makeProvider(),
+		FileVersProvider: provider,
 	}
 	var dateFrom, dateTo civil.Date
 	var err error
