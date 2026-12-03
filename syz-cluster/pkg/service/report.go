@@ -127,6 +127,9 @@ func (rs *ReportService) Next(ctx context.Context, reporter string) (*api.NextRe
 	} else {
 		reportObj.Type = api.ReportTypeBug
 		reportObj.InReplyTo = series.ExtID
+		if session.Status() == db.SessionStatusSkipped {
+			reportObj.SkipReason = session.SkipReason.StringVal
+		}
 		// For ReportLevelAll with no findings, limit recipients to just the patch author
 		// to avoid spamming subsystem mailing lists with clean test reports.
 		// If AuthorEmail is empty, keep Cc empty so the report is only sent to the archive list.

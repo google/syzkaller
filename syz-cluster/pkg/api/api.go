@@ -327,6 +327,7 @@ type SessionReport struct {
 	PatchLink  string       `json:"patch_link,omitempty"`
 	InReplyTo  string       `json:"in_reply_to,omitempty"`
 	Error      string       `json:"error,omitempty"`
+	SkipReason string       `json:"skip_reason,omitempty"`
 }
 
 type Finding struct {

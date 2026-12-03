@@ -1,4 +1,4 @@
-{{.Config.Name}} has tested the following series
+{{.Config.Name}} has {{if .Report.SkipReason}}skipped{{else}}tested{{end}} the following series
 
 [v{{.Report.Series.Version}}] {{.Report.Series.Title}}
 {{.Report.Series.Link}}
@@ -6,7 +6,10 @@
 * {{.Title}}
 {{- end}}
 
-{{- if gt (len .Report.Findings) 1 }}
+{{- if .Report.SkipReason }}
+
+Session skipped due to: {{.Report.SkipReason}}
+{{- else if gt (len .Report.Findings) 1 }}
 
 and found the following issues:
 {{- range .Report.Findings}}
@@ -59,7 +62,7 @@ AI triage: {{.LinkTriageTrajectory}}
 {{.Report -}}
 {{end}}
 
-{{- if .Config.CreditEmail}}
+{{- if and .Config.CreditEmail (not .Report.SkipReason)}}
 
 ***
 
