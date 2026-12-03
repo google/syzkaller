@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -86,6 +87,13 @@ func TestBSDCrossTargetScoping(t *testing.T) {
 }
 
 func TestToolchainDirs(t *testing.T) {
+	// Hosts may set more specific SOURCEDIR_<OS>_<ARCH>_<HOSTOS>_<HOSTARCH>
+	// variables (syz-ci does), which take precedence over the ones set below.
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "SOURCEDIR") {
+			t.Setenv(name, "")
+		}
+	}
 	t.Setenv("SOURCEDIR", "/unused/default")
 	t.Setenv("SOURCEDIR_NETBSD", "/custom/netbsd///")
 
