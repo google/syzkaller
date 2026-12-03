@@ -1169,6 +1169,10 @@ func makeUIJobReviewHistory(history []*aidb.Journal, reportings []*aidb.JobRepor
 			val = aiCorrectnessCorrect
 		case aidb.ActionReject:
 			val = aiCorrectnessIncorrect
+		case aidb.ActionHold:
+			val = "hold"
+		case aidb.ActionUnhold:
+			val = "unhold"
 		case aidb.ActionJobReview:
 			// ActionJobReview is obsolete, we only keep it because there are entities in the DB.
 			if h.Details.Valid {

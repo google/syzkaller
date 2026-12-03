@@ -134,6 +134,17 @@ func makeBugAIPatch(jobs []*aidb.PatchJob, jobReports map[string][]*aidb.JobRepo
 			ret = patch
 		}
 	}
+	// The bug may be held and released via any version of any patch, the last request wins.
+	var held, unheld time.Time
+	for _, job := range jobs {
+		if job.Held.Valid && job.Held.Time.After(held) {
+			held = job.Held.Time
+		}
+		if job.Unheld.Valid && job.Unheld.Time.After(unheld) {
+			unheld = job.Unheld.Time
+		}
+	}
+	ret.Held = held.After(unheld)
 	// Datastore does not preserve the full precision of timestamps.
 	ret.Posted = ret.Posted.Truncate(time.Second)
 	ret.LastComment = ret.LastComment.Truncate(time.Second)

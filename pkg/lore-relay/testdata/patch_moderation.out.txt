@@ -26,6 +26,7 @@ This is an AI-generated patch subject to moderation.
 Reply with '#syz upstream' to Sign-off the patch as a human author
 and send it to the upstream kernel mailing lists.
 Reply with '#syz reject' to reject it ('#syz unreject' to undo).
+Reply with '#syz hold' to stop reporting the bug further ('#syz unhold' to undo).
 
 See http://docs.link for information about AI-generated patches.
 You can comment on the patch as usual, syzbot will try to address

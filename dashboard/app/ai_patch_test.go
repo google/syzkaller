@@ -48,6 +48,10 @@ func TestAIPatchSync(t *testing.T) {
 	want.LastComment = c.mockedTime
 	require.Equal(t, want, c.syncAIPatch(extID))
 
+	c.holdAIPatch("<v1>", "<hold>", true)
+	want.Held = true
+	require.Equal(t, want, c.syncAIPatch(extID))
+
 	// A new version continues the review of the same patch.
 	c.advanceTime(time.Hour)
 	v2 := c.pollAIWorkflow(t, ai.WorkflowPatchIteration)
@@ -60,10 +64,21 @@ func TestAIPatchSync(t *testing.T) {
 	want.Link = lore.LinkToThread("<v2>")
 	require.Equal(t, want, c.syncAIPatch(extID))
 
+	// The bug is held for all versions, so any of them can be used to release it.
+	c.advanceTime(time.Minute)
+	c.holdAIPatch("<v2>", "<unhold>", false)
+	want.Held = false
+	require.Equal(t, want, c.syncAIPatch(extID))
+	c.advanceTime(time.Minute)
+	c.holdAIPatch("<v2>", "<hold-2>", true)
+	want.Held = true
+	require.Equal(t, want, c.syncAIPatch(extID))
+
 	// Rejection of an older version does not decide the fate of the patch.
 	c.rejectAIPatch("<v1>")
 	require.Equal(t, want, c.syncAIPatch(extID))
 
+	// The bug stays held even if the patch is rejected: only a human may decide to report it.
 	c.rejectAIPatch("<v2>")
 	want.State = AIPatchRejected
 	require.Equal(t, want, c.syncAIPatch(extID))
@@ -72,7 +87,7 @@ func TestAIPatchSync(t *testing.T) {
 	c.advanceTime(time.Hour)
 	c.pollAIWorkflow(t, ai.WorkflowPatching)
 	jobID = c.createAIJob(extID, string(ai.WorkflowPatching), "")
-	require.Equal(t, BugAIPatch{JobID: jobID, State: AIPatchPending}, c.syncAIPatch(extID))
+	require.Equal(t, BugAIPatch{JobID: jobID, State: AIPatchPending, Held: true}, c.syncAIPatch(extID))
 
 	// Until it fails.
 	require.NoError(t, c.agentClient.AIJobDone(&dashapi.AIJobDoneReq{ID: jobID, Error: "failed"}))
@@ -139,16 +154,58 @@ func TestAIPatchSyncOldPatch(t *testing.T) {
 	extID, jobID := c.setupAIPatchJob(t)
 	c.finishAIPatchJob(t, jobID, nil)
 	c.pollAndConfirmReport(t, "lore", "<patch>")
+	c.holdAIPatch("<patch>", "<hold>", true)
 	want := c.syncAIPatch(extID)
+	require.True(t, want.Held)
 
 	// Nothing has happened to the patch for a long time, so nothing has changed.
 	c.advanceTime(2 * aiPatchSyncWindow)
 	require.Equal(t, want, c.syncAIPatch(extID))
 
 	// The review of an old patch may still go on.
+	c.holdAIPatch("<patch>", "<unhold>", false)
+	want.Held = false
+	require.Equal(t, want, c.syncAIPatch(extID))
+	c.advanceTime(time.Hour)
 	c.commentOnAIPatch("<patch>", "<comment>", false)
 	want.LastComment = c.mockedTime
 	require.Equal(t, want, c.syncAIPatch(extID))
+}
+
+func TestAIPatchHoldWithComment(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	c.SetAIConfig("ains", &AIConfig{
+		Stages: []AIPatchStageConfig{
+			{Name: "moderation", ServingIntegration: "lore", MailingList: "moderation@test.com"},
+		},
+	})
+
+	extID, jobID := c.setupAIPatchJob(t)
+	c.finishAIPatchJob(t, jobID, nil)
+	c.pollAndConfirmReport(t, "lore", "<patch>")
+
+	// A bare command is not a review.
+	c.holdAIPatch("<patch>", "<hold>", true)
+	patch := c.syncAIPatch(extID)
+	require.True(t, patch.Held)
+	require.Zero(t, patch.LastComment)
+
+	c.advanceTime(time.Hour)
+	resp, err := c.globalClient.AIReportCommand(&dashapi.SendExternalCommandReq{
+		Source:       dashapi.AIJobSourceLore,
+		RootExtID:    "<patch>",
+		MessageExtID: "<unhold>",
+		Author:       "someone@test.com",
+		Unhold:       &dashapi.UnholdCommand{},
+		Comment:      &dashapi.CommentCommand{Body: "Looks good otherwise."},
+	})
+	require.NoError(t, err)
+	require.Empty(t, resp.Error)
+	patch = c.syncAIPatch(extID)
+	require.False(t, patch.Held)
+	require.Equal(t, c.mockedTime, patch.LastComment)
 }
 
 func TestAIPatchSyncFailedJob(t *testing.T) {
@@ -169,4 +226,46 @@ func TestAIPatchSyncFailedJob(t *testing.T) {
 		Results: map[string]any{"PatchDiff": "diff"},
 	}))
 	require.Equal(t, BugAIPatch{JobID: jobID, State: AIPatchFailed}, c.syncAIPatch(extID))
+}
+
+func TestAIPatchSyncUnauthorizedHold(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	c.SetAIConfig("ains", &AIConfig{
+		Stages: []AIPatchStageConfig{
+			{Name: "moderation", ServingIntegration: "lore", MailingList: "moderation@test.com"},
+		},
+		AllowedCommandAuthors: []string{"reviewer@test.com"},
+	})
+
+	extID, jobID := c.setupAIPatchJob(t)
+	c.finishAIPatchJob(t, jobID, nil)
+	c.pollAndConfirmReport(t, "lore", "<patch>")
+
+	resp, err := c.globalClient.AIReportCommand(&dashapi.SendExternalCommandReq{
+		Source:       dashapi.AIJobSourceLore,
+		RootExtID:    "<patch>",
+		MessageExtID: "<hold>",
+		Author:       "someone@test.com",
+		DKIM:         true,
+		Hold:         &dashapi.HoldCommand{},
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.Error)
+	require.False(t, c.syncAIPatch(extID).Held)
+}
+
+func TestAIPatchHoldOnBugThread(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	build := testBuild(1)
+	require.NoError(t, c.aiClient.UploadBuild(build))
+	_, err := c.aiClient.ReportCrash(testCrash(build, 1))
+	require.NoError(t, err)
+	report := c.pollEmailBug()
+
+	c.incomingEmail(report.Sender, "#syz hold\n", EmailOptCC(report.To))
+	require.Contains(t, c.pollEmailBug().Body, "#syz hold only works in reply to AI-generated patches of the bug.")
 }

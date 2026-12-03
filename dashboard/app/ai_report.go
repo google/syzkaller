@@ -32,6 +32,8 @@ func apiAIReportCommand(ctx context.Context, req *dashapi.SendExternalCommandReq
 		handler = handleRejectCommand
 	case req.Unreject != nil:
 		handler = handleUnrejectCommand
+	case req.Hold != nil || req.Unhold != nil:
+		handler = handleHoldCommand
 	case req.Comment != nil:
 		handler = handleCommentCommand
 		allowOwnEmail = true
@@ -571,7 +573,7 @@ func handleCommandError(ctx context.Context, job *aidb.Job, reporting *aidb.JobR
 		errors.As(err, &notAuthorizedErr):
 		errReason := err.Error()
 		if req.Source != "" && req.MessageExtID != "" {
-			_ = aidb.LogCommandError(ctx, aidb.LogCommandErrorArgs{
+			_ = aidb.LogCommand(ctx, aidb.LogCommandArgs{
 				JobID:         job.ID,
 				ReportingID:   reporting.ID,
 				CommandSource: string(req.Source),
@@ -636,16 +638,59 @@ func handleUnrejectCommand(ctx context.Context,
 	return &dashapi.SendExternalCommandResp{}, nil
 }
 
+// handleHoldCommand remembers the request not to report the bug of the patch further
+// (or to stop doing so). The request ends up in Bug.AIPatch.Held.
+func handleHoldCommand(ctx context.Context,
+	req *dashapi.SendExternalCommandReq) (*dashapi.SendExternalCommandResp, error) {
+	reporting, job, err := lookupJobByExtReq(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	// The email may also contain a review of the patch.
+	// Save it first: the journal record below marks the email as processed.
+	if req.Comment != nil {
+		if err := saveJobComment(ctx, job, reporting, req); err != nil {
+			return nil, err
+		}
+	}
+	action := aidb.ActionHold
+	if req.Unhold != nil {
+		action = aidb.ActionUnhold
+	}
+	if err := checkActionAuthorized(ctx, job, req); err != nil {
+		return handleCommandError(ctx, job, reporting, req, action, err)
+	}
+	err = aidb.LogCommand(ctx, aidb.LogCommandArgs{
+		JobID:         job.ID,
+		ReportingID:   reporting.ID,
+		CommandSource: string(req.Source),
+		CommandExtID:  req.MessageExtID,
+		User:          req.Author,
+		Action:        action,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &dashapi.SendExternalCommandResp{}, nil
+}
+
 func handleCommentCommand(ctx context.Context,
 	req *dashapi.SendExternalCommandReq) (*dashapi.SendExternalCommandResp, error) {
 	reporting, job, err := lookupJobByExtReq(ctx, req)
 	if err != nil {
 		return nil, err
 	}
+	if err := saveJobComment(ctx, job, reporting, req); err != nil {
+		return nil, err
+	}
+	return &dashapi.SendExternalCommandResp{}, nil
+}
 
+func saveJobComment(ctx context.Context, job *aidb.Job, reporting *aidb.JobReporting,
+	req *dashapi.SendExternalCommandReq) error {
 	textID, err := putText(ctx, job.Namespace, textJobComment, []byte(req.Comment.Body))
 	if err != nil {
-		return nil, fmt.Errorf("failed to store comment body: %w", err)
+		return fmt.Errorf("failed to store comment body: %w", err)
 	}
 
 	extraCc := filterOwnEmails(ctx, req.Cc)
@@ -664,8 +709,7 @@ func handleCommentCommand(ctx context.Context,
 		VerifiedDKIM: req.DKIM,
 	}, extraCc)
 	if err != nil && !errors.Is(err, aidb.ErrDuplicateComment) {
-		return nil, err
+		return err
 	}
-
-	return &dashapi.SendExternalCommandResp{}, nil
+	return nil
 }

@@ -848,6 +848,8 @@ func handleBugCommand(ctx context.Context, bugInfo *bugInfoResult, msg *email.Em
 			}
 		case email.CmdUnCC:
 			cmd.CC = []string{msg.Author}
+		case email.CmdHold, email.CmdUnhold:
+			return fmt.Sprintf("#syz %v only works in reply to AI-generated patches of the bug.", command.Str)
 		default:
 			if command.Command != email.CmdUnknown {
 				log.Errorf(ctx, "unknown email command %v %q", command.Command, command.Str)

@@ -2043,6 +2043,29 @@ func TestAIReportCommandOwnEmail(t *testing.T) {
 				Unreject:     &dashapi.UnrejectCommand{},
 			},
 		},
+		{
+			name: "hold",
+			req: &dashapi.SendExternalCommandReq{
+				Source:       dashapi.AIJobSourceLore,
+				RootExtID:    "<root-msg-id>",
+				MessageExtID: "<own-hold>",
+				Author:       "syzbot@testapp.appspotmail.com",
+				OwnEmail:     true,
+				Hold:         &dashapi.HoldCommand{},
+				Comment:      &dashapi.CommentCommand{Body: "text"},
+			},
+		},
+		{
+			name: "unhold",
+			req: &dashapi.SendExternalCommandReq{
+				Source:       dashapi.AIJobSourceLore,
+				RootExtID:    "<root-msg-id>",
+				MessageExtID: "<own-unhold>",
+				Author:       "syzbot@testapp.appspotmail.com",
+				OwnEmail:     true,
+				Unhold:       &dashapi.UnholdCommand{},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := apiAIReportCommand(ctx, tc.req)

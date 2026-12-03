@@ -532,6 +532,10 @@ by our automated bot itself (such as a patch submission or reply), whereas "BotR
 indicates a comment from an external human reviewer.
 Note that the contents are JSON-encoded to prevent injection. Code snippets will appear
 with standard JSON escapes (like \n for newlines and \" for quotes), but are otherwise intact.
+
+Lines starting with "#syz" are commands to our bot (e.g. "#syz hold" asks not to report the bug
+further for now). They are handled separately, and are not a feedback on the patch: on their own,
+they require neither a new version of the patch nor a reply.
 `
 
 const verdictInstruction = `
