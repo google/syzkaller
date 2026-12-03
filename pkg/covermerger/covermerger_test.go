@@ -8,6 +8,8 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,6 +22,7 @@ import (
 	"github.com/google/syzkaller/pkg/coveragedb"
 	"github.com/google/syzkaller/pkg/coveragedb/testutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -422,4 +425,51 @@ func TestCheckedFuncName(t *testing.T) {
 			assert.Equal(t, test.want, got)
 		})
 	}
+}
+
+type errFileVersProvider struct {
+	err error
+}
+
+func (p *errFileVersProvider) GetFileVersions(string, ...RepoCommit) (FileVersions, error) {
+	return nil, p.err
+}
+
+func TestMergeCSVDataProviderError(t *testing.T) {
+	var csvData strings.Builder
+	csvData.WriteString(testCSVHeader)
+	for i := range 50 {
+		fmt.Fprintf(&csvData,
+			"samp_time,1,360,arch,b1,ci-mock,git://repo,master,commit1,file_%02d.c,func1,2,0,2,-1,1,true,1\n", i)
+	}
+	wantErr := errors.New("git cat-file failed")
+	cfg := &Config{
+		Jobs: 4,
+		Base: RepoCommit{Repo: "git://repo", Commit: "commit2"},
+		FileVersProvider: &errFileVersProvider{
+			err: wantErr,
+		},
+	}
+	results := make(chan *FileMergeResult)
+	err := MergeCSVData(context.Background(), cfg, strings.NewReader(csvData.String()), results)
+	require.ErrorIs(t, err, wantErr)
+}
+
+func TestMergeCSVWriteJSONLProviderError(t *testing.T) {
+	var csvData strings.Builder
+	csvData.WriteString(testCSVHeader)
+	for i := range 50 {
+		fmt.Fprintf(&csvData,
+			"samp_time,1,360,arch,b1,ci-mock,git://repo,master,commit1,file_%02d.c,func1,2,0,2,-1,1,true,1\n", i)
+	}
+	wantErr := errors.New("git cat-file failed")
+	cfg := &Config{
+		Jobs: 4,
+		Base: RepoCommit{Repo: "git://repo", Commit: "commit2"},
+		FileVersProvider: &errFileVersProvider{
+			err: wantErr,
+		},
+	}
+	_, _, err := MergeCSVWriteJSONL(cfg, &coveragedb.HistoryRecord{}, strings.NewReader(csvData.String()), nil)
+	require.ErrorIs(t, err, wantErr)
 }
