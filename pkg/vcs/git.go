@@ -14,11 +14,13 @@ import (
 	"net/mail"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -757,6 +759,183 @@ func (git *gitRepo) IsReleaseOrRC(commit string) (bool, error) {
 
 func (git *gitRepo) Object(name, commit string) ([]byte, error) {
 	return git.Run("show", fmt.Sprintf("%s:%s", commit, name))
+}
+
+// Compile-time check that *gitRepo satisfies the optional BatchObjectReader interface
+// asserted at runtime by callers such as covermerger.
+var _ BatchObjectReader = (*gitRepo)(nil)
+
+// gitObjectReader reads file blobs from a git repository using a persistent
+// 'git cat-file --batch' subprocess. It is not safe for concurrent use.
+type gitObjectReader struct {
+	cmd     *exec.Cmd
+	cleanup func()
+	stdin   io.WriteCloser
+	stdout  *bufio.Reader
+	stderr  bytes.Buffer
+	closed  bool
+}
+
+// NewObjectReader starts a persistent 'git cat-file --batch' process for
+// reading multiple file blobs without spawning a subprocess per object.
+func (git Git) NewObjectReader() (ObjectReader, error) {
+	cmd, cleanup, err := git.buildCommand(osutil.Command, true, "cat-file", "--batch")
+	if err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, err
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		stdin.Close()
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, err
+	}
+	r := &gitObjectReader{
+		cmd:     cmd,
+		cleanup: cleanup,
+		stdin:   stdin,
+		stdout:  bufio.NewReader(stdout),
+	}
+	cmd.Stderr = &r.stderr
+	if err := cmd.Start(); err != nil {
+		stdin.Close()
+		stdout.Close()
+		r.runCleanup()
+		return nil, err
+	}
+	return r, nil
+}
+
+func validateObjectSpec(name, commit string) (string, error) {
+	if commit == "" || name == "" ||
+		strings.ContainsAny(commit, ": \t\r\n\x00") ||
+		strings.ContainsAny(name, "\r\n\x00") {
+		return "", fmt.Errorf("invalid object spec %q:%q", commit, name)
+	}
+	spec := commit + ":" + name
+	// Git resolves "./" and "../" paths after ":" relative to CWD and aborts
+	// 'git cat-file --batch' with exit 128 if the path escapes the repository root.
+	if strings.HasPrefix(name, "./") || strings.HasPrefix(name, "../") {
+		cleaned := path.Clean(name)
+		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+			return "", fmt.Errorf("%w: %s", ErrObjectNotFound, spec)
+		}
+	}
+	return spec, nil
+}
+
+// Object returns the contents of file name at the specified commit.
+// If the commit or file path does not exist (or refers to a non-blob object),
+// it returns an error wrapping ErrObjectNotFound while keeping the reader usable.
+// Any subprocess or protocol failure closes the reader and returns a non-ErrObjectNotFound error.
+func (r *gitObjectReader) Object(name, commit string) ([]byte, error) {
+	if r.closed {
+		return nil, errors.New("object reader is closed")
+	}
+	spec, err := validateObjectSpec(name, commit)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := io.WriteString(r.stdin, spec+"\n"); err != nil {
+		return nil, r.fail(fmt.Errorf("write object spec %q: %w", spec, err), false)
+	}
+	header, err := r.stdout.ReadString('\n')
+	if err != nil {
+		return nil, r.fail(fmt.Errorf("read object header for %q: %w", spec, err), !errors.Is(err, io.EOF))
+	}
+	header = strings.TrimSuffix(header, "\n")
+	if header == spec+" missing" {
+		return nil, fmt.Errorf("%w: %s", ErrObjectNotFound, spec)
+	}
+	if header == spec+" ambiguous" {
+		return nil, fmt.Errorf("ambiguous git object: %s", spec)
+	}
+	parts := strings.Split(header, " ")
+	if len(parts) == 2 && parts[1] == "submodule" {
+		return nil, fmt.Errorf("%w: %s is submodule, not blob", ErrObjectNotFound, spec)
+	}
+	if len(parts) != 3 {
+		return nil, r.fail(fmt.Errorf("unexpected git cat-file header %q for %q", header, spec), true)
+	}
+	size, err := strconv.Atoi(parts[2])
+	if err != nil || size < 0 {
+		return nil, r.fail(fmt.Errorf("invalid git cat-file size %q for %q", parts[2], spec), true)
+	}
+	return r.readObjectBody(spec, parts[1], size)
+}
+
+func (r *gitObjectReader) readObjectBody(spec, objType string, size int) ([]byte, error) {
+	data := make([]byte, size)
+	if _, err := io.ReadFull(r.stdout, data); err != nil {
+		kill := !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF)
+		return nil, r.fail(fmt.Errorf("read object body for %q: %w", spec, err), kill)
+	}
+	nl, err := r.stdout.ReadByte()
+	if err != nil {
+		return nil, r.fail(fmt.Errorf("read object trailer for %q: %w", spec, err), !errors.Is(err, io.EOF))
+	}
+	if nl != '\n' {
+		return nil, r.fail(fmt.Errorf("unexpected git cat-file trailer %q for %q", nl, spec), true)
+	}
+	if objType != "blob" {
+		return nil, fmt.Errorf("%w: %s is %s, not blob", ErrObjectNotFound, spec, objType)
+	}
+	return data, nil
+}
+
+func (r *gitObjectReader) runCleanup() {
+	if r.cleanup != nil {
+		r.cleanup()
+		r.cleanup = nil
+	}
+}
+
+func (r *gitObjectReader) fail(err error, kill bool) error {
+	r.closed = true
+	r.stdin.Close()
+	if kill && r.cmd.Process != nil {
+		_ = r.cmd.Process.Kill()
+	}
+	waitErr := r.cmd.Wait()
+	r.runCleanup()
+	stderr := strings.TrimSpace(r.stderr.String())
+	if waitErr != nil {
+		err = fmt.Errorf("%w (git cat-file: %w)", err, waitErr)
+	}
+	if stderr != "" {
+		return fmt.Errorf("%w: %s", err, stderr)
+	}
+	return err
+}
+
+// Close terminates the underlying git process and waits for it to exit.
+func (r *gitObjectReader) Close() error {
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	closeErr := r.stdin.Close()
+	waitErr := r.cmd.Wait()
+	r.runCleanup()
+	stderr := strings.TrimSpace(r.stderr.String())
+	if waitErr != nil {
+		if stderr != "" {
+			return fmt.Errorf("git cat-file: %w: %s", waitErr, stderr)
+		}
+		return fmt.Errorf("git cat-file: %w", waitErr)
+	}
+	return closeErr
 }
 
 func (git *gitRepo) MergeBases(firstCommit, secondCommit string) ([]*Commit, error) {

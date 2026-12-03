@@ -5,6 +5,7 @@ package vcs
 
 import (
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -363,6 +364,134 @@ index 103167d..fbf7a68 100644
 \ No newline at end of file
 `)
 	require.Equal(t, patch, com.Patch)
+}
+
+func TestObjectReader(t *testing.T) {
+	baseDir := t.TempDir()
+	repo := MakeTestRepo(t, baseDir)
+	subdir := filepath.Join(baseDir, "subdir")
+	require.NoError(t, osutil.MkdirAll(subdir))
+	require.NoError(t, osutil.SandboxChown(subdir))
+
+	firstRev := []byte("First revision")
+	secondRev := []byte("Second revision")
+	spaceContent := []byte("file with spaces\n")
+	nestedContent := []byte("nested content\n")
+
+	commit1 := repo.CommitChangeset("first",
+		FileContent{"object.txt", string(firstRev)},
+		FileContent{"empty.txt", ""},
+		FileContent{"with space.txt", string(spaceContent)},
+		FileContent{"subdir/nested.txt", string(nestedContent)},
+	)
+	repo.Git("update-index", "--add", "--cacheinfo",
+		"160000,1111111111111111111111111111111111111111,mysub")
+	commit2 := repo.CommitChangeset("second",
+		FileContent{"object.txt", string(secondRev)},
+		FileContent{"only_second.txt", "only in second"},
+	)
+
+	reader, err := repo.repo.NewObjectReader()
+	require.NoError(t, err)
+	defer reader.Close()
+
+	data, err := reader.Object("object.txt", commit1.Hash)
+	require.NoError(t, err)
+	require.Equal(t, firstRev, data)
+
+	data, err = reader.Object("object.txt", commit2.Hash)
+	require.NoError(t, err)
+	require.Equal(t, secondRev, data)
+
+	data, err = reader.Object("empty.txt", commit1.Hash)
+	require.NoError(t, err)
+	require.Empty(t, data)
+
+	data, err = reader.Object("with space.txt", commit1.Hash)
+	require.NoError(t, err)
+	require.Equal(t, spaceContent, data)
+
+	data, err = reader.Object("subdir/nested.txt", commit1.Hash)
+	require.NoError(t, err)
+	require.Equal(t, nestedContent, data)
+
+	// Missing file and missing commit return ErrObjectNotFound and keep the reader usable.
+	_, err = reader.Object("only_second.txt", commit1.Hash)
+	require.ErrorIs(t, err, ErrObjectNotFound)
+
+	_, err = reader.Object("missing with space.txt", commit2.Hash)
+	require.ErrorIs(t, err, ErrObjectNotFound)
+
+	_, err = reader.Object("object.txt", "0000000000000000000000000000000000000000")
+	require.ErrorIs(t, err, ErrObjectNotFound)
+
+	// A directory resolves to a tree object; reader must drain it and return ErrObjectNotFound.
+	_, err = reader.Object("subdir", commit1.Hash)
+	require.ErrorIs(t, err, ErrObjectNotFound)
+
+	// A submodule gitlink whose commit is absent returns ErrObjectNotFound and keeps the reader usable.
+	_, err = reader.Object("mysub", commit2.Hash)
+	require.ErrorIs(t, err, ErrObjectNotFound)
+
+	// Relative paths staying inside the repo resolve normally; paths escaping the repo return
+	// ErrObjectNotFound instead of terminating git cat-file --batch.
+	data, err = reader.Object("./object.txt", commit1.Hash)
+	require.NoError(t, err)
+	require.Equal(t, firstRev, data)
+
+	data, err = reader.Object("./subdir/../object.txt", commit1.Hash)
+	require.NoError(t, err)
+	require.Equal(t, firstRev, data)
+
+	for _, escaping := range []string{
+		"../a.txt",
+		"./../a.txt",
+		"../",
+		"./..",
+		"./subdir/../../a.txt",
+		"./",
+		"./subdir/..",
+	} {
+		_, err = reader.Object(escaping, commit1.Hash)
+		require.ErrorIs(t, err, ErrObjectNotFound, "path=%q", escaping)
+	}
+
+	// Invalid specs fail without returning ErrObjectNotFound or breaking the reader.
+	for _, tc := range [][2]string{
+		{"", commit1.Hash},
+		{"object.txt", ""},
+		{"bad\nname.txt", commit1.Hash},
+		{"object.txt", "HEAD:object.txt"},
+	} {
+		_, err = reader.Object(tc[0], tc[1])
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrObjectNotFound)
+	}
+
+	// Reader must still be synchronized and usable after missing, tree, and invalid queries.
+	data, err = reader.Object("only_second.txt", commit2.Hash)
+	require.NoError(t, err)
+	require.Equal(t, []byte("only in second"), data)
+
+	require.NoError(t, reader.Close())
+	// Close is idempotent.
+	require.NoError(t, reader.Close())
+
+	// Object after Close returns a non-ErrObjectNotFound error.
+	_, err = reader.Object("object.txt", commit1.Hash)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrObjectNotFound)
+
+	// A broken/non-git repository returns a non-ErrObjectNotFound error with git stderr.
+	nonGitDir := osutil.SandboxTempDir(t)
+	badRepo := newGitRepo(nonGitDir, nil, nil)
+	badReader, err := badRepo.NewObjectReader()
+	require.NoError(t, err)
+	_, err = badReader.Object("object.txt", commit1.Hash)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrObjectNotFound)
+	require.Contains(t, err.Error(), "not a git repository")
+	require.NoError(t, badReader.Close())
 }
 
 func TestMergeBase(t *testing.T) {
