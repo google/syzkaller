@@ -167,6 +167,9 @@ type AIConfig struct {
 	// AI patch reporting stages. All of them are considered public, so patches are generated
 	// and reported only for public bugs (see canPatchBug).
 	Stages []AIPatchStageConfig
+	// If set, patching jobs are created automatically for the bugs it returns true for.
+	// Only public open bugs that still reproduce and don't have a fix are considered (see canAutoPatchBug).
+	AutoPatch func(*Bug) bool `json:"-"`
 	// SecurityAssessment maps the results of the security assessment workflow to bug labels.
 	SecurityAssessment func(*Bug, ai.AssessmentSecurityOutputs) SecurityAssessmentLabels `json:"-"`
 
@@ -803,6 +806,9 @@ func checkAIConfig(ns string, cfg *AIConfig) {
 		if stage.IterationDebounce == 0 {
 			cfg.Stages[i].IterationDebounce = 30 * time.Minute
 		}
+	}
+	if cfg.AutoPatch != nil && len(cfg.Stages) == 0 {
+		panic(fmt.Sprintf("%v: AutoPatch requires AI reporting stages, otherwise nobody sees the patches", ns))
 	}
 	if cfg.SecurityAssessment == nil {
 		cfg.SecurityAssessment = func(*Bug, ai.AssessmentSecurityOutputs) SecurityAssessmentLabels {

@@ -2104,13 +2104,14 @@ func TestAIPatchNonPublicBug(t *testing.T) {
 		Stages: []AIPatchStageConfig{
 			{Name: "public", ServingIntegration: "lore", MailingList: "public@test.com"},
 		},
+		AutoPatch: func(*Bug) bool { return true },
 	})
 	_, extID, err := email.RemoveAddrContext(report.Sender)
 	require.NoError(t, err)
 	bug, _, _ := c.loadBug(extID)
 	ctx := c.transformContext(c.ctx)
 
-	// The patches would disclose the bug, so they are not generated for non-public bugs.
+	// The patches would disclose the bug, so they are generated neither automatically, nor manually.
 	require.Empty(t, c.pollAIWorkflow(t, ai.WorkflowPatching).ID)
 	require.False(t, workflowsForBug(ctx, bug, true)[ai.WorkflowPatching])
 	_, err = aiBugJobCreate(ctx, string(ai.WorkflowPatching), bug, nil)
@@ -2196,6 +2197,12 @@ func TestAIPatchNonPublicBugUnpublished(t *testing.T) {
 	c.pollAIWorkflow(t, ai.WorkflowPatching)
 	_, err = aiBugJobCreate(c.transformContext(c.ctx), string(ai.WorkflowPatching), bug, nil)
 	require.NoError(t, err)
+}
+
+func TestCheckAIConfigAutoPatch(t *testing.T) {
+	require.Panics(t, func() {
+		checkAIConfig("test", &AIConfig{AutoPatch: func(*Bug) bool { return true }})
+	})
 }
 
 // setupNonPublicBug adds a non-public reporting stage in front of the public one, and reports

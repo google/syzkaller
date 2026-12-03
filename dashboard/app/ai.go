@@ -2281,6 +2281,13 @@ const (
 	// Fix bisection waits 30 days after the last crash, and is repeated 30 days after
 	// the last successful job unless a fixing commit was found.
 	fixBisectRepeat = 24 * 30 * time.Hour
+
+	maxAutoPatchingAttempts = 1
+	// Automatic patching jobs are created only while there are fewer than maxPatchJobsInProgress
+	// unfinished patching and patch iteration jobs (including the manually created ones).
+	maxPatchJobsInProgress = 2
+	// Don't compete with the patches that people discuss.
+	autoPatchHumanPatchAge = 30 * 24 * time.Hour
 )
 
 // Automatic creation of these workflows starts only while there are fewer than the configured
@@ -2290,6 +2297,7 @@ var maxAutoJobsInProgress = map[ai.WorkflowType]int64{
 	ai.WorkflowReproC:      maxAutoReproCJobs,
 	ai.WorkflowBisectCause: maxAutoBisectJobs,
 	ai.WorkflowBisectFix:   maxAutoBisectJobs,
+	ai.WorkflowPatching:    maxPatchJobsInProgress,
 }
 
 // Automatic retries of failed or aborted jobs of these workflows are capped
@@ -2299,6 +2307,7 @@ var maxAutoAttempts = map[ai.WorkflowType]int{
 	ai.WorkflowReproC:      maxAutoReproCAttempts,
 	ai.WorkflowBisectCause: maxAutoBisectCauseAttempts,
 	ai.WorkflowBisectFix:   maxAutoBisectFixAttempts,
+	ai.WorkflowPatching:    maxAutoPatchingAttempts,
 }
 
 func filterWorkflowsForNS(ctx context.Context, ns string, cfg *Config, reqWorkflows []dashapi.AIWorkflow) (
@@ -2309,9 +2318,13 @@ func filterWorkflowsForNS(ctx context.Context, ns string, cfg *Config, reqWorkfl
 	}
 	bisects := counts[ai.WorkflowBisectCause] + counts[ai.WorkflowBisectFix]
 	counts[ai.WorkflowBisectCause], counts[ai.WorkflowBisectFix] = bisects, bisects
+	counts[ai.WorkflowPatching] += counts[ai.WorkflowPatchIteration]
 	var workflows []dashapi.AIWorkflow
 	for _, w := range reqWorkflows {
 		if w.Type == ai.WorkflowReproC && !cfg.AI.AutoReproC {
+			continue
+		}
+		if w.Type == ai.WorkflowPatching && cfg.AI.AutoPatch == nil {
 			continue
 		}
 		if limit, ok := maxAutoJobsInProgress[w.Type]; ok && counts[w.Type] >= limit {
@@ -2364,8 +2377,8 @@ func findPendingJobs(ctx context.Context, ns string, date int64, reqWorkflows []
 			Filter("Namespace=", ns).
 			Filter("Status=", BugStatusOpen).
 			Filter("AIPendingWorkflows=", string(req.Type))
-		if req.Type == ai.WorkflowBisectCause {
-			// Newer bugs go first within the cause bisection quota.
+		if req.Type == ai.WorkflowBisectCause || req.Type == ai.WorkflowPatching {
+			// Newer bugs go first within the quota.
 			query = query.Order("-FirstTime")
 		}
 		var bugs []*Bug
@@ -2689,6 +2702,22 @@ func canAutoReproBug(ctx context.Context, bug *Bug) bool {
 		!bug.hasRecentPatchCandidate(ctx, reproCPatchAge)
 }
 
+// Automatic patching heuristics:
+// - Namespace must enable it with AIConfig.AutoPatch, which also selects the bugs.
+// - Public bugs only: the patches are sent to public mailing lists.
+// - Open bugs only, with no fixing commits.
+// - Must have a reproducer that still works: the patching workflow starts with reproducing the bug.
+// - Skip bugs that have recent patch candidates being discussed / tested.
+func canAutoPatchBug(ctx context.Context, bug *Bug) bool {
+	cfg := getNsConfig(ctx, bug.Namespace).AI
+	return cfg != nil && cfg.AutoPatch != nil &&
+		bug.isPublic(ctx) &&
+		bug.Status == BugStatusOpen && len(bug.Commits) == 0 &&
+		bug.HasHeadRepro() &&
+		!bug.hasRecentPatchCandidate(ctx, autoPatchHumanPatchAge) &&
+		cfg.AutoPatch(bug)
+}
+
 func isKernelCrashBugTitle(title string, typ crash.Type) bool {
 	if title == corruptedReportTitle ||
 		title == suppressedReportTitle ||
@@ -2928,6 +2957,9 @@ func workflowsForBug(ctx context.Context, bug *Bug, manual bool) map[ai.Workflow
 		}
 		if canAutoBisectFix(ctx, bug, typ) {
 			workflows[ai.WorkflowBisectFix] = true
+		}
+		if canAutoPatchBug(ctx, bug) {
+			workflows[ai.WorkflowPatching] = true
 		}
 	}
 	return workflows
