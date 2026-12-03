@@ -412,3 +412,33 @@ func TestReportLevelAllNoFindings(t *testing.T) {
 	assert.Empty(t, nextResp.Report.Findings)
 	assert.Equal(t, []string{"author@user.com"}, nextResp.Report.Cc)
 }
+
+func TestReportLevelAllSkipped(t *testing.T) {
+	env, ctx := app.TestEnvironment(t)
+	client := controller.TestServer(t, env)
+
+	testSeries := controller.DummySeries()
+	testSeries.AuthorEmail = "author@user.com"
+	ids := controller.UploadTestSeries(t, ctx, client, testSeries, controller.WithReportLevel(api.ReportLevelAll))
+	controller.StartSession(t, env, ids.SessionID)
+	const skipReason = "no suitable fuzz configs found"
+	err := client.UploadTriageResult(ctx, ids.SessionID, &api.UploadTriageResultReq{
+		SkipReason: skipReason,
+	})
+	require.NoError(t, err)
+	controller.MarkSessionFinished(t, env, ids.SessionID)
+
+	generator := NewGenerator(env)
+	err = generator.Process(ctx, 1)
+	require.NoError(t, err)
+
+	reportClient := TestServer(t, env)
+	nextResp, err := reportClient.GetNextReport(ctx, api.LKMLReporter)
+	require.NoError(t, err)
+	require.NotNil(t, nextResp.Report)
+
+	assert.Equal(t, api.ReportTypeBug, nextResp.Report.Type)
+	assert.Equal(t, skipReason, nextResp.Report.SkipReason)
+	assert.Empty(t, nextResp.Report.Findings)
+	assert.Equal(t, []string{"author@user.com"}, nextResp.Report.Cc)
+}
