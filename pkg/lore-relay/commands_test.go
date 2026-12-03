@@ -10,6 +10,7 @@ import (
 	"github.com/google/syzkaller/pkg/email"
 	"github.com/google/syzkaller/pkg/email/lore"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // nolint: dupl
@@ -125,6 +126,38 @@ func TestMapCommands(t *testing.T) {
 			},
 		},
 		{
+			name: "hold and unhold",
+			polled: &lore.PolledEmail{
+				RootMessageID: "<root@id>",
+				Email: &lore.Email{
+					Email: &email.Email{
+						MessageID: "<msg@id>",
+						Author:    "user@example.com",
+						Commands: []*email.SingleCommand{
+							{Command: email.CmdHold},
+							{Command: email.CmdUnhold},
+						},
+					},
+				},
+			},
+			want: []*dashapi.SendExternalCommandReq{
+				{
+					Source:       dashapi.AIJobSourceLore,
+					RootExtID:    "<root@id>",
+					MessageExtID: "<msg@id>",
+					Author:       "user@example.com",
+					Hold:         &dashapi.HoldCommand{},
+				},
+				{
+					Source:       dashapi.AIJobSourceLore,
+					RootExtID:    "<root@id>",
+					MessageExtID: "<msg@id>",
+					Author:       "user@example.com",
+					Unhold:       &dashapi.UnholdCommand{},
+				},
+			},
+		},
+		{
 			name: "unsupported command",
 			polled: &lore.PolledEmail{
 				RootMessageID: "<root@id>",
@@ -153,6 +186,69 @@ func TestMapCommands(t *testing.T) {
 				assert.NoError(t, err)
 				assert.Equal(t, tc.want, got)
 			}
+		})
+	}
+}
+
+func TestHoldWithComment(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want *dashapi.CommentCommand
+	}{
+		{
+			name: "only command",
+			body: "#syz hold\n",
+		},
+		{
+			name: "quoted text and signature",
+			body: `#syz hold
+
+On Mon, 1 Jan 2026, syzbot wrote:
+> the patch
+>
+-- 
+John
+`,
+		},
+		{
+			name: "review",
+			body: `On Mon, 1 Jan 2026, syzbot wrote:
+> the patch
+
+#syz hold
+
+The locking is wrong here.
+`,
+			want: &dashapi.CommentCommand{
+				Subject: "Re: [PATCH] fix",
+				Body: `On Mon, 1 Jan 2026, syzbot wrote:
+> the patch
+
+
+The locking is wrong here.
+`,
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := extractCommands(&lore.PolledEmail{
+				RootMessageID: "<root@id>",
+				Email: &lore.Email{
+					Email: &email.Email{
+						MessageID: "<msg@id>",
+						Author:    "user@example.com",
+						Subject:   "Re: [PATCH] fix",
+						Body:      tc.body,
+						Commands:  []*email.SingleCommand{{Command: email.CmdHold}},
+					},
+				},
+			}, false)
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.NotNil(t, got[0].Hold)
+			assert.Equal(t, tc.want, got[0].Comment)
 		})
 	}
 }

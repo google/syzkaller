@@ -6,6 +6,7 @@ package lorerelay
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/google/syzkaller/dashboard/dashapi"
 	"github.com/google/syzkaller/pkg/email"
@@ -40,6 +41,14 @@ func extractCommands(polled *lore.PolledEmail, dkimOk bool) ([]*dashapi.SendExte
 			case email.CmdUnreject:
 				req.Unreject = &dashapi.UnrejectCommand{}
 				reqs = append(reqs, req)
+			case email.CmdHold:
+				req.Hold = &dashapi.HoldCommand{}
+				req.Comment = commandComment(polled)
+				reqs = append(reqs, req)
+			case email.CmdUnhold:
+				req.Unhold = &dashapi.UnholdCommand{}
+				req.Comment = commandComment(polled)
+				reqs = append(reqs, req)
 			default:
 				return nil, fmt.Errorf("unsupported command: %s", cmd.Str)
 			}
@@ -64,4 +73,33 @@ func extractCommands(polled *lore.PolledEmail, dkimOk bool) ([]*dashapi.SendExte
 	}
 
 	return reqs, nil
+}
+
+// commandComment returns the review comment that accompanies a command that is otherwise not related
+// to the review (e.g. #syz hold), or nil if the email contains nothing but commands and quoted text.
+// The commands are removed from the comment: they are not a feedback that needs to be addressed.
+func commandComment(polled *lore.PolledEmail) *dashapi.CommentCommand {
+	var body strings.Builder
+	hasText, signature := false, false
+	for line := range strings.Lines(polled.Email.Body) {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#syz") {
+			continue
+		}
+		if strings.TrimRight(line, "\r\n") == "-- " {
+			signature = true
+		}
+		// Quoted text, the "On ..., X wrote:" line before it, and the signature are not a review.
+		if trimmed != "" && !signature && !strings.HasPrefix(trimmed, ">") && !strings.HasSuffix(trimmed, "wrote:") {
+			hasText = true
+		}
+		body.WriteString(line)
+	}
+	if !hasText {
+		return nil
+	}
+	return &dashapi.CommentCommand{
+		Subject: polled.Email.Subject,
+		Body:    body.String(),
+	}
 }

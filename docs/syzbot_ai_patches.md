@@ -44,6 +44,17 @@ Once a patch is rejected, the AI will stop reacting to further comments on this 
 #syz unreject
 ```
 
+* Ask `syzbot` not to report the bug any further for now (e.g. to keep the bug report
+in moderation while the patch is being reviewed, or after the patch has been sent upstream):
+```
+#syz hold
+```
+The request covers all versions of all patches for the bug, and stays in force until it's canceled:
+```
+#syz unhold
+```
+Any other text in the email is treated as a usual comment on the patch.
+
 * Approve a patch and send it to the public mailing lists:
 ```
 #syz upstream
