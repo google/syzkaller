@@ -131,14 +131,15 @@ func newProxy(dir string, dial func(ctx context.Context, hostPort string) (net.C
 	// removed by Close in tests): Wrap only prepares *exec.Cmd, so bwrap --ro-bind-data
 	// via cmd.ExtraFiles would leak parent FDs.
 	scriptPath := filepath.Join(dir, "git-proxy.sh")
-	// Use socat as the top-level process with a dual address (SYSTEM:...!!STDOUT) rather than
-	// a shell pipeline "(printf ...; exec cat) | exec socat ...", so that no stray cat process
-	// outlives socat and keeps git's pipes open.
+	// Use socat as the top-level process with a dual address (SYSTEM:...!!STDOUT,shut-close)
+	// rather than a shell pipeline "(printf ...; exec cat) | exec socat ...", so that no stray
+	// cat process outlives socat and keeps git's pipes open.
 	// git >= 2.32 closes its write side right after sending the last protocol v2 fetch request
 	// and only then reads the pack, so socat must keep forwarding proxy->git data after stdin
 	// EOF: its default -t 0.5 would terminate the transfer 0.5s after git's half-close.
-	// If the proxy rejects the connection and closes the socket first, socat closes git's
-	// stdout, git fails and exits, which closes socat's stdin and lets socat exit right away.
+	// Conversely, STDOUT defaults to shut-none in socat, so shut-close is required to close
+	// git's stdout immediately when the proxy closes the socket first (e.g., on rejection or
+	// server EOF); git then fails/exits and closes socat's stdin so socat exits right away.
 	// Stalled transfers are bounded by the proxy idle timeout and the git command timeout.
 	script := fmt.Sprintf(`#!/bin/sh
 sock="/run/.syz_proxy.sock"
@@ -155,7 +156,9 @@ export SYZ_PROXY_HDR="CONNECT $host:$2"
 # tearing down the socket. Git protocol v2 closes its write side right after sending the
 # fetch request, so socat must keep proxy->git open to receive the pack. Actual timeouts
 # are bounded by the proxy idle timeout (5m) and the git command timeout.
-exec socat -t 86400 'SYSTEM:printenv SYZ_PROXY_HDR && exec cat!!STDOUT' "UNIX-CONNECT:$sock"
+# STDOUT,shut-close: STDOUT defaults to shut-none; shut-close ensures socat closes git's
+# stdout immediately on EOF from the proxy even while git's stdin is still open.
+exec socat -t 86400 'SYSTEM:printenv SYZ_PROXY_HDR && exec cat!!STDOUT,shut-close' "UNIX-CONNECT:$sock"
 `, sockPath)
 	if err = os.WriteFile(scriptPath, []byte(script), 0755); err != nil {
 		return nil, err
