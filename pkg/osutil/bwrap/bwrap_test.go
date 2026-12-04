@@ -246,7 +246,11 @@ func TestProxyGitConnect(t *testing.T) {
 				defer c.Close()
 				sc := bufio.NewScanner(c)
 				for sc.Scan() {
-					_, _ = fmt.Fprintf(c, "ack:%s\n", sc.Text())
+					line := sc.Text()
+					_, _ = fmt.Fprintf(c, "ack:%s\n", line)
+					if line == "bye" {
+						return
+					}
 				}
 			}(conn)
 		}
@@ -255,41 +259,50 @@ func TestProxyGitConnect(t *testing.T) {
 	p := newTestLoopbackProxy(t, ln.Addr().String())
 	defer p.Close()
 
-	// Loopback target must be blocked: git must see EOF promptly while its stdin is still open,
-	// and the script must exit once git exits and closes its stdin.
-	badCmd := exec.Command(p.scriptPath, "127.0.0.1", "9418")
-	badStdin, err := badCmd.StdinPipe()
-	require.NoError(t, err)
-	defer badStdin.Close()
-	badStdout, err := badCmd.StdoutPipe()
-	require.NoError(t, err)
-	require.NoError(t, badCmd.Start())
-	_, err = badStdin.Write([]byte("hello\n"))
-	require.NoError(t, err)
-	badOut := make(chan []byte, 1)
-	go func() {
-		out, err := io.ReadAll(badStdout)
-		assert.NoError(t, err)
-		badOut <- out
-	}()
-	select {
-	case out := <-badOut:
-		assert.Empty(t, out)
-	case <-time.After(5 * time.Second):
-		_ = badCmd.Process.Kill()
-		t.Fatal("git-proxy.sh did not close stdout when proxy rejected the connection")
+	// When the proxy rejects a connection or the remote server closes cleanly, git must see
+	// stdout EOF promptly even while its stdin is still open (with or without prior writes),
+	// and the script must exit once git closes its stdin.
+	checkEOFWhileStdinOpen := func(host, stdinData, wantOut string) {
+		t.Helper()
+		cmd := exec.Command(p.scriptPath, host, "9418")
+		stdin, err := cmd.StdinPipe()
+		require.NoError(t, err)
+		defer stdin.Close()
+		stdout, err := cmd.StdoutPipe()
+		require.NoError(t, err)
+		require.NoError(t, cmd.Start())
+		if stdinData != "" {
+			_, err = stdin.Write([]byte(stdinData))
+			require.NoError(t, err)
+		}
+		outCh := make(chan []byte, 1)
+		go func() {
+			out, err := io.ReadAll(stdout)
+			assert.NoError(t, err)
+			outCh <- out
+		}()
+		select {
+		case out := <-outCh:
+			assert.Equal(t, wantOut, string(out))
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Fatalf("git-proxy.sh did not close stdout on peer EOF (host=%s, stdin=%q)", host, stdinData)
+		}
+		require.NoError(t, stdin.Close())
+		waitDone := make(chan error, 1)
+		go func() {
+			waitDone <- cmd.Wait()
+		}()
+		select {
+		case <-waitDone:
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Fatalf("git-proxy.sh hung after peer EOF and stdin close (host=%s, stdin=%q)", host, stdinData)
+		}
 	}
-	require.NoError(t, badStdin.Close())
-	waitDone := make(chan error, 1)
-	go func() {
-		waitDone <- badCmd.Wait()
-	}()
-	select {
-	case <-waitDone:
-	case <-time.After(5 * time.Second):
-		_ = badCmd.Process.Kill()
-		t.Fatal("git-proxy.sh hung after the proxy rejected the connection and stdin was closed")
-	}
+	checkEOFWhileStdinOpen("127.0.0.1", "", "")
+	checkEOFWhileStdinOpen("127.0.0.1", "hello\n", "")
+	checkEOFWhileStdinOpen("8.8.8.8", "bye\n", "ack:bye\n")
 
 	// Oversized CONNECT line must be rejected promptly without proxying.
 	conn, err := net.Dial("unix", p.sockPath)
