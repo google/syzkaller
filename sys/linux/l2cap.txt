@@ -14,6 +14,14 @@ define L2CAP_MOVE_CHAN_RSP	0x0f
 define L2CAP_MOVE_CHAN_CFM	0x10
 define L2CAP_MOVE_CHAN_CFM_RSP	0x11
 
+define L2CAP_CID_DYN_1	(L2CAP_CID_DYN_START + 1)
+define L2CAP_CID_DYN_2	(L2CAP_CID_DYN_START + 2)
+define L2CAP_CID_DYN_3	(L2CAP_CID_DYN_START + 3)
+define L2CAP_CID_DYN_4	(L2CAP_CID_DYN_START + 4)
+
+l2cap_cids = L2CAP_CID_SIGNALING, L2CAP_CID_CONN_LESS, L2CAP_CID_ATT, L2CAP_CID_SMP, L2CAP_CID_SMP_BREDR, L2CAP_CID_DYN_START, L2CAP_CID_DYN_1, L2CAP_CID_DYN_2, L2CAP_CID_DYN_3, L2CAP_CID_DYN_4
+type l2cap_cid flags[l2cap_cids, int16]
+
 l2cap_hdr_un [
 	l2cap_cid_signaling	l2cap_hdr_t[L2CAP_CID_SIGNALING, array[l2cap_cid_signaling_un]]
 	l2cap_cid_le_signaling	l2cap_hdr_t[L2CAP_CID_LE_SIGNALING, l2cap_cid_le_signaling_un]
@@ -117,13 +125,13 @@ l2cap_conf_opt_un [
 l2cap_fcs_type = L2CAP_FCS_NONE, L2CAP_FCS_CRC16
 
 l2cap_conf_req {
-	dcid	int16
+	dcid	l2cap_cid
 	flags	int16
 	data	array[l2cap_conf_opt_un]
 } [packed]
 
 l2cap_conf_rsp {
-	scid	int16
+	scid	l2cap_cid
 	flags	int16
 	result	int16
 	data	array[l2cap_conf_opt_un]
@@ -142,12 +150,12 @@ l2cap_conn_param_update_rsp {
 
 l2cap_conn_req {
 	psm	int16
-	scid	int16
+	scid	l2cap_cid
 } [packed]
 
 l2cap_conn_rsp {
-	dcid	int16
-	scid	int16
+	dcid	l2cap_cid
+	scid	l2cap_cid
 	result	int16
 	status	int16
 } [packed]
@@ -159,25 +167,25 @@ l2cap_conninfo {
 
 l2cap_create_chan_req {
 	psm	int16
-	scid	int16
+	scid	l2cap_cid
 	amp_id	int8
 } [packed]
 
 l2cap_create_chan_rsp {
-	dcid	int16
-	scid	int16
+	dcid	l2cap_cid
+	scid	l2cap_cid
 	result	int16
 	status	int16
 } [packed]
 
 l2cap_disconn_req {
-	dcid	int16
-	scid	int16
+	dcid	l2cap_cid
+	scid	l2cap_cid
 } [packed]
 
 l2cap_disconn_rsp {
-	dcid	int16
-	scid	int16
+	dcid	l2cap_cid
+	scid	l2cap_cid
 } [packed]
 
 l2cap_ecred_conn_req {
@@ -185,7 +193,7 @@ l2cap_ecred_conn_req {
 	mtu	int16
 	mps	int16
 	credits	int16
-	scid	array[int16]
+	scid	array[l2cap_cid]
 } [packed]
 
 l2cap_ecred_conn_rsp {
@@ -193,13 +201,13 @@ l2cap_ecred_conn_rsp {
 	mps	int16
 	credits	int16
 	result	int16
-	dcid	array[int16]
+	dcid	array[l2cap_cid]
 } [packed]
 
 l2cap_ecred_reconf_req {
 	mtu	int16
 	mps	int16
-	scid	array[int16]
+	scid	array[l2cap_cid]
 } [packed]
 
 l2cap_ecred_reconf_rsp {
@@ -218,14 +226,14 @@ l2cap_info_rsp {
 
 l2cap_le_conn_req {
 	psm	int16
-	scid	int16
+	scid	l2cap_cid
 	mtu	int16
 	mps	int16
 	credits	int16
 } [packed]
 
 l2cap_le_conn_rsp {
-	dcid	int16
+	dcid	l2cap_cid
 	mtu	int16
 	mps	int16
 	credits	int16
@@ -233,26 +241,26 @@ l2cap_le_conn_rsp {
 } [packed]
 
 l2cap_le_credits {
-	cid	int16
+	cid	l2cap_cid
 	credits	int16
 } [packed]
 
 l2cap_move_chan_cfm {
-	icid	int16
+	icid	l2cap_cid
 	result	int16
 } [packed]
 
 l2cap_move_chan_cfm_rsp {
-	icid	int16
+	icid	l2cap_cid
 } [packed]
 
 l2cap_move_chan_req {
-	icid		int16
+	icid		l2cap_cid
 	dest_amp_id	int8
 } [packed]
 
 l2cap_move_chan_rsp {
-	icid	int16
+	icid	l2cap_cid
 	result	int16
 } [packed]
 
