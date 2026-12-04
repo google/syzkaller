@@ -68,7 +68,7 @@ func fallbackRepro(reproC, reproSyz string) string {
 }
 
 func truncateLargeData(cRepro string) string {
-	return syzspec.StringLiteralSeq.ReplaceAllStringFunc(cRepro, func(match string) string {
+	return syzspec.ReplaceStringLiterals(cRepro, func(match string) string {
 		if len(match) > maxStringLiteralSeqLen {
 			return `"... [truncated large byte array] ..."`
 		}
