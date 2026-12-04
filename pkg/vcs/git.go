@@ -193,41 +193,69 @@ func isDirNoSymlink(path string) bool {
 	return err == nil && info.IsDir()
 }
 
+func branchRefspec(branch string) string {
+	return fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", branch, branch)
+}
+
 func (git *gitRepo) Poll(repo, branch string) (*Commit, error) {
 	git.addLocalRepo(repo)
-	git.Reset()
-	origin, err := git.getURL("origin")
-	if err != nil || strings.TrimSpace(origin) != rewriteKernelOrgURL(repo) {
-		// The repo is here, but it has wrong origin (e.g. repo in config has changed), re-clone.
-		if err := git.clone(repo, branch); err != nil {
-			return nil, err
-		}
-	}
-	// Use origin/branch for the case the branch was force-pushed,
-	// in such case branch is not the same is origin/branch and we will
-	// stuck with the local version forever (git checkout won't fail).
-	if _, err := git.Run("checkout", "origin/"+branch); err != nil {
-		// No such branch (e.g. branch in config has changed), re-clone.
-		if err := git.clone(repo, branch); err != nil {
-			return nil, err
-		}
-	}
-	if output, err := git.runWithNet("fetch", "--force"); err != nil {
-		if git.isNetworkError(output) {
-			// The clone operation will fail as well, so no sense to re-clone.
-			return nil, err
-		}
-		if err := git.clone(repo, branch); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := git.Run("checkout", "origin/"+branch); err != nil {
+	cloned, err := git.syncOriginBranch(repo, branch)
+	if err != nil {
 		return nil, err
+	}
+	// Use refs/remotes/origin/<branch> for the case the branch was force-pushed,
+	// in such case local <branch> is not the same as origin/<branch> and we would
+	// be stuck with the local version forever (git checkout won't fail).
+	ref := "refs/remotes/origin/" + branch
+	if _, err := git.Run("checkout", ref); err != nil {
+		if cloned || git.precious {
+			return nil, err
+		}
+		if err := git.clone(repo, branch, err); err != nil {
+			return nil, err
+		}
+		if _, err := git.Run("checkout", ref); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := git.runWithNet("submodule", "update", "--init"); err != nil {
 		return nil, err
 	}
 	return git.Commit(HEAD)
+}
+
+func (git *gitRepo) syncOriginBranch(repo, branch string) (cloned bool, err error) {
+	if !osutil.IsExist(filepath.Join(git.Dir, ".git")) {
+		return true, git.clone(repo, branch, nil)
+	}
+	if err := git.Reset(); err != nil {
+		return true, git.clone(repo, branch, err)
+	}
+	if err := git.setOrigin(repo); err != nil {
+		return true, git.clone(repo, branch, err)
+	}
+	if output, err := git.runWithNet("fetch", "--force", "origin", branchRefspec(branch)); err != nil {
+		if isLocalRepoError(output) {
+			return true, git.clone(repo, branch, err)
+		}
+		// Avoid wiping the local repo on network, proxy, or remote errors:
+		// re-cloning would fail as well or trigger unnecessary full re-downloads.
+		return false, err
+	}
+	return false, nil
+}
+
+func (git *gitRepo) setOrigin(repo string) error {
+	origin, err := git.getURL("origin")
+	if err != nil {
+		_, err = git.Run("remote", "add", "origin", repo)
+		return err
+	}
+	if strings.TrimSpace(origin) != rewriteKernelOrgURL(repo) {
+		_, err = git.Run("remote", "set-url", "origin", repo)
+		return err
+	}
+	return nil
 }
 
 func (git Git) getURL(remote string) (string, error) {
@@ -238,9 +266,39 @@ func (git Git) getURL(remote string) (string, error) {
 	return string(url), nil
 }
 
-func (git *gitRepo) isNetworkError(output []byte) bool {
-	// The list is not exhaustive and is meant to be extended over time.
-	return bytes.Contains(output, []byte("fatal: read error: Connection reset by peer"))
+// isLocalRepoError reports whether git fetch output indicates local repository
+// or ref corruption that can be recovered by wiping and re-cloning, rather than
+// a transient network, proxy, or remote error.
+func isLocalRepoError(output []byte) bool {
+	for line := range bytes.SplitSeq(output, []byte{'\n'}) {
+		// Ignore server-sent messages prefixed with "remote:".
+		if bytes.HasPrefix(bytes.TrimSpace(line), []byte("remote:")) {
+			continue
+		}
+		for _, pattern := range localRepoErrorPatterns {
+			if bytes.Contains(line, pattern) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var localRepoErrorPatterns = [][]byte{
+	[]byte("fatal: not a git repository"),
+	[]byte("fatal: bad config line "),
+	[]byte("fatal: bad object "),
+	[]byte("fatal: loose object "),
+	[]byte("fatal: packed object "),
+	[]byte("is far too short to be a packfile"),
+	[]byte("non-monotonic index"),
+	[]byte("index file corrupt"),
+	[]byte("index file smaller than expected"),
+	[]byte("error: object file "),
+	[]byte("error: unable to unpack "),
+	[]byte("error: cannot lock ref "),
+	[]byte("error: some local refs could not be updated"),
+	[]byte(".lock': File exists"),
 }
 
 func (git *gitRepo) CheckoutBranch(repo, branch string) (*Commit, error) {
@@ -345,18 +403,18 @@ func (git *gitRepo) SwitchCommit(commit string) (*Commit, error) {
 	return git.Commit(HEAD)
 }
 
-func (git *gitRepo) clone(repo, branch string) error {
+func (git *gitRepo) clone(repo, branch string, reason error) error {
 	git.addLocalRepo(repo)
 	if git.precious {
 		return fmt.Errorf("won't reinit precious repo")
 	}
-	if err := git.initRepo(nil); err != nil {
+	if err := git.initRepo(reason); err != nil {
 		return err
 	}
 	if _, err := git.Run("remote", "add", "origin", repo); err != nil {
 		return err
 	}
-	if _, err := git.runWithNet("fetch", "origin", branch); err != nil {
+	if _, err := git.runWithNet("fetch", "--force", "origin", branchRefspec(branch)); err != nil {
 		return err
 	}
 	return nil
