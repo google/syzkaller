@@ -50,11 +50,25 @@ func newGitRepo(dir string, ignoreCC map[string]bool, opts []RepoOpt) *gitRepo {
 	}
 }
 
+const (
+	kernelOrgGitPrefix   = "git://git.kernel.org/"
+	kernelOrgHTTPSPrefix = "https://git.kernel.org/"
+)
+
+func rewriteKernelOrgURL(repo string) string {
+	if rest, ok := strings.CutPrefix(repo, kernelOrgGitPrefix); ok {
+		return kernelOrgHTTPSPrefix + rest
+	}
+	return repo
+}
+
 // Prevent repo/submodule configs from executing hooks or fsmonitor helpers,
-// and prevent git from detaching background maintenance processes (which can be
-// killed on PID-namespace/container exit and leave stale locks).
+// prevent git from detaching background maintenance processes (which can be
+// killed on PID-namespace/container exit and leave stale locks), and upgrade
+// cleartext git://git.kernel.org/ URLs (including cached remotes and
+// submodules) to HTTPS.
 var gitHardeningEnv = []string{
-	"GIT_CONFIG_COUNT=4",
+	"GIT_CONFIG_COUNT=5",
 	"GIT_CONFIG_KEY_0=core.hooksPath",
 	"GIT_CONFIG_VALUE_0=/dev/null",
 	"GIT_CONFIG_KEY_1=core.fsmonitor",
@@ -63,6 +77,8 @@ var gitHardeningEnv = []string{
 	"GIT_CONFIG_VALUE_2=false",
 	"GIT_CONFIG_KEY_3=maintenance.autoDetach",
 	"GIT_CONFIG_VALUE_3=false",
+	"GIT_CONFIG_KEY_4=url." + kernelOrgHTTPSPrefix + ".insteadOf",
+	"GIT_CONFIG_VALUE_4=" + kernelOrgGitPrefix,
 }
 
 // sandboxedGitEnv restricts allowed transport protocols (e.g. to forbid ext::).
@@ -181,7 +197,7 @@ func (git *gitRepo) Poll(repo, branch string) (*Commit, error) {
 	git.addLocalRepo(repo)
 	git.Reset()
 	origin, err := git.getURL("origin")
-	if err != nil || strings.TrimSpace(origin) != repo {
+	if err != nil || strings.TrimSpace(origin) != rewriteKernelOrgURL(repo) {
 		// The repo is here, but it has wrong origin (e.g. repo in config has changed), re-clone.
 		if err := git.clone(repo, branch); err != nil {
 			return nil, err
@@ -805,6 +821,7 @@ func (git Git) buildCommand(makeCmd func(string, ...string) *exec.Cmd, isolateNe
 		"-c", "core.fsmonitor=false",
 		"-c", "gc.autoDetach=false",
 		"-c", "maintenance.autoDetach=false",
+		"-c", "url." + kernelOrgHTTPSPrefix + ".insteadOf=" + kernelOrgGitPrefix,
 	}
 	var extraRO []string
 	var cleanup func()

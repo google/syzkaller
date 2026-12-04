@@ -110,6 +110,93 @@ func TestGitIgnoreFsmonitor(t *testing.T) {
 	}
 }
 
+func TestGitKernelOrgHTTPSRewrite(t *testing.T) {
+	const (
+		gitURL   = "git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
+		httpsURL = "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
+		evilURL  = "git://git.kernel.org.evil.com/repo.git"
+		otherURL = "git://git.kernel.dk/linux-block"
+	)
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{
+			in:   gitURL,
+			want: httpsURL,
+		},
+		{
+			in:   httpsURL,
+			want: httpsURL,
+		},
+		{
+			in:   evilURL,
+			want: evilURL,
+		},
+		{
+			in:   otherURL,
+			want: otherURL,
+		},
+		{
+			in:   "/tmp/local/repo",
+			want: "/tmp/local/repo",
+		},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, rewriteKernelOrgURL(tc.in), "input %q", tc.in)
+	}
+
+	checkRewrite := func(t *testing.T, g Git) {
+		t.Helper()
+		origin, err := g.getURL("origin")
+		require.NoError(t, err)
+		assert.Equal(t, httpsURL, strings.TrimSpace(origin))
+		assert.Equal(t, rewriteKernelOrgURL(gitURL), strings.TrimSpace(origin))
+		assert.Equal(t, rewriteKernelOrgURL(httpsURL), strings.TrimSpace(origin))
+
+		for _, tc := range cases[:4] {
+			out, err := g.Run("ls-remote", "--get-url", tc.in)
+			require.NoError(t, err, "url %q", tc.in)
+			assert.Equal(t, tc.want, strings.TrimSpace(string(out)), "url %q", tc.in)
+		}
+
+		// Child git invocations (e.g. submodules) inherit GIT_CONFIG_* from gitHardeningEnv.
+		out, err := g.Run("-c", "alias.sub=!git ls-remote --get-url "+gitURL, "sub")
+		require.NoError(t, err)
+		assert.Equal(t, httpsURL, strings.TrimSpace(string(out)))
+	}
+
+	t.Run("unsandboxed", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		// Isolate from host ~/.gitconfig while permitting the sandbox-owned test repo when running as root.
+		const safeCfg = "[safe]\n\tdirectory = *\n"
+		gitConfig := filepath.Join(home, ".gitconfig")
+		require.NoError(t, osutil.WriteFile(gitConfig, []byte(safeCfg)))
+		dir := t.TempDir()
+		repo := MakeTestRepo(t, dir)
+		repo.Git("remote", "add", "origin", gitURL)
+		checkRewrite(t, Git{Dir: dir})
+
+		// A more specific host mirror rewrite must still take precedence (longest prefix wins).
+		const mirrorPrefix = "https://kernel.googlesource.com/pub/scm/"
+		cfg := safeCfg + `[url "` + mirrorPrefix + `"]` + "\n\tinsteadOf = git://git.kernel.org/pub/scm/\n"
+		require.NoError(t, osutil.WriteFile(gitConfig, []byte(cfg)))
+		out, err := (Git{Dir: dir}).Run("ls-remote", "--get-url", gitURL)
+		require.NoError(t, err)
+		assert.Equal(t, mirrorPrefix+"linux/kernel/git/torvalds/linux.git", strings.TrimSpace(string(out)))
+	})
+
+	t.Run("sandboxed", func(t *testing.T) {
+		osutil.RequireSandbox(t)
+		dir := osutil.SandboxTempDir(t)
+		repo := MakeTestRepo(t, dir)
+		repo.Git("remote", "add", "origin", gitURL)
+		checkRewrite(t, SandboxedGit(dir))
+	})
+}
+
 func TestGitLocalNetworkIsolated(t *testing.T) {
 	osutil.RequireSandbox(t)
 	dir := osutil.SandboxTempDir(t)
