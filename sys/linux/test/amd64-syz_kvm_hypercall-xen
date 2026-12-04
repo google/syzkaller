@@ -1,0 +1,43 @@
+#
+# requires: arch=amd64 -threaded
+#
+r0 = openat$kvm(0, &AUTO='/dev/kvm\x00', 0x0, 0x0)
+r1 = ioctl$KVM_CREATE_VM(r0, AUTO, 0x0)
+ioctl$KVM_CREATE_IRQCHIP(r1, AUTO)
+
+# Enable Xen HVM hypercall interception (0x2) + EVTCHN_SEND (0x20) via MSR 0x40000200.
+#
+ioctl$KVM_XEN_HVM_CONFIG(r1, AUTO, &AUTO={0x22, 0x40000200, 0x0, 0x0, AUTO, AUTO, ""/30})
+ioctl$KVM_XEN_HVM_SET_ATTR(r1, AUTO, &AUTO=@shared_info_hva={AUTO, ""/6, &(0x7f0000010000/0x1000)=nil})
+ioctl$KVM_XEN_HVM_SET_ATTR(r1, AUTO, &AUTO=@xen_version={AUTO, ""/6, 0x4000c})
+r2 = eventfd2(0x0, 0x0)
+ioctl$KVM_XEN_HVM_SET_ATTR(r1, AUTO, &AUTO=@evtchn={AUTO, ""/6, {0x3, 0x2, 0x0, @eventfd={AUTO, r2}}})
+r3 = syz_kvm_setup_syzos_vm$x86(r1, &(0x7f0000c00000/0x400000)=nil)
+
+# Test Xen hypercall page, EVTCHNOP_send, SCHEDOP_poll (struct written with @memwrite), VCPUOP timer check,
+# Xen + Hyper-V bit-31 hypercall-page coexistence, and KVM_EXIT_XEN_HCALL userspace completion.
+#
+r4 = syz_kvm_add_vcpu$x86(r3, &AUTO={0x0, &AUTO=[@wrmsr={AUTO, AUTO, {0x40000200, 0x1001000}}, @wrmsr={AUTO, AUTO, {0x40000000, 0x8100}}, @wrmsr={AUTO, AUTO, {0x40000001, 0x1000001}}, @hypercall={AUTO, AUTO, {0x3, 0x1, @addr=0x1001220, @xen=0x11, @arbitrary=0x0, @arg=@arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @raw=""/0}}, @hypercall={AUTO, AUTO, {0x0, 0x11, @addr=0x41000, @xen=0x20, @arbitrary=0x0, @arg=@arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x4, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @raw='\x03\x00\x00\x00'}}, @memwrite={AUTO, AUTO, {0x41000, 0x0, 0x41018, 0x8}}, @memwrite={AUTO, AUTO, {0x41000, 0x8, 0x1, 0x4}}, @memwrite={AUTO, AUTO, {0x41000, 0x10, 0xf4240, 0x8}}, @memwrite={AUTO, AUTO, {0x41000, 0x18, 0x3, 0x4}}, @hypercall={AUTO, AUTO, {0x0, 0x1, @addr=0x41000, @xen=0x1d, @arbitrary=0x0, @arg=@arbitrary=0x0, @arbitrary=0x0, @hcall_addr=0x41000, @arbitrary=0x3, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @raw=""/0}}, @hypercall={AUTO, AUTO, {0x0, 0x1, @addr=0x41000, @xen=0x18, @arbitrary=0x0, @arg=@arbitrary=0x0, @hcall_addr=0x41000, @arbitrary=0x1, @arbitrary=0x8, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @raw=""/0}}, @hypercall={AUTO, AUTO, {0x3, 0x41, @addr=0x1000000, @arbitrary=0x0, @arbitrary=0x0, @hv={0x2, 0x1, 0x0, AUTO, 0x0, AUTO, 0x0, AUTO}, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x3, @arbitrary=0x0, @arbitrary=0x0, @hv_xmm={0x1, 0x0, []}}}, @hypercall={AUTO, AUTO, {0x0, 0x1, @addr=0x41000, @xen=0x12, @arbitrary=0x0, @arg=@arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @arbitrary=0x0, @raw=""/0}}], AUTO})
+ioctl$KVM_XEN_VCPU_SET_ATTR(r4, AUTO, &AUTO=@vcpu_id={AUTO, ""/6, 0x0})
+ioctl$KVM_XEN_VCPU_SET_ATTR(r4, AUTO, &AUTO=@vcpu_info_hva={AUTO, ""/6, &(0x7f0000011000/0x1000)=nil})
+ioctl$KVM_XEN_VCPU_SET_ATTR(r4, AUTO, &AUTO=@timer={AUTO, ""/6, {0x4, 0xffffffff, 0x0}})
+r5 = ioctl$KVM_GET_VCPU_MMAP_SIZE(r0, AUTO)
+r6 = mmap$KVM_VCPU(&(0x7f0000009000/0x1000)=nil, r5, 0x3, 0x1, r4, 0x0)
+
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r4, r6, 0x4000c)
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r4, r6, 0x0)
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r4, r6, 0x0)
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r4, r6, 0xffffffffffffffea)
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r4, r6, 0x0)
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+syz_kvm_assert_syzos_kvm_exit$x86(r6, 0x22)
+syz_memcpy_off$KVM_EXIT_XEN_HCALL(r6, AUTO, &AUTO=0x123, AUTO, AUTO)
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r4, r6, 0x123)
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r4, r6, 0xffffffffffffffff)
