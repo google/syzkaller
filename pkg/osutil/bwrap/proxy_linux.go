@@ -132,9 +132,14 @@ func newProxy(dir string, dial func(ctx context.Context, hostPort string) (net.C
 	// via cmd.ExtraFiles would leak parent FDs.
 	scriptPath := filepath.Join(dir, "git-proxy.sh")
 	// Use socat as the top-level process with a dual address (SYSTEM:...!!STDOUT) rather than
-	// a shell pipeline "(printf ...; exec cat) | exec socat ...": git's atexit handler waits
-	// for GIT_PROXY_COMMAND to exit before closing its stdin pipe, so a standalone pipeline cat
-	// would block in read(0) forever when the proxy rejects and closes the Unix socket early.
+	// a shell pipeline "(printf ...; exec cat) | exec socat ...", so that no stray cat process
+	// outlives socat and keeps git's pipes open.
+	// git >= 2.32 closes its write side right after sending the last protocol v2 fetch request
+	// and only then reads the pack, so socat must keep forwarding proxy->git data after stdin
+	// EOF: its default -t 0.5 would terminate the transfer 0.5s after git's half-close.
+	// If the proxy rejects the connection and closes the socket first, socat closes git's
+	// stdout, git fails and exits, which closes socat's stdin and lets socat exit right away.
+	// Stalled transfers are bounded by the proxy idle timeout and the git command timeout.
 	script := fmt.Sprintf(`#!/bin/sh
 sock="/run/.syz_proxy.sock"
 if [ ! -S "$sock" ]; then
@@ -146,7 +151,11 @@ case "$host" in
 	*:*) host="[$host]" ;;
 esac
 export SYZ_PROXY_HDR="CONNECT $host:$2"
-exec socat 'SYSTEM:printenv SYZ_PROXY_HDR && exec cat!!STDOUT' "UNIX-CONNECT:$sock"
+# -t 86400 (1 day): socat defaults to -t 0.5, waiting only 0.5s after EOF on stdin before
+# tearing down the socket. Git protocol v2 closes its write side right after sending the
+# fetch request, so socat must keep proxy->git open to receive the pack. Actual timeouts
+# are bounded by the proxy idle timeout (5m) and the git command timeout.
+exec socat -t 86400 'SYSTEM:printenv SYZ_PROXY_HDR && exec cat!!STDOUT' "UNIX-CONNECT:$sock"
 `, sockPath)
 	if err = os.WriteFile(scriptPath, []byte(script), 0755); err != nil {
 		return nil, err
@@ -253,18 +262,27 @@ func (p *proxy) handleConn(ctx context.Context, client net.Conn) {
 	_ = client.SetDeadline(time.Time{})
 	_ = client.SetReadDeadline(deadline)
 	_ = targetConn.SetReadDeadline(deadline)
-	pipe := func(dst, src net.Conn, r io.Reader) error {
-		_, _ = io.Copy(idleWriter{dst: dst, src: src, idle: p.idleTimeout}, r)
-		// Close both ends on first EOF/error so a half-open peer cannot hold FDs open.
+	pipe := func(dst, src net.Conn, r io.Reader) {
+		_, err := io.Copy(idleWriter{dst: dst, src: src, idle: p.idleTimeout}, r)
+		if err == nil {
+			// Forward a clean EOF as a half-close and keep the other direction running:
+			// git >= 2.32 shuts down its write side after sending the last protocol v2
+			// request and then reads the whole pack. The idle timeout still bounds how long
+			// the remaining direction can stay open.
+			if cw, ok := dst.(interface{ CloseWrite() error }); ok && cw.CloseWrite() == nil {
+				return
+			}
+		}
+		// Close both ends on errors/timeouts so a half-open peer cannot hold FDs open.
 		_ = client.Close()
 		_ = targetConn.Close()
-		return nil
 	}
 	var eg errgroup.Group
 	eg.Go(func() error {
-		return pipe(targetConn, client, br)
+		pipe(targetConn, client, br)
+		return nil
 	})
-	_ = pipe(client, targetConn, targetConn)
+	pipe(client, targetConn, targetConn)
 	_ = eg.Wait()
 }
 

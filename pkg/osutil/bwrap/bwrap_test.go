@@ -18,6 +18,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -181,20 +183,26 @@ func TestBwrapMountArgs(t *testing.T) {
 	}
 }
 
+func newTestLoopbackProxy(t *testing.T, targetAddr string) *proxy {
+	t.Helper()
+	p, err := newProxy(t.TempDir(), func(ctx context.Context, hostPort string) (net.Conn, error) {
+		if _, _, err := checkProxyAddress(ctx, hostPort); err != nil {
+			return nil, err
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", targetAddr)
+	})
+	require.NoError(t, err)
+	return p
+}
+
 func TestProxySocks5(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, "proxied-ok")
 	}))
 	defer srv.Close()
 
-	p, err := newProxy(t.TempDir(), func(ctx context.Context, hostPort string) (net.Conn, error) {
-		if _, _, err := checkProxyAddress(ctx, hostPort); err != nil {
-			return nil, err
-		}
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", srv.Listener.Addr().String())
-	})
-	require.NoError(t, err)
+	p := newTestLoopbackProxy(t, srv.Listener.Addr().String())
 	defer p.Close()
 
 	proxyURL := "socks5h://localhost" + p.sockPath
@@ -244,27 +252,34 @@ func TestProxyGitConnect(t *testing.T) {
 		}
 	}()
 
-	p, err := newProxy(t.TempDir(), func(ctx context.Context, hostPort string) (net.Conn, error) {
-		if _, _, err := checkProxyAddress(ctx, hostPort); err != nil {
-			return nil, err
-		}
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", ln.Addr().String())
-	})
-	require.NoError(t, err)
+	p := newTestLoopbackProxy(t, ln.Addr().String())
 	defer p.Close()
 
-	// Loopback target must be blocked without hanging even if the caller (like git's
-	// atexit handler) waits for GIT_PROXY_COMMAND to exit before closing stdin.
+	// Loopback target must be blocked: git must see EOF promptly while its stdin is still open,
+	// and the script must exit once git exits and closes its stdin.
 	badCmd := exec.Command(p.scriptPath, "127.0.0.1", "9418")
 	badStdin, err := badCmd.StdinPipe()
 	require.NoError(t, err)
 	defer badStdin.Close()
-	var badOut bytes.Buffer
-	badCmd.Stdout = &badOut
+	badStdout, err := badCmd.StdoutPipe()
+	require.NoError(t, err)
 	require.NoError(t, badCmd.Start())
 	_, err = badStdin.Write([]byte("hello\n"))
 	require.NoError(t, err)
+	badOut := make(chan []byte, 1)
+	go func() {
+		out, err := io.ReadAll(badStdout)
+		assert.NoError(t, err)
+		badOut <- out
+	}()
+	select {
+	case out := <-badOut:
+		assert.Empty(t, out)
+	case <-time.After(5 * time.Second):
+		_ = badCmd.Process.Kill()
+		t.Fatal("git-proxy.sh did not close stdout when proxy rejected the connection")
+	}
+	require.NoError(t, badStdin.Close())
 	waitDone := make(chan error, 1)
 	go func() {
 		waitDone <- badCmd.Wait()
@@ -273,9 +288,8 @@ func TestProxyGitConnect(t *testing.T) {
 	case <-waitDone:
 	case <-time.After(5 * time.Second):
 		_ = badCmd.Process.Kill()
-		t.Fatal("git-proxy.sh hung when proxy closed connection with stdin still open")
+		t.Fatal("git-proxy.sh hung after the proxy rejected the connection and stdin was closed")
 	}
-	assert.Empty(t, badOut.String())
 
 	// Oversized CONNECT line must be rejected promptly without proxying.
 	conn, err := net.Dial("unix", p.sockPath)
@@ -312,6 +326,160 @@ func TestProxyGitConnect(t *testing.T) {
 	// Unbracketed IPv6 loopback must also be bracketed properly and rejected by checkProxyAddress.
 	v6BadOut, _ := exec.Command(p.scriptPath, "::1", "9418").Output()
 	assert.Empty(t, v6BadOut)
+}
+
+// TestProxyGitHalfClose checks that a client half-close (git >= 2.32 shuts down its write side
+// after sending the final protocol v2 fetch request) is forwarded upstream without tearing down
+// the connection, so the server can still stream the whole response (the pack) back.
+func TestProxyGitHalfClose(t *testing.T) {
+	if _, err := exec.LookPath("socat"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("socat must be installed on CI: %v", err)
+		}
+		t.Skipf("skipping test: %v", err)
+	}
+	const respSize = 4 << 20
+	resp := bytes.Repeat([]byte("0123456789abcdef"), respSize/16)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				// Like git upload-pack, read the whole request until the client's EOF and
+				// only then start sending the (large) response. Real servers may take a
+				// while to prepare the pack, so don't respond immediately (socat's default
+				// -t 0.5 would kill the connection before the response arrives).
+				req, err := io.ReadAll(c)
+				if err != nil || string(req) != "want-pack\n" {
+					return
+				}
+				time.Sleep(time.Second)
+				for chunk := range slices.Chunk(resp, 64<<10) {
+					if _, err := c.Write(chunk); err != nil {
+						return
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	p := newTestLoopbackProxy(t, ln.Addr().String())
+	defer p.Close()
+
+	cmd := exec.Command(p.scriptPath, "8.8.8.8", "9418")
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	require.NoError(t, cmd.Start())
+	_, err = stdin.Write([]byte("want-pack\n"))
+	require.NoError(t, err)
+	require.NoError(t, stdin.Close())
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- cmd.Wait()
+	}()
+	select {
+	case err := <-waitDone:
+		require.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("git-proxy.sh did not finish after the server sent its response")
+	}
+	assert.Equal(t, len(resp), stdout.Len())
+	assert.True(t, bytes.Equal(resp, stdout.Bytes()), "response was corrupted")
+}
+
+// TestProxyGitDaemon clones a repository from a real git daemon through git-proxy.sh, using the
+// same transport as sandboxed git:// fetches, and checks that rejected connections fail fast.
+func TestProxyGitDaemon(t *testing.T) {
+	for _, tool := range []string{"socat", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			if os.Getenv("CI") != "" {
+				t.Fatalf("%v must be installed on CI: %v", tool, err)
+			}
+			t.Skipf("skipping test: %v", err)
+		}
+	}
+	execPath, err := exec.Command("git", "--exec-path").Output()
+	require.NoError(t, err)
+	daemonBin := filepath.Join(strings.TrimSpace(string(execPath)), "git-daemon")
+	if _, err := os.Stat(daemonBin); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("git-daemon must be installed on CI: %v", err)
+		}
+		t.Skipf("skipping test: %v not found", daemonBin)
+	}
+	gitCmd := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "HOME="+dir,
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@test", "GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@test")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+	}
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	require.NoError(t, os.Mkdir(repo, 0755))
+	gitCmd(repo, "init", "-q")
+	// Incompressible content, so that the pack takes a while to transfer.
+	data := make([]byte, 8<<20)
+	for i := range data {
+		data[i] = byte(i*7919 ^ i>>8 ^ i>>16)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "blob"), data, 0644))
+	gitCmd(repo, "add", "blob")
+	gitCmd(repo, "commit", "-q", "-m", "test")
+	gitCmd(repo, "repack", "-adq")
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := ln.Addr().(*net.TCPAddr).Port
+	require.NoError(t, ln.Close())
+	daemon := exec.Command(daemonBin, "--export-all", "--reuseaddr", "--listen=127.0.0.1",
+		fmt.Sprintf("--port=%v", port), "--base-path="+base, base)
+	require.NoError(t, daemon.Start())
+	defer func() {
+		_ = daemon.Process.Kill()
+		_ = daemon.Wait()
+	}()
+
+	p := newTestLoopbackProxy(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	defer p.Close()
+
+	clone := func(url, dst string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "git", "-c", "protocol.version=2", "clone", "-q", url, dst)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "HOME="+base, "GIT_PROXY_COMMAND="+p.scriptPath)
+		return cmd.CombinedOutput()
+	}
+	// The daemon needs a moment to start listening.
+	var out []byte
+	for range 50 {
+		out, err = clone("git://8.8.8.8/repo", filepath.Join(base, "clone"))
+		if err == nil || !bytes.Contains(out, []byte("Could not read from remote repository")) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	require.NoError(t, err, "clone output: %s", out)
+	got, err := os.ReadFile(filepath.Join(base, "clone", "blob"))
+	require.NoError(t, err)
+	assert.True(t, bytes.Equal(data, got), "cloned content differs")
+
+	start := time.Now()
+	out, err = clone("git://127.0.0.1/repo", filepath.Join(base, "rejected"))
+	require.Error(t, err, "clone output: %s", out)
+	assert.Less(t, time.Since(start), 10*time.Second)
 }
 
 func TestProxyLifecycle(t *testing.T) {
