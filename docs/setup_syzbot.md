@@ -85,7 +85,7 @@ cat <<EOF > /tmp/config.ci
         "syzkaller_repo": "https://github.com/google/syzkaller.git",
         "managers": [
                 {
-                        "repo": "git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+                        "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
                         "repo_alias": "upstream",
                         "userspace": "disk.img",
                         "kernel_config": "config/linux/upstream-apparmor-kasan.config",
@@ -272,7 +272,7 @@ var prodConfig = &GlobalConfig{
                         },
                         Repos: []KernelRepo{
                                 {
-                                        URL:               "git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+                                        URL:               "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
                                         Branch:            "master",
                                         Alias:             "upstream",
                                         ReportingPriority: 9,
@@ -331,7 +331,7 @@ cat <<EOF > /tmp/config.ci
         "syzkaller_repo": "https://github.com/google/syzkaller.git",
         "managers": [
                 {
-                        "repo": "git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+                        "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
                         "repo_alias": "upstream",
                         "dashboard_client": "ci-upstream-kasan-gce",
                         "dashboard_key": "$MANAGER_KEY",
