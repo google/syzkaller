@@ -1627,6 +1627,33 @@ func TestAITestReproC(t *testing.T) {
 	c.checkURLContents(reproCLink, wantReproC)
 }
 
+// Invariant violations detected by the reproducer must be attached to the target bug.
+func TestAITestReproCInvariantViolation(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	maintainers := []string{"maintainer@kernel.org"}
+	extID, _, pollResp := c.setupAITestReproC(t, maintainers...)
+
+	const title = "INVARIANT VIOLATION: corrupted state"
+	require.NoError(t, c.globalClient.JobDone(&dashapi.JobDoneReq{
+		ID:          pollResp.ID,
+		Build:       *testBuild(2),
+		CrashTitle:  title,
+		CrashReport: []byte(title + "\n"),
+	}))
+	require.NotNil(t, c.pollEmailBug())
+
+	bug, dbCrash, _ := c.loadBug(extID)
+	require.True(t, bug.HasCRepro)
+	require.NotZero(t, dbCrash.ReproC)
+	require.Equal(t, maintainers, dbCrash.Maintainers)
+	// The original report must precede the invariant violation.
+	report, _, err := getText(c.ctx, textCrashReport, dbCrash.Report)
+	require.NoError(t, err)
+	require.Equal(t, "report1\n"+title+"\n", string(report))
+}
+
 func TestAITestReproCCrashMetadata(t *testing.T) {
 	c := NewSpannerCtx(t)
 	defer c.Close()
@@ -3508,11 +3535,14 @@ func TestAutoCreateKCSANReproC(t *testing.T) {
 			explanation:  "race hits BUG_ON in state_check",
 		},
 		{
-			name:         "harmful user skipped",
+			name:         "harmful user",
 			detectableBy: ai.KCSANFailureDetectableByUser,
 			explanation:  "corrupts CLD_TRAPPED si_status to 0",
 			extraMgr:     "kasan-mgr",
 			extraConfig:  "CONFIG_KASAN=y",
+			wantMgr:      "kasan-mgr",
+			wantConfig:   "CONFIG_KASAN=y",
+			wantContains: []string{"kernel without KCSAN", "/dev/kmsg", "INVARIANT VIOLATION:"},
 		},
 		{
 			name:         "harmful none",
@@ -3857,6 +3887,11 @@ func TestKCSANReproCUnit(t *testing.T) {
 			detectableBy: ai.KCSANFailureDetectableByAny,
 			explanation:  "BUG_ON in baz",
 			want:         []string{"kernel without KCSAN", "setup_delay_bp", "kernel crash (BUG, WARNING"},
+		},
+		{
+			detectableBy: ai.KCSANFailureDetectableByUser,
+			explanation:  "corrupts CLD_TRAPPED si_status to 0",
+			want:         []string{"kernel without KCSAN", "setup_delay_bp", "/dev/kmsg", "INVARIANT VIOLATION:"},
 		},
 	}
 	const title = "KCSAN: data-race in foo / bar"

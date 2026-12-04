@@ -19,6 +19,7 @@ import (
 	"github.com/google/syzkaller/dashboard/dashapi"
 	"github.com/google/syzkaller/pkg/aflow/ai"
 	"github.com/google/syzkaller/pkg/email"
+	"github.com/google/syzkaller/pkg/report/crash"
 	"github.com/google/syzkaller/pkg/vcs"
 	db "google.golang.org/appengine/v2/datastore"
 	"google.golang.org/appengine/v2/log"
@@ -1237,16 +1238,32 @@ func reportCandidateReproCrash(ctx context.Context, job *Job, jobKey *db.Key, re
 		Corrupted:   req.CrashCorrupted,
 		Suppressed:  req.CrashSuppressed,
 	}
+	// Concrete kernel crashes (KASAN/KMSAN/panics) file under their own crash title;
+	// invariant violations are the reproducer's own check for the target bug and lack
+	// kernel stacks, so attach them to the target bug, preceded by its original report.
+	bugTitle, _, _ := splitDisplayTitle(job.BugTitle)
+	invariantViolation := crash.TitleToType(req.CrashTitle) == crash.InvariantViolation
+	if invariantViolation {
+		crashReq.Title, crashReq.AltTitles = bugTitle, nil
+	}
 	// Backwards-compatible fallback for older syz-ci binaries that do not send CrashRecipients.
-	if len(crashReq.Recipients) == 0 && len(crashReq.GuiltyFiles) == 0 {
-		if bugTitle, _, _ := splitDisplayTitle(job.BugTitle); req.CrashTitle == bugTitle {
-			parent := new(Crash)
-			if err := db.Get(ctx, db.NewKey(ctx, "Crash", "", job.CrashID, jobKey.Parent()), parent); err != nil {
-				log.Errorf(ctx, "job %v: failed to get crash: %v", req.ID, err)
+	// Invariant violations have no kernel stack to determine recipients from either.
+	if crashReq.Title == bugTitle &&
+		(invariantViolation || len(crashReq.Recipients) == 0 && len(crashReq.GuiltyFiles) == 0) {
+		parent := new(Crash)
+		if err := db.Get(ctx, db.NewKey(ctx, "Crash", "", job.CrashID, jobKey.Parent()), parent); err != nil {
+			log.Errorf(ctx, "job %v: failed to get crash: %v", req.ID, err)
+			return
+		}
+		crashReq.Maintainers = parent.Maintainers
+		crashReq.GuiltyFiles = parent.ReportElements.GuiltyFiles
+		if invariantViolation {
+			parentReport, _, err := getText(ctx, textCrashReport, parent.Report)
+			if err != nil {
+				log.Errorf(ctx, "job %v: failed to get crash report: %v", req.ID, err)
 				return
 			}
-			crashReq.Maintainers = parent.Maintainers
-			crashReq.GuiltyFiles = parent.ReportElements.GuiltyFiles
+			crashReq.Report = slices.Concat(parentReport, []byte("\n"), req.CrashReport)
 		}
 	}
 	if _, err := reportCrash(ctx, build, crashReq); err != nil {

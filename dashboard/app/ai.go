@@ -2773,8 +2773,8 @@ func kcsanAssessment(bug *Bug, jobs []*aidb.Job) *ai.AssessmentKCSANOutputs {
 // kcsanReproManager selects a non-KCSAN target manager for reproducing a harmful KCSAN data race,
 // so that only the downstream failure (not the race itself) is reported:
 //   - "kasan" / "kmsan": an active same-arch manager with the required sanitizer enabled.
-//   - "any": any active same-arch non-KCSAN manager.
-//   - "user" / "none": return "" to skip repro-c.
+//   - "any" / "user": any active same-arch non-KCSAN manager.
+//   - "none": return "" to skip repro-c.
 func kcsanReproManager(ctx context.Context, bug *Bug, crash *Crash, assessment *ai.AssessmentKCSANOutputs) string {
 	var want string
 	switch assessment.FailureDetectableBy {
@@ -2782,7 +2782,7 @@ func kcsanReproManager(ctx context.Context, bug *Bug, crash *Crash, assessment *
 		want = "CONFIG_KASAN=y"
 	case ai.KCSANFailureDetectableByKMSAN:
 		want = "CONFIG_KMSAN=y"
-	case ai.KCSANFailureDetectableByAny:
+	case ai.KCSANFailureDetectableByAny, ai.KCSANFailureDetectableByUser:
 	default:
 		return ""
 	}
@@ -2884,17 +2884,23 @@ func kcsanReproExtraArgs(ctx context.Context, bug *Bug, bugKey *db.Key) (map[str
 // failure analysis and instructions for the repro-c generator.
 func formatKCSANReproDescription(bugTitle, crashReport string, assessment *ai.AssessmentKCSANOutputs) string {
 	failure := "kernel crash (BUG, WARNING, general protection fault, etc.)"
+	var extra string
 	switch assessment.FailureDetectableBy {
 	case ai.KCSANFailureDetectableByKASAN:
 		failure = "memory corruption (KASAN) report"
 	case ai.KCSANFailureDetectableByKMSAN:
 		failure = "uninitialized memory (KMSAN) report"
+	case ai.KCSANFailureDetectableByUser:
+		failure = "user-visible invariant violation"
+		extra = " The invariant violation does not crash the kernel: check the user-visible failure condition " +
+			`in userspace and, when detected, write "INVARIANT VIOLATION: <concise failure description>\n" ` +
+			"to /dev/kmsg so that the test harness records it."
 	}
 	guidance := fmt.Sprintf("Note: The target VM runs a kernel without KCSAN, so the data race itself is not "+
 		"reported and there are no KCSAN watchpoint stalls widening the race window. Your reproducer must "+
 		"actively widen the race window (e.g. via setup_delay_bp / kallsyms_lookup in race_toolkit.h with "+
 		"read/write data breakpoints on the racing memory; instruction breakpoints on kernel text may be "+
-		"unavailable) and trigger the downstream %s described in the assessment.", failure)
+		"unavailable) and trigger the downstream %s described in the assessment.%s", failure, extra)
 	return fmt.Sprintf("%s\n\n%s\n\nKCSAN Assessment:\n%s\n\n%s",
 		bugTitle, crashReport, assessment.Explanation, guidance)
 }
