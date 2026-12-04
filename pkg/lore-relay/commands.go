@@ -16,32 +16,33 @@ import (
 func extractCommands(polled *lore.PolledEmail, dkimOk bool) ([]*dashapi.SendExternalCommandReq, error) {
 	var reqs []*dashapi.SendExternalCommandReq
 
-	for _, cmd := range polled.Email.Commands {
-		req := &dashapi.SendExternalCommandReq{
-			Source:       dashapi.AIJobSourceLore,
-			RootExtID:    polled.RootMessageID,
-			MessageExtID: polled.Email.MessageID,
-			Author:       polled.Email.Author,
-			AuthorName:   polled.Email.AuthorName,
-			Cc:           polled.Email.Cc,
-			OwnEmail:     polled.Email.OwnEmail,
-			DKIM:         dkimOk,
-		}
-
-		switch cmd.Command {
-		case email.CmdUpstream:
-			req.Upstream = &dashapi.UpstreamCommand{}
-			reqs = append(reqs, req)
-		case email.CmdReject:
-			req.Reject = &dashapi.RejectCommand{
-				Reason: polled.Email.Body,
+	if !polled.Email.OwnEmail {
+		for _, cmd := range polled.Email.Commands {
+			req := &dashapi.SendExternalCommandReq{
+				Source:       dashapi.AIJobSourceLore,
+				RootExtID:    polled.RootMessageID,
+				MessageExtID: polled.Email.MessageID,
+				Author:       polled.Email.Author,
+				AuthorName:   polled.Email.AuthorName,
+				Cc:           polled.Email.Cc,
+				DKIM:         dkimOk,
 			}
-			reqs = append(reqs, req)
-		case email.CmdUnreject:
-			req.Unreject = &dashapi.UnrejectCommand{}
-			reqs = append(reqs, req)
-		default:
-			return nil, fmt.Errorf("unsupported command: %s", cmd.Str)
+
+			switch cmd.Command {
+			case email.CmdUpstream:
+				req.Upstream = &dashapi.UpstreamCommand{}
+				reqs = append(reqs, req)
+			case email.CmdReject:
+				req.Reject = &dashapi.RejectCommand{
+					Reason: polled.Email.Body,
+				}
+				reqs = append(reqs, req)
+			case email.CmdUnreject:
+				req.Unreject = &dashapi.UnrejectCommand{}
+				reqs = append(reqs, req)
+			default:
+				return nil, fmt.Errorf("unsupported command: %s", cmd.Str)
+			}
 		}
 	}
 

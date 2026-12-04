@@ -1987,3 +1987,86 @@ func TestAIPatchIterationCcChanges(t *testing.T) {
 		"added@email.com", "m2+linux@kernel.org", "m2@kernel.org", "new@email.com", "joined+b@email.com",
 	}, reply.Result.Cc)
 }
+
+func TestAIReportCommandOwnEmail(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	c.SetAIConfig("ains", &AIConfig{
+		Stages: []AIPatchStageConfig{
+			{Name: "moderation", ServingIntegration: "lore", MailingList: "moderation@test.com", AddressComments: true},
+			{Name: "public", ServingIntegration: "lore", MailingList: "public@test.com"},
+		},
+	})
+
+	_, jobID := c.setupAIPatchJob(t)
+	c.finishAIPatchJob(t, jobID, nil)
+	c.pollAndConfirmReport(t, dashapi.AIJobSourceLore, "<root-msg-id>")
+
+	ctx := c.transformContext(c.ctx)
+	for _, tc := range []struct {
+		name string
+		req  *dashapi.SendExternalCommandReq
+	}{
+		{
+			name: "upstream",
+			req: &dashapi.SendExternalCommandReq{
+				Source:       dashapi.AIJobSourceLore,
+				RootExtID:    "<root-msg-id>",
+				MessageExtID: "<own-upstream>",
+				Author:       "syzbot@testapp.appspotmail.com",
+				OwnEmail:     true,
+				Upstream:     &dashapi.UpstreamCommand{},
+			},
+		},
+		{
+			name: "reject",
+			req: &dashapi.SendExternalCommandReq{
+				Source:       dashapi.AIJobSourceLore,
+				RootExtID:    "<root-msg-id>",
+				MessageExtID: "<own-reject>",
+				Author:       "syzbot@testapp.appspotmail.com",
+				OwnEmail:     true,
+				Reject:       &dashapi.RejectCommand{Reason: "reason"},
+			},
+		},
+		{
+			name: "unreject",
+			req: &dashapi.SendExternalCommandReq{
+				Source:       dashapi.AIJobSourceLore,
+				RootExtID:    "<root-msg-id>",
+				MessageExtID: "<own-unreject>",
+				Author:       "syzbot@testapp.appspotmail.com",
+				OwnEmail:     true,
+				Unreject:     &dashapi.UnrejectCommand{},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := apiAIReportCommand(ctx, tc.req)
+			require.ErrorIs(t, err, ErrClientBadRequest)
+		})
+	}
+
+	// Comments from own emails remain allowed and are marked as already processed.
+	resp, err := c.globalClient.AIReportCommand(&dashapi.SendExternalCommandReq{
+		Source:       dashapi.AIJobSourceLore,
+		RootExtID:    "<root-msg-id>",
+		MessageExtID: "<own-comment>",
+		Author:       "syzbot@testapp.appspotmail.com",
+		OwnEmail:     true,
+		Comment: &dashapi.CommentCommand{
+			Subject: "Re: [PATCH]",
+			Body:    "#syz upstream\n",
+		},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, resp.Error)
+
+	reportings, err := loadJobReportingsWithComments(c.ctx, jobID)
+	require.NoError(t, err)
+	require.Len(t, reportings, 1)
+	require.Len(t, reportings[0].Comments, 1)
+	assert.True(t, reportings[0].Comments[0].OwnEmail)
+	assert.True(t, reportings[0].Comments[0].Processed)
+}

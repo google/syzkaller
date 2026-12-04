@@ -23,6 +23,25 @@ import (
 const SourceWebUI = "web ui"
 
 func apiAIReportCommand(ctx context.Context, req *dashapi.SendExternalCommandReq) (any, error) {
+	var handler func(context.Context, *dashapi.SendExternalCommandReq) (*dashapi.SendExternalCommandResp, error)
+	var allowOwnEmail bool
+	switch {
+	case req.Upstream != nil:
+		handler = handleUpstreamCommand
+	case req.Reject != nil:
+		handler = handleRejectCommand
+	case req.Unreject != nil:
+		handler = handleUnrejectCommand
+	case req.Comment != nil:
+		handler = handleCommentCommand
+		allowOwnEmail = true
+	default:
+		return nil, fmt.Errorf("unknown command")
+	}
+	if req.OwnEmail && !allowOwnEmail {
+		return nil, fmt.Errorf("%w: commands from own email are not allowed", ErrClientBadRequest)
+	}
+
 	if req.Source != "" && req.MessageExtID != "" {
 		processed, err := aidb.IsCommandProcessed(ctx, string(req.Source), req.MessageExtID)
 		if err != nil {
@@ -33,19 +52,7 @@ func apiAIReportCommand(ctx context.Context, req *dashapi.SendExternalCommandReq
 		}
 	}
 
-	var resp *dashapi.SendExternalCommandResp
-	var err error
-	if req.Upstream != nil {
-		resp, err = handleUpstreamCommand(ctx, req)
-	} else if req.Reject != nil {
-		resp, err = handleRejectCommand(ctx, req)
-	} else if req.Unreject != nil {
-		resp, err = handleUnrejectCommand(ctx, req)
-	} else if req.Comment != nil {
-		resp, err = handleCommentCommand(ctx, req)
-	} else {
-		return nil, fmt.Errorf("unknown command")
-	}
+	resp, err := handler(ctx, req)
 
 	if err != nil {
 		if errors.Is(err, dashapi.ErrReportNotFound) {

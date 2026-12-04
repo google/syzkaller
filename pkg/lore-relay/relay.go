@@ -233,6 +233,10 @@ func (r *Relay) PollLoreOnce(ctx context.Context) error {
 
 func (r *Relay) HandleIncomingEmail(ctx context.Context, polled *lore.PolledEmail) error {
 	r.cfg.Tracer.Logf("handling incoming email from %s", polled.Email.Author)
+	if polled.Email.OwnEmail {
+		// Ignore commands in our own emails, while still recording them as comments.
+		polled.Email.Commands = nil
+	}
 	dkimOk := false
 	if r.cfg.VerifyDKIM {
 		if err := r.checkDKIM(polled.Raw, polled.Email.Author); err != nil {
