@@ -93,3 +93,55 @@ func TestZeroValueBlobStore(t *testing.T) {
 	restored := store.RestoreBlobs(replaced)
 	require.Equal(t, input, restored)
 }
+
+func TestSingleQuotedDoubleQuoteDoesNotDesyncBlobs(t *testing.T) {
+	var store BlobStore
+	// Regression test: an escaped double quote inside a single-quoted syzlang
+	// literal (as seen in syz_mount_image$ntfs3) must not desynchronize matching
+	// of subsequent large double-quoted ANYBLOB / compressed base64 blobs.
+	anyHex := `"77696e646f77735f6e616d65732c61636c2c6e6f68696464656e2c696f636861727365743d63703733372c` +
+		`7370617273652c646973636172642c77696e646f77735f6e616d65732c00"`
+	imgBlob := `"$eJzs3W2MXFX9B/Azs9tt2f8/ZosBAV/ULpCgpLRsLLpUdgcSiqSBTAAToEALWqG2` +
+		`PENQHsJQCVqxYbVWUwOKbCIuQWgTbSUUGWEp2LRhu4AWi1QUFUJAI1LQQjTcuWd2` +
+		`5s7O7gZDW+DzaWbOPfM759xzLzdh+uI7DQ=="`
+	input := `syz_mount_image$ntfs3(&(0x7f0000000000), &(0x7f0000000040)='\x13\xbe\"\x06\x00', 0x0, ` +
+		`&(0x7f00000000c0)=ANY=[@ANYBLOB=` + anyHex + `], 0x8, 0x1f7a6, &(0x7f0000021940)=` + imgBlob + `)`
+
+	replaced := store.ReplaceBlobs(input)
+	require.NotContains(t, replaced, "$eJzs3W2M")
+	require.NotContains(t, replaced, "77696e646f77735f")
+	require.Contains(t, replaced, `'\x13\xbe\"\x06\x00'`)
+	require.Less(t, len(replaced), len(input))
+
+	restored := store.RestoreBlobs(replaced)
+	require.Equal(t, input, restored)
+}
+
+func TestUnmatchedQuotesAcrossLinesDoNotSwallowBlobs(t *testing.T) {
+	imgBlob := `"$eJzs3W2MXFX9B/Azs9tt2f8/ZosBAV/ULpCgpLRsLLpUdgcSiqSBTAAToEALWqG2` +
+		`PENQHsJQCVqxYbVWUwOKbCIuQWgTbSUUGWEp2LRhu4AWi1QUFUJAI1LQQjTcuWd2` +
+		`5s7O7gZDW+DzaWbOPfM759xzLzdh+uI7DQ=="`
+
+	for _, tc := range []struct {
+		name    string
+		comment string
+	}{
+		{name: "single quote", comment: "# don't skip the blob on the next line"},
+		{name: "double quote", comment: `# stray " in comment`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var store BlobStore
+			input := tc.comment + "\n" +
+				`syz_mount_image$btrfs(&AUTO=` + imgBlob + `, &AUTO='btrfs\x00')` + "\n"
+
+			replaced := store.ReplaceBlobs(input)
+			require.NotContains(t, replaced, "$eJzs3W2M")
+			require.Contains(t, replaced, "$BLOB_")
+			require.Contains(t, replaced, tc.comment)
+			require.Contains(t, replaced, `'btrfs\x00'`)
+
+			restored := store.RestoreBlobs(replaced)
+			require.Equal(t, input, restored)
+		})
+	}
+}

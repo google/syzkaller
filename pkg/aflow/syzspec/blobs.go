@@ -12,10 +12,18 @@ import (
 	"sync"
 )
 
-const minBlobLen = 128
+const (
+	minBlobLen              = 128
+	stringLiteralSeqPattern = `"(?:[^"\\\n]|\\.)*"(?:\s*"(?:[^"\\\n]|\\.)*")*`
+)
 
 var (
-	StringLiteralSeq = regexp.MustCompile(`"(?:[^"\\]|\\.)*"(?:\s*"(?:[^"\\]|\\.)*")*`)
+	StringLiteralSeq = regexp.MustCompile(stringLiteralSeqPattern)
+	// blobTokenRegex also matches single-quoted syzlang string literals atomically so an
+	// embedded double quote (e.g. '\"' inside '...') cannot flip quote parity and skip
+	// subsequent double-quoted blobs. Individual quoted tokens exclude newlines so an
+	// unmatched quote in a comment or error message cannot swallow blobs on later lines.
+	blobTokenRegex   = regexp.MustCompile(`'(?:[^'\\\n]|\\.)*'|` + stringLiteralSeqPattern)
 	placeholderRegex = regexp.MustCompile(`"\$BLOB_[a-f0-9]{12}"`)
 )
 
@@ -42,8 +50,8 @@ func (s *BlobStore) RegisterBlob(blob string) string {
 
 // ReplaceBlobs replaces all large string literal blobs in the content with their placeholders.
 func (s *BlobStore) ReplaceBlobs(content string) string {
-	return StringLiteralSeq.ReplaceAllStringFunc(content, func(match string) string {
-		if len(match) >= minBlobLen {
+	return blobTokenRegex.ReplaceAllStringFunc(content, func(match string) string {
+		if len(match) >= minBlobLen && match[0] == '"' {
 			return s.RegisterBlob(match)
 		}
 		return match
