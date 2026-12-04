@@ -384,8 +384,16 @@ presubmit_dashboard: descriptions
 
 presubmit_race: descriptions
 	# -race requires cgo
+	# Run unit tests and benchmarks separately: passing -bench to `go test`
+	# forces all packages to run serially, leaving multi-core runners idle.
+	# Restrict the benchmark pass to packages that define benchmarks to avoid
+	# paying the per-package -race startup cost on every package.
 	CGO_ENABLED=1 $(GO) test -race; if test $$? -ne 2; then \
-	CGO_ENABLED=1 SYZ_SKIP_DEV_APPSERVER_TESTS=1 $(GO) test -race -short -vet=off -bench=.* -benchtime=.2s ./... ;\
+		CGO_ENABLED=1 SYZ_SKIP_DEV_APPSERVER_TESTS=1 $(GO) test -race -short -vet=off ./... && \
+		BENCH_PKGS=$$(git grep -l '^func Benchmark' -- '*_test.go' | sed -e 's|/[^/]*$$||' -e 's|^|./|' | sort -u) && \
+		if [ -n "$$BENCH_PKGS" ]; then \
+			CGO_ENABLED=1 SYZ_SKIP_DEV_APPSERVER_TESTS=1 $(GO) test -race -short -vet=off '-run=^$$' -bench=.* -benchtime=.2s $$BENCH_PKGS; \
+		fi; \
 	fi
 
 presubmit_race_dashboard: descriptions
