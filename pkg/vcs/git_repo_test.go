@@ -5,6 +5,9 @@ package vcs
 
 import (
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -527,6 +530,69 @@ func TestPollReuseRepoOnURLAndBranchChange(t *testing.T) {
 	require.FileExists(t, marker)
 }
 
+func TestPollPreservesRepoOnNetworkError(t *testing.T) {
+	baseDir := osutil.SandboxTempDir(t)
+	remote := CreateTestRepo(t, baseDir, "remote")
+	local := newGitRepo(filepath.Join(baseDir, "local"), nil, nil)
+
+	want := remote.Commits["master"]["1"]
+	com, err := local.Poll(remote.Dir, "master")
+	require.NoError(t, err)
+	require.Equal(t, want, com)
+
+	marker := filepath.Join(local.Dir, ".git", "syz-test-marker")
+	osutil.WriteSandboxFile(t, marker, []byte("keep"))
+
+	// Bind and immediately close a localhost port so connection attempts fail.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := ln.Addr().(*net.TCPAddr).Port
+	require.NoError(t, ln.Close())
+
+	// HTTP server returning 503 (or blocked by bwrap proxy when sandboxed).
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		name   string
+		repo   string
+		branch string
+	}{
+		{
+			name:   "connection_refused",
+			repo:   fmt.Sprintf("http://127.0.0.1:%d/repo.git", port),
+			branch: "master",
+		},
+		{
+			name:   "http_503",
+			repo:   srv.URL + "/repo.git",
+			branch: "master",
+		},
+		{
+			name:   "missing_remote_branch",
+			repo:   remote.Dir,
+			branch: "no-such-branch",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := local.Poll(tc.repo, tc.branch)
+			require.Error(t, err)
+			require.FileExists(t, marker)
+			head, err := local.Commit(HEAD)
+			require.NoError(t, err)
+			assert.Equal(t, want, head)
+		})
+	}
+
+	// Subsequent poll against the healthy remote succeeds without wiping.
+	com, err = local.Poll(remote.Dir, "master")
+	require.NoError(t, err)
+	require.Equal(t, want, com)
+	require.FileExists(t, marker)
+}
+
 func TestPollForcePush(t *testing.T) {
 	baseDir := osutil.SandboxTempDir(t)
 	remote := CreateTestRepo(t, baseDir, "remote")
@@ -619,5 +685,50 @@ func TestPollCorruptRepoRecovers(t *testing.T) {
 			require.Equal(t, tc.want, com)
 			assert.NoFileExists(t, marker)
 		})
+	}
+}
+
+func TestIsLocalRepoError(t *testing.T) {
+	tests := []struct {
+		output string
+		want   bool
+	}{
+		// Network, proxy, HTTP, TLS, DNS, and remote errors must not trigger re-clone.
+		{output: "", want: false},
+		{output: "fatal: read error: Connection reset by peer", want: false},
+		{output: "fatal: unable to access 'https://git.kernel.org/': Failed to connect: Connection refused", want: false},
+		{output: "fatal: unable to access 'https://git.kernel.org/': Can't complete SOCKS5 connection (2)", want: false},
+		{output: "fatal: unable to access 'https://git.kernel.org/': SOCKS5: connection not allowed", want: false},
+		{output: "fatal: unable to access 'https://git.kernel.org/': Could not resolve host: git.kernel.org", want: false},
+		{output: "fatal: unable to access 'https://git.kernel.org/': The requested URL returned error: 429", want: false},
+		{output: "fatal: unable to access 'https://git.kernel.org/': The requested URL returned error: 503", want: false},
+		{output: "fatal: unable to access 'https://git.kernel.org/': Recv failure: Connection reset by peer", want: false},
+		{output: "fatal: unable to connect to git.kernel.org:\ngit.kernel.org: errno=Connection refused", want: false},
+		{output: "fatal: couldn't find remote ref refs/heads/missing", want: false},
+		{output: "fatal: 'https://example.com/repo' does not appear to be a git repository", want: false},
+		{output: "error: RPC failed; curl 56 GnuTLS recv error (-110)\nfatal: expected flush after ref listing", want: false},
+		{output: "fatal: early EOF\nfatal: index-pack failed", want: false},
+		{output: "remote: error: cannot lock ref 'refs/heads/master'", want: false},
+		{output: "remote: fatal: loose object deadbeef is corrupt", want: false},
+
+		// Local repository / ref corruption errors should trigger recovery.
+		{output: "fatal: not a git repository (or any of the parent directories): .git", want: true},
+		{output: "fatal: bad config line 1 in file .git/config", want: true},
+		{output: "fatal: bad object refs/remotes/origin/master", want: true},
+		{output: "fatal: loose object 17f695e2 (stored in .git/objects/17/f695e2) is corrupt", want: true},
+		{output: "fatal: packed object 17f695e2 (stored in .git/objects/pack/pack-1.pack) is corrupt", want: true},
+		{output: "error: file .git/objects/pack/pack-1.pack is far too short to be a packfile", want: true},
+		{output: "error: file .git/objects/pack/pack-1.pack is not a GIT packfile", want: true},
+		{output: "error: packfile .git/objects/pack/pack-1.pack does not match index", want: true},
+		{output: "error: cannot open index for .git/objects/pack/pack-1.pack", want: true},
+		{output: "error: non-monotonic index .git/objects/pack/pack-1.idx", want: true},
+		{output: "fatal: .git/index: index file smaller than expected", want: true},
+		{output: "error: object file .git/objects/17/f695e2 is empty", want: true},
+		{output: "error: cannot lock ref 'refs/remotes/origin/master': File exists", want: true},
+		{output: "error: some local refs could not be updated; try running\n 'git remote prune origin'", want: true},
+		{output: "fatal: Unable to create '/repo/.git/refs/remotes/origin/master.lock': File exists.", want: true},
+	}
+	for _, tc := range tests {
+		assert.Equal(t, tc.want, isLocalRepoError([]byte(tc.output)), "output: %q", tc.output)
 	}
 }
