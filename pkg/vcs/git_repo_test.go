@@ -152,6 +152,32 @@ func TestGitPushCommit(t *testing.T) {
 	assert.Equal(t, com.Hash+"\n", string(out))
 }
 
+func TestObjectReaderSandboxed(t *testing.T) {
+	osutil.RequireSandbox(t)
+	baseDir := osutil.SandboxTempDir(t)
+	remote := CreateTestRepo(t, baseDir, "remote")
+	local := newGitRepo(filepath.Join(baseDir, "local"), nil, nil)
+	_, err := local.Poll(remote.Dir, "master")
+	require.NoError(t, err)
+
+	reader, err := local.NewObjectReader()
+	require.NoError(t, err)
+	defer reader.Close()
+
+	data, err := reader.Object("file", remote.Commits["master"]["0"].Hash)
+	require.NoError(t, err)
+	require.Equal(t, []byte("remote-master-0"), data)
+
+	data, err = reader.Object("file", remote.Commits["master"]["1"].Hash)
+	require.NoError(t, err)
+	require.Equal(t, []byte("remote-master-1"), data)
+
+	_, err = reader.Object("nonexistent", remote.Commits["master"]["1"].Hash)
+	require.ErrorIs(t, err, ErrObjectNotFound)
+
+	require.NoError(t, reader.Close())
+}
+
 func TestMetadata(t *testing.T) {
 	t.Parallel()
 	repoDir := t.TempDir()

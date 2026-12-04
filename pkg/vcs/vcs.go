@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/mail"
 	"os/exec"
 	"regexp"
@@ -24,6 +25,9 @@ import (
 	"github.com/google/syzkaller/pkg/report/crash"
 	"github.com/google/syzkaller/sys/targets"
 )
+
+// ErrObjectNotFound is returned when a requested repository object or file path does not exist.
+var ErrObjectNotFound = errors.New("object not found")
 
 type Repo interface {
 	// Poll checkouts the specified repository/branch.
@@ -128,6 +132,25 @@ type Bisecter interface {
 type ConfigMinimizer interface {
 	Minimize(target *targets.Target, original, baseline []byte, types []crash.Type,
 		dt debugtracer.DebugTracer, pred func(test []byte) (BisectResult, error)) ([]byte, error)
+}
+
+// ObjectReader reads multiple file objects from a repository.
+// Implementations are not required to be safe for concurrent use.
+type ObjectReader interface {
+	io.Closer
+
+	// Object returns the contents of file name at the specified commit.
+	// If the commit or file path does not exist (or refers to a non-file object),
+	// it returns an error wrapping ErrObjectNotFound while keeping the reader usable.
+	Object(name, commit string) ([]byte, error)
+}
+
+// BatchObjectReader may be optionally implemented by Repo to support reading
+// multiple file objects via persistent ObjectReader instances.
+type BatchObjectReader interface {
+	// NewObjectReader starts a persistent reader for fetching multiple file objects.
+	// Callers must close the returned ObjectReader when done.
+	NewObjectReader() (ObjectReader, error)
 }
 
 type Commit struct {
