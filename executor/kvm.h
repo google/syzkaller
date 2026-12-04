@@ -90,6 +90,10 @@
 #define X86_SYZOS_L1_VCPU_OFFSET_HV_VP_ASSIST 0x29000
 #define X86_SYZOS_L1_VCPU_OFFSET_HV_PARTITION_ASSIST 0x2a000
 #define X86_SYZOS_L1_VCPU_OFFSET_EVMCS_PAGES 0x2b000
+// Per-L1-VCPU hypercall stub (writable for cross-vendor patching) and inline payload buffers.
+#define X86_SYZOS_L1_VCPU_OFFSET_HCALL_STUB 0x2f000
+#define X86_SYZOS_L1_VCPU_OFFSET_HCALL_DATA 0x30000
+#define X86_SYZOS_L1_VCPU_OFFSET_HCALL_OUT 0x31000
 
 // Global state page (Allocator offsets, etc).
 #define X86_SYZOS_ADDR_GLOBALS 0x17F000
@@ -170,6 +174,18 @@
 #define X86_SYZOS_ADDR_EVMCS(cpu, vm)                                              \
 	(X86_SYZOS_PER_VCPU_REGIONS_BASE + (cpu) * X86_SYZOS_L1_VCPU_REGION_SIZE + \
 	 X86_SYZOS_L1_VCPU_OFFSET_EVMCS_PAGES + (vm) * KVM_PAGE_SIZE)
+
+#define X86_SYZOS_ADDR_HCALL_STUB(cpu)                                             \
+	(X86_SYZOS_PER_VCPU_REGIONS_BASE + (cpu) * X86_SYZOS_L1_VCPU_REGION_SIZE + \
+	 X86_SYZOS_L1_VCPU_OFFSET_HCALL_STUB)
+
+#define X86_SYZOS_ADDR_HCALL_DATA(cpu)                                             \
+	(X86_SYZOS_PER_VCPU_REGIONS_BASE + (cpu) * X86_SYZOS_L1_VCPU_REGION_SIZE + \
+	 X86_SYZOS_L1_VCPU_OFFSET_HCALL_DATA)
+
+#define X86_SYZOS_ADDR_HCALL_OUT(cpu)                                              \
+	(X86_SYZOS_PER_VCPU_REGIONS_BASE + (cpu) * X86_SYZOS_L1_VCPU_REGION_SIZE + \
+	 X86_SYZOS_L1_VCPU_OFFSET_HCALL_OUT)
 
 #define X86_SYZOS_ADDR_VM_ARCH_SPECIFIC(cpu)                                       \
 	(X86_SYZOS_PER_VCPU_REGIONS_BASE + (cpu) * X86_SYZOS_L1_VCPU_REGION_SIZE + \
