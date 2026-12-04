@@ -10,7 +10,7 @@ should provide a recent enough version of a cross-compiler in the `gcc-s390x-lin
 Checkout Linux kernel source:
 
 ``` bash
-git clone git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git $KERNEL
+git clone https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git $KERNEL
 ```
 
 Generate default configs:

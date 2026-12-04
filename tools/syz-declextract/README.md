@@ -3,7 +3,7 @@
 ## Linux Kernel (for testing purposes)
 ```
 export KERNEL=$PWD/linux
-git clone git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git $KERNEL
+git clone https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git $KERNEL
 cd $KERNEL
 make CC=clang defconfig
 ./scripts/config -e FTRACE_SYSCALLS

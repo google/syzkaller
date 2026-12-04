@@ -30,7 +30,7 @@ and revision that will be used for config generation using the following syntax.
 specification for each instance.
 ```
 kernel:
- repo: git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
+ repo: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
  tag: v5.8-rc7
 ```
 

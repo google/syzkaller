@@ -44,7 +44,7 @@ go get -d github.com/google/syzkaller/...
 )
 
 git clone --branch v4.13 --single-branch --depth=1 \
-	git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
+	https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
 curl https://gist.githubusercontent.com/dvyukov/2c63231d1cd0d162ac6bebb4627f045c/raw/c3d5c80d391ba4853d6a6453db38c249f40b4b8b/gistfile1.txt > linux/.config
 (cd linux; make -j32 CC=$DIR/gcc/bin/gcc)
 

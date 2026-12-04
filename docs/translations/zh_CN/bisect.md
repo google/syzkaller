@@ -24,7 +24,7 @@
 {
 	"bin_dir": "/home/syzkaller/bisect_bin",
 	"ccache": "/usr/bin/ccache",
-	"kernel_repo": "git://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git",
+	"kernel_repo": "https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git",
 	"kernel_branch": "master",
 	"syzkaller_repo": "https://github.com/google/syzkaller",
 	"userspace": "/home/syzkaller/image/chroot",

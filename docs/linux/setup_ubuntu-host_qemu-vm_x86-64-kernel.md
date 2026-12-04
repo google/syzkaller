@@ -36,7 +36,7 @@ ls $GCC/bin/
 
 Command:
 ``` bash
-git clone --branch v6.2 git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git $KERNEL
+git clone --branch v6.2 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git $KERNEL
 ```
 
 >We recommend to start with the latest stable version. v6.2 is an example here.
