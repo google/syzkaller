@@ -5,8 +5,10 @@ package vcs
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -473,4 +475,149 @@ func TestAddLocalRepo(t *testing.T) {
 		git.addLocalRepo(repo)
 	}
 	assert.Equal(t, []string{local, bare}, git.ReadOnlyDirs)
+}
+
+func TestPollReuseRepoOnURLAndBranchChange(t *testing.T) {
+	baseDir := osutil.SandboxTempDir(t)
+	remote1 := CreateTestRepo(t, baseDir, "remote1")
+	remote2 := CreateTestRepo(t, baseDir, "remote2")
+	local := newGitRepo(filepath.Join(baseDir, "local"), nil, nil)
+
+	com, err := local.Poll(remote1.Dir, "master")
+	require.NoError(t, err)
+	require.Equal(t, remote1.Commits["master"]["1"], com)
+
+	marker := filepath.Join(local.Dir, ".git", "syz-test-marker")
+	osutil.WriteSandboxFile(t, marker, []byte("keep"))
+
+	// Changing URL form (e.g. git:// -> https:// or path -> file://path) must update origin in place.
+	fileURL := "file://" + remote1.Dir
+	com, err = local.Poll(fileURL, "master")
+	require.NoError(t, err)
+	require.Equal(t, remote1.Commits["master"]["1"], com)
+	require.FileExists(t, marker)
+	origin, err := local.getURL("origin")
+	require.NoError(t, err)
+	assert.Equal(t, fileURL, strings.TrimSpace(origin))
+
+	// Switching to a different repository URL must not wipe existing objects.
+	com, err = local.Poll(remote2.Dir, "master")
+	require.NoError(t, err)
+	require.Equal(t, remote2.Commits["master"]["1"], com)
+	require.FileExists(t, marker)
+	exists, err := local.CommitExists(remote1.Commits["master"]["1"].Hash)
+	require.NoError(t, err)
+	assert.True(t, exists)
+
+	// Switching branches must fetch incrementally without wiping existing objects.
+	com, err = local.Poll(remote2.Dir, "branch1")
+	require.NoError(t, err)
+	require.Equal(t, remote2.Commits["branch1"]["1"], com)
+	require.FileExists(t, marker)
+	exists, err = local.CommitExists(remote2.Commits["master"]["1"].Hash)
+	require.NoError(t, err)
+	assert.True(t, exists)
+
+	// Missing origin remote on a valid repository must add origin instead of wiping.
+	_, err = local.Run("remote", "rm", "origin")
+	require.NoError(t, err)
+	com, err = local.Poll(remote2.Dir, "branch2")
+	require.NoError(t, err)
+	require.Equal(t, remote2.Commits["branch2"]["1"], com)
+	require.FileExists(t, marker)
+}
+
+func TestPollForcePush(t *testing.T) {
+	baseDir := osutil.SandboxTempDir(t)
+	remote := CreateTestRepo(t, baseDir, "remote")
+	local := newGitRepo(filepath.Join(baseDir, "local"), nil, nil)
+
+	oldCom, err := local.Poll(remote.Dir, "master")
+	require.NoError(t, err)
+	require.Equal(t, remote.Commits["master"]["1"], oldCom)
+
+	marker := filepath.Join(local.Dir, ".git", "syz-test-marker")
+	osutil.WriteSandboxFile(t, marker, []byte("keep"))
+
+	// Force-rewrite master on remote to a divergent commit.
+	remote.Git("checkout", "master")
+	remote.Git("reset", "--hard", "HEAD~1")
+	remote.CommitFileChange("master", "force")
+	newWant := remote.Commits["master"]["force"]
+	require.NotEqual(t, oldCom.Hash, newWant.Hash)
+
+	com, err := local.Poll(remote.Dir, "master")
+	require.NoError(t, err)
+	require.Equal(t, newWant, com)
+	require.FileExists(t, marker)
+}
+
+func TestPollCorruptRepoRecovers(t *testing.T) {
+	baseDir := osutil.SandboxTempDir(t)
+	remote := CreateTestRepo(t, baseDir, "remote")
+
+	for _, tc := range []struct {
+		name    string
+		corrupt func(t *testing.T, local *gitRepo)
+		branch  string
+		want    *Commit
+	}{
+		{
+			name: "corrupt_HEAD",
+			corrupt: func(t *testing.T, local *gitRepo) {
+				osutil.WriteSandboxFile(t, filepath.Join(local.Dir, ".git", "HEAD"), []byte("corrupt\n"))
+			},
+			branch: "master",
+			want:   remote.Commits["master"]["1"],
+		},
+		{
+			name: "corrupt_index",
+			corrupt: func(t *testing.T, local *gitRepo) {
+				osutil.WriteSandboxFile(t, filepath.Join(local.Dir, ".git", "index"), []byte("corrupt"))
+			},
+			branch: "master",
+			want:   remote.Commits["master"]["1"],
+		},
+		{
+			name: "corrupt_config",
+			corrupt: func(t *testing.T, local *gitRepo) {
+				osutil.WriteSandboxFile(t, filepath.Join(local.Dir, ".git", "config"), []byte("[core\nbroken\n"))
+			},
+			branch: "master",
+			want:   remote.Commits["master"]["1"],
+		},
+		{
+			name: "corrupt_non_HEAD_object",
+			corrupt: func(t *testing.T, local *gitRepo) {
+				// Fetch branch1 so its commit object is present locally, then switch HEAD back to master.
+				_, err := local.Poll(remote.Dir, "branch1")
+				require.NoError(t, err)
+				_, err = local.Poll(remote.Dir, "master")
+				require.NoError(t, err)
+				require.FileExists(t, filepath.Join(local.Dir, ".git", "syz-test-marker"))
+				h := remote.Commits["branch1"]["1"].Hash
+				objPath := filepath.Join(local.Dir, ".git", "objects", h[:2], h[2:])
+				require.NoError(t, os.Remove(objPath))
+				osutil.WriteSandboxFile(t, objPath, []byte("corrupt"))
+			},
+			branch: "branch1",
+			want:   remote.Commits["branch1"]["1"],
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := newGitRepo(filepath.Join(baseDir, tc.name), nil, nil)
+			_, err := local.Poll(remote.Dir, "master")
+			require.NoError(t, err)
+
+			marker := filepath.Join(local.Dir, ".git", "syz-test-marker")
+			osutil.WriteSandboxFile(t, marker, []byte("wipe-me"))
+
+			tc.corrupt(t, local)
+
+			com, err := local.Poll(remote.Dir, tc.branch)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, com)
+			assert.NoFileExists(t, marker)
+		})
+	}
 }
