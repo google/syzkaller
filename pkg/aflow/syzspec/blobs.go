@@ -15,9 +15,27 @@ import (
 const minBlobLen = 128
 
 var (
-	StringLiteralSeq = regexp.MustCompile(`"(?:[^"\\]|\\.)*"(?:\s*"(?:[^"\\]|\\.)*")*`)
+	// blobTokenRegex matches single-quoted literals atomically alongside double-quoted
+	// string literal sequences so an embedded double quote (e.g. '\"' inside '...')
+	// cannot flip quote parity and skip subsequent double-quoted blobs. Individual
+	// quoted tokens exclude newlines so an unmatched quote in a comment or error
+	// message cannot swallow blobs on later lines.
+	blobTokenRegex = regexp.MustCompile(
+		`'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"(?:\s*"(?:[^"\\\n]|\\.)*")*`)
 	placeholderRegex = regexp.MustCompile(`"\$BLOB_[a-f0-9]{12}"`)
 )
+
+// ReplaceStringLiterals invokes fn on each double-quoted string literal sequence
+// (one or more adjacent whitespace-separated double-quoted literals) in content,
+// skipping single-quoted literals atomically.
+func ReplaceStringLiterals(content string, fn func(string) string) string {
+	return blobTokenRegex.ReplaceAllStringFunc(content, func(match string) string {
+		if match[0] == '"' {
+			return fn(match)
+		}
+		return match
+	})
+}
 
 // BlobStore manages the mapping between large data blobs and their placeholders.
 type BlobStore struct {
@@ -42,7 +60,7 @@ func (s *BlobStore) RegisterBlob(blob string) string {
 
 // ReplaceBlobs replaces all large string literal blobs in the content with their placeholders.
 func (s *BlobStore) ReplaceBlobs(content string) string {
-	return StringLiteralSeq.ReplaceAllStringFunc(content, func(match string) string {
+	return ReplaceStringLiterals(content, func(match string) string {
 		if len(match) >= minBlobLen {
 			return s.RegisterBlob(match)
 		}
