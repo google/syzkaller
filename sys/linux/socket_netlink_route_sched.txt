@@ -139,6 +139,7 @@ qdisc_kind_options [
 	q_qfg			nlattr[TCA_KIND, string["qfq"]]
 	q_ingress		nlattr[TCA_KIND, string["ingress"]]
 	q_mq			nlattr[TCA_KIND, string["mq"]]
+	q_teql0			nlattr[TCA_KIND, string["teql0"]]
 ] [varlen]
 
 cake_policy [
