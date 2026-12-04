@@ -28,6 +28,7 @@ typedef enum {
 	SYZOS_API_OUT_DX = 106,
 	SYZOS_API_MEMWRITE = 110,
 	SYZOS_API_SMM_LOAD_CODE = 120,
+	SYZOS_API_HYPERCALL = 130,
 	SYZOS_API_SET_IRQ_HANDLER = 200,
 	SYZOS_API_ENABLE_NESTED = 300,
 	SYZOS_API_NESTED_CREATE_VM = 301,
@@ -127,6 +128,52 @@ struct api_call_cpuid {
 	struct api_call_header header;
 	uint32 eax;
 	uint32 ecx;
+};
+
+typedef enum {
+	SYZOS_HCALL_INSN_AUTO = 0,
+	SYZOS_HCALL_INSN_VMCALL = 1,
+	SYZOS_HCALL_INSN_VMMCALL = 2,
+	SYZOS_HCALL_INSN_PAGE = 3,
+} syzos_hcall_insn;
+
+#define SYZOS_HCALL_FLAG_UEXIT_RET (1ULL << 0)
+#define SYZOS_HCALL_FLAG_DATA_RBX (1ULL << 1)
+#define SYZOS_HCALL_FLAG_DATA_RDX (1ULL << 2)
+#define SYZOS_HCALL_FLAG_DATA_RDI (1ULL << 3)
+#define SYZOS_HCALL_FLAG_DATA_RSI (1ULL << 4)
+#define SYZOS_HCALL_FLAG_OUT_R8 (1ULL << 5)
+#define SYZOS_HCALL_FLAG_XMM (1ULL << 6)
+#define SYZOS_HCALL_DATA_MASK \
+	(SYZOS_HCALL_FLAG_DATA_RBX | SYZOS_HCALL_FLAG_DATA_RDX | SYZOS_HCALL_FLAG_DATA_RDI | SYZOS_HCALL_FLAG_DATA_RSI)
+
+struct api_call_hypercall {
+	struct api_call_header header;
+	uint64 insn;
+	uint64 flags;
+	uint64 target;
+	uint64 rax;
+	uint64 rbx;
+	uint64 rcx;
+	uint64 rdx;
+	uint64 rsi;
+	uint64 rdi;
+	uint64 r8;
+	uint64 r9;
+	uint64 r10;
+	uint8 data[];
+};
+
+struct syzos_hcall_regs {
+	uint64 rax;
+	uint64 rbx;
+	uint64 rcx;
+	uint64 rdx;
+	uint64 rsi;
+	uint64 rdi;
+	uint64 r8;
+	uint64 r9;
+	uint64 r10;
 };
 
 struct api_call_memwrite {
@@ -406,6 +453,7 @@ GUEST_CODE static void guest_handle_in_dx(struct api_call_2* cmd);
 GUEST_CODE static void guest_handle_out_dx(struct api_call_3* cmd);
 GUEST_CODE static void guest_handle_memwrite(struct api_call_memwrite* cmd);
 GUEST_CODE static void guest_handle_smm_load_code(struct api_call_smm_load_code* cmd);
+GUEST_CODE static void guest_handle_hypercall(struct api_call_hypercall* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_set_irq_handler(struct api_call_2* cmd);
 GUEST_CODE static void guest_handle_enable_nested(struct api_call_1* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_create_vm(struct api_call_1* cmd, uint64 cpu_id);
@@ -446,6 +494,8 @@ typedef enum {
 	CPU_VENDOR_INTEL,
 	CPU_VENDOR_AMD,
 } cpu_vendor_id;
+
+GUEST_CODE static cpu_vendor_id get_cpu_vendor(void);
 
 // Exit code reported for a CPU exception that SYZOS cannot recover from, with the vector in the
 // low byte.
@@ -611,6 +661,9 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_SMM_LOAD_CODE) {
 			// Load 16-bit SMM code into SMRAM.
 			guest_handle_smm_load_code((struct api_call_smm_load_code*)cmd);
+		} else if (call == SYZOS_API_HYPERCALL) {
+			// Invoke a hypercall (KVM PV, Hyper-V, or Xen).
+			guest_handle_hypercall((struct api_call_hypercall*)cmd, cpu);
 		} else if (call == SYZOS_API_SET_IRQ_HANDLER) {
 			// Set the handler for a particular IRQ.
 			guest_handle_set_irq_handler((struct api_call_2*)cmd);
@@ -711,6 +764,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 		return sizeof(struct api_call_cpuid);
 	if (call == SYZOS_API_MEMWRITE)
 		return sizeof(struct api_call_memwrite);
+	if (call == SYZOS_API_HYPERCALL)
+		return __builtin_offsetof(struct api_call_hypercall, data);
 	if (call == SYZOS_API_NESTED_LOAD_CODE)
 		return __builtin_offsetof(struct api_call_nested_load_code, insns);
 	if (call == SYZOS_API_NESTED_LOAD_SYZOS)
@@ -1012,6 +1067,130 @@ GUEST_CODE static noinline void guest_handle_smm_load_code(struct api_call_smm_l
 	guest_memcpy((void*)entry, (void*)cmd->insns, (int)code_size);
 	entry[code_size] = 0x0f;
 	entry[code_size + 1] = 0xaa;
+}
+
+GUEST_CODE static void guest_zero_page(uint64 gpa)
+{
+	volatile uint64* p = (volatile uint64*)gpa;
+	for (uint64 i = 0; i < KVM_PAGE_SIZE / sizeof(uint64); i++)
+		p[i] = 0;
+}
+
+// Execute a hypercall via vmcall, vmmcall, or a guest hypercall page entry.
+// The scratch stub in X86_SYZOS_ADDR_HCALL_STUB(cpu_id) is writable so cross-vendor #UD
+// patching (emulator_fix_hypercall) can rewrite it when KVM_X86_QUIRK_FIX_HYPERCALL_INSN is active.
+GUEST_CODE static noinline void
+guest_handle_hypercall(struct api_call_hypercall* cmd, uint64 cpu_id)
+{
+	volatile uint64 mode = cmd->insn;
+	uint64 call_target = 0;
+	if (mode == SYZOS_HCALL_INSN_PAGE) {
+		call_target = cmd->target;
+	} else if (mode <= SYZOS_HCALL_INSN_VMMCALL) {
+		uint32 opcode = 0;
+		if (mode == SYZOS_HCALL_INSN_AUTO) {
+			opcode = (get_cpu_vendor() == CPU_VENDOR_AMD) ? 0xc3d9010fU : 0xc3c1010fU;
+		} else if (mode == SYZOS_HCALL_INSN_VMCALL) {
+			opcode = 0xc3c1010fU;
+		} else {
+			opcode = 0xc3d9010fU;
+		}
+		call_target = X86_SYZOS_ADDR_HCALL_STUB(cpu_id);
+		*(volatile uint32*)call_target = opcode;
+	} else {
+		return;
+	}
+
+	struct syzos_hcall_regs regs;
+	regs.rax = cmd->rax;
+	regs.rbx = cmd->rbx;
+	regs.rcx = cmd->rcx;
+	regs.rdx = cmd->rdx;
+	regs.rsi = cmd->rsi;
+	regs.rdi = cmd->rdi;
+	regs.r8 = cmd->r8;
+	regs.r9 = cmd->r9;
+	regs.r10 = cmd->r10;
+
+	uint64 flags = cmd->flags;
+	uint64 data_len = cmd->header.size - __builtin_offsetof(struct api_call_hypercall, data);
+	if (flags & SYZOS_HCALL_DATA_MASK) {
+		uint64 data_gpa = X86_SYZOS_ADDR_HCALL_DATA(cpu_id);
+		uint64 copy_len = data_len > KVM_PAGE_SIZE ? KVM_PAGE_SIZE : data_len;
+		guest_zero_page(data_gpa);
+		guest_memcpy((void*)data_gpa, (void*)cmd->data, (int)copy_len);
+		if (flags & SYZOS_HCALL_FLAG_DATA_RBX)
+			regs.rbx = data_gpa;
+		if (flags & SYZOS_HCALL_FLAG_DATA_RDX)
+			regs.rdx = data_gpa;
+		if (flags & SYZOS_HCALL_FLAG_DATA_RDI)
+			regs.rdi = data_gpa;
+		if (flags & SYZOS_HCALL_FLAG_DATA_RSI)
+			regs.rsi = data_gpa;
+	}
+	if (flags & SYZOS_HCALL_FLAG_OUT_R8) {
+		uint64 out_gpa = X86_SYZOS_ADDR_HCALL_OUT(cpu_id);
+		guest_zero_page(out_gpa);
+		regs.r8 = out_gpa;
+	}
+
+	uint64 xmm_buf[12];
+	uint64 xmm_ptr = 0;
+	if (flags & SYZOS_HCALL_FLAG_XMM) {
+		for (int i = 0; i < 12; i++)
+			xmm_buf[i] = 0;
+		uint64 xmm_len = data_len > sizeof(xmm_buf) ? sizeof(xmm_buf) : data_len;
+		guest_memcpy(xmm_buf, (void*)cmd->data, (int)xmm_len);
+		xmm_ptr = (uint64)xmm_buf;
+	}
+
+	asm volatile(R"(
+		sub $128, %%rsp
+		push %%rbx
+		push %%r12
+		push %%r13
+		push %[regs]
+		push %[target]
+		push %[xmm]
+		pop %%rax
+		pop %%r11
+		pop %%r12
+		mov %%rsp, %%r13
+		andq $-16, %%rsp
+		test %%rax, %%rax
+		jz 1f
+		movdqu 0(%%rax), %%xmm0
+		movdqu 16(%%rax), %%xmm1
+		movdqu 32(%%rax), %%xmm2
+		movdqu 48(%%rax), %%xmm3
+		movdqu 64(%%rax), %%xmm4
+		movdqu 80(%%rax), %%xmm5
+	1:
+		movq 0(%%r12), %%rax
+		movq 8(%%r12), %%rbx
+		movq 16(%%r12), %%rcx
+		movq 24(%%r12), %%rdx
+		movq 32(%%r12), %%rsi
+		movq 40(%%r12), %%rdi
+		movq 48(%%r12), %%r8
+		movq 56(%%r12), %%r9
+		movq 64(%%r12), %%r10
+		call *%%r11
+		movq %%rax, 0(%%r12)
+		mov %%r13, %%rsp
+		pop %%r13
+		pop %%r12
+		pop %%rbx
+		add $128, %%rsp
+	)"
+		     :
+		     : [regs] "r"(&regs), [target] "r"(call_target), [xmm] "r"(xmm_ptr)
+		     : "cc", "memory", "rax", "rcx", "rdx", "rsi", "rdi",
+		       "r8", "r9", "r10", "r11",
+		       "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5");
+
+	if (flags & SYZOS_HCALL_FLAG_UEXIT_RET)
+		guest_uexit(regs.rax);
 }
 
 // See https://wiki.osdev.org/Interrupt_Descriptor_Table#Gate_Descriptor_2.
