@@ -45,7 +45,7 @@ type kernelContext struct {
 	pool       *vm.Dispatcher
 	features   flatrpc.Feature
 	candidates chan []fuzzer.Candidate
-	// Once candidates is assigned, candidatesCount holds their original count.
+	// Once fuzzer is set, candidatesCount holds the number of initially queued (filtered) candidates.
 	candidatesCount atomic.Int64
 
 	coverFilters    manager.CoverageFilters
@@ -200,12 +200,8 @@ func (kc *kernelContext) setupFuzzer(features flatrpc.Feature, syscalls map[*pro
 	case candidates = <-kc.candidates:
 	case <-kc.ctx.Done():
 		// The loop will be aborted later.
-		break
+		return fuzzerObj
 	}
-	// We assign kc.fuzzer after kc.candidatesCount to simplify the triageProgress implementation.
-	kc.candidatesCount.Store(int64(len(candidates)))
-	kc.fuzzer.Store(fuzzerObj)
-
 	filtered := manager.FilterCandidates(candidates, syscalls, false).Candidates
 	// Static seeds from sys/*/test do not have ProgSmashed set by LoadSeeds,
 	// so mark all initial candidates as smashed to avoid spending patch fuzzing
@@ -215,6 +211,12 @@ func (kc *kernelContext) setupFuzzer(features flatrpc.Feature, syscalls map[*pro
 	}
 	log.Logf(0, "%s: adding %d seeds", kc.name, len(filtered))
 	fuzzerObj.AddCandidates(filtered)
+
+	// Publish kc.fuzzer only after candidates are queued so TriageProgress never
+	// observes CandidatesToTriage() == 0 before AddCandidates runs.
+	// Assign kc.fuzzer after kc.candidatesCount to simplify TriageProgress.
+	kc.candidatesCount.Store(int64(len(filtered)))
+	kc.fuzzer.Store(fuzzerObj)
 
 	go func() {
 		if !kc.cfg.Cover {
