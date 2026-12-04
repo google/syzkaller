@@ -94,6 +94,37 @@ func TestMapCommands(t *testing.T) {
 			},
 		},
 		{
+			name: "own email with command",
+			polled: &lore.PolledEmail{
+				RootMessageID: "<root@id>",
+				Email: &lore.Email{
+					Email: &email.Email{
+						MessageID: "<msg@id>",
+						Author:    "syzbot@example.com",
+						Subject:   "Re: [PATCH] fix",
+						Body:      "#syz upstream\n",
+						OwnEmail:  true,
+						Commands: []*email.SingleCommand{
+							{Command: email.CmdUpstream},
+						},
+					},
+				},
+			},
+			want: []*dashapi.SendExternalCommandReq{
+				{
+					Source:       dashapi.AIJobSourceLore,
+					RootExtID:    "<root@id>",
+					MessageExtID: "<msg@id>",
+					Author:       "syzbot@example.com",
+					OwnEmail:     true,
+					Comment: &dashapi.CommentCommand{
+						Subject: "Re: [PATCH] fix",
+						Body:    "#syz upstream\n",
+					},
+				},
+			},
+		},
+		{
 			name: "unsupported command",
 			polled: &lore.PolledEmail{
 				RootMessageID: "<root@id>",

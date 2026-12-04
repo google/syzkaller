@@ -422,6 +422,43 @@ Message-ID: <msg1>
 	require.Len(t, mockDash.commands, 2)
 }
 
+func TestOwnEmailIgnoresCommands(t *testing.T) {
+	loreArchive := lore.NewTestLoreArchive(t, t.TempDir())
+	cfg := &Config{
+		LorePollInterval: time.Hour,
+		VerifyDKIM:       true,
+	}
+	mockDash := &mockDashboard{}
+	mockSnd := &mockSender{}
+	lorePoller, err := lore.NewPoller(lore.PollerConfig{
+		RepoDir:   t.TempDir(),
+		URL:       loreArchive.Repo.Dir,
+		Tracer:    &debugtracer.TestTracer{T: t},
+		OwnEmails: []string{"own@email.com"},
+	})
+	require.NoError(t, err)
+	relay := NewRelay(cfg, mockDash, lorePoller, mockSnd)
+
+	loreArchive.SaveMessageAt(t, `From: own@email.com
+Subject: Re: [PATCH] Fix bug
+Message-ID: <own-reply>
+
+#syz upstream
+#syz fix
+`, time.Now())
+
+	err = relay.PollLoreOnce(context.Background())
+	require.NoError(t, err)
+
+	require.Len(t, mockDash.commands, 1)
+	cmd := mockDash.commands[0]
+	assert.True(t, cmd.OwnEmail)
+	assert.Nil(t, cmd.Upstream)
+	require.NotNil(t, cmd.Comment)
+	assert.Equal(t, "#syz upstream\n#syz fix\n", cmd.Comment.Body)
+	assert.Empty(t, mockSnd.sent)
+}
+
 func (m *mockDashboard) AIPollReport(req *dashapi.PollExternalReportReq) (*dashapi.PollExternalReportResp, error) {
 	resp := m.pollResp
 	m.pollResp = nil
