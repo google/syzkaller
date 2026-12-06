@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/google/syzkaller/pkg/debugtracer"
 	"github.com/google/syzkaller/pkg/email"
@@ -1371,12 +1372,23 @@ func (git Git) Diff(commitA, commitB string) ([]byte, error) {
 // In Git commit metadata and trailers (e.g. "Signed-off-by:", "Reviewed-by:"), display names
 // must never be double-quoted even if they contain special characters like commas
 // (e.g. "First, Second <user@email.com>").
+// Display names that cannot be written in that single-line unquoted form are dropped:
+// mail.ParseAddress decodes RFC 2047 encoded words into the display name verbatim, so a name
+// taken from an incoming email header or from a mailing list reply may carry CRLF or angle
+// brackets that would append extra trailer lines or a second address to the formatted value.
 func FormatGitAuthor(addr string) string {
 	if parsed, err := mail.ParseAddress(addr); err == nil {
-		if parsed.Name != "" {
+		if parsed.Name != "" && !strings.ContainsFunc(parsed.Name, badGitAuthorNameRune) {
 			return fmt.Sprintf("%s <%s>", parsed.Name, parsed.Address)
 		}
 		return parsed.Address
 	}
 	return addr
+}
+
+// badGitAuthorNameRune reports whether r may not appear in an unquoted Git display name:
+// control characters, which would split the single line, and the angle brackets
+// that delimit the email address.
+func badGitAuthorNameRune(r rune) bool {
+	return unicode.IsControl(r) || r == '<' || r == '>'
 }
