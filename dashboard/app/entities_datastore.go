@@ -244,13 +244,13 @@ func (res *BugAIBisect) determined() bool {
 	return len(res.Commits) != 0 || res.StillPresent
 }
 
-// fixCommits returns the single fixing commit title from this bisection result,
-// or nil if the result does not unambiguously identify one commit.
+// fixCommits returns the fixing commit titles from this bisection result.
 func (res *BugAIBisect) fixCommits() []string {
-	if len(res.Commits) != 1 {
-		return nil
+	var commits []string
+	for _, com := range res.Commits {
+		commits = append(commits, com.Title)
 	}
-	return []string{res.Commits[0].Title}
+	return commits
 }
 
 // status returns the bisection status to show for the bug:

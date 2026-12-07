@@ -1766,7 +1766,7 @@ func (bug *Bug) updateAIBisect(job *aidb.Job, res *BugAIBisect) {
 // applyAIBisect applies the result of a bisection job to the bug: the AI bisection result itself
 // (see updateAIBisect) and, for fix bisections of open public bugs, the fix commits of the bug.
 // If the bug's fix commits have not been changed externally, they are kept in sync with the
-// single fixing commit identified by the AI fix bisection (set when one commit is found, and
+// fixing commits identified by the AI fix bisection (set when commits are found, and
 // updated or cleared if the result is replaced or marked as incorrect).
 // Only bugs that are already public are auto-closed, because setting fixing commits makes a bug
 // publicly visible.
