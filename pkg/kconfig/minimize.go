@@ -5,11 +5,11 @@ package kconfig
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
-	"github.com/google/syzkaller/pkg/bisect/minimize"
 	"github.com/google/syzkaller/pkg/debugtracer"
-	"maps"
+	"github.com/google/syzkaller/pkg/minimize"
 )
 
 // Minimize finds an equivalent with respect to the provided predicate, but smaller config.
