@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/syzkaller/pkg/aflow/backend"
 	"github.com/google/syzkaller/pkg/aflow/trajectory"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -237,14 +238,43 @@ func TestToolConsecutiveBadCallErrors(t *testing.T) {
 			}
 		}
 
-		// The 6th consecutive failing call on a non-subagent returns a hard error.
+		// The 6th consecutive failing turn on a non-subagent returns a hard error.
 		call6 := &backend.FunctionCall{
 			ID:   "f6",
 			Name: "test-tool",
 			Args: map[string]any{"Query": "fail-6"},
 		}
 		err := session.callTools(ctx, tools, []*backend.FunctionCall{call6})
-		require.ErrorContains(t, err, `agent got stuck in a loop making 6 consecutive failing calls to tool "test-tool"`)
+		require.ErrorContains(t, err,
+			`agent got stuck in a loop making failing calls to tool "test-tool" for 6 consecutive turns`)
+	})
+
+	t.Run("parallel-calls-counted-per-turn", func(t *testing.T) {
+		session := &agentSession{LLMAgent: &LLMAgent{Name: "test-agent"}}
+		ctx := newTestContext(t, nil)
+
+		// Many parallel failing calls in a single turn count as only 1 failing turn.
+		var parallelFails []*backend.FunctionCall
+		for i := range hardLoopDetectionLimit + 2 {
+			parallelFails = append(parallelFails, &backend.FunctionCall{
+				ID:   fmt.Sprintf("p%d", i),
+				Name: "test-tool",
+				Args: map[string]any{"Query": fmt.Sprintf("parallel-bad-%d", i)},
+			})
+		}
+		require.NoError(t, session.callTools(ctx, tools, parallelFails))
+		assert.Equal(t, 1, session.toolErrorCounts["test-tool"])
+		require.NotEmpty(t, session.req)
+		lastMsg := session.req[len(session.req)-1].content
+		assert.Len(t, lastMsg.Parts, len(parallelFails))
+
+		// A turn where at least one call succeeds resets the counter regardless of order.
+		mixed := []*backend.FunctionCall{
+			{ID: "m-ok", Name: "test-tool", Args: map[string]any{"Query": "ok"}},
+			{ID: "m-fail", Name: "test-tool", Args: map[string]any{"Query": "mixed-bad"}},
+		}
+		require.NoError(t, session.callTools(ctx, tools, mixed))
+		assert.Zero(t, session.toolErrorCounts["test-tool"])
 	})
 
 	t.Run("subagent-triggers-answer-now", func(t *testing.T) {
