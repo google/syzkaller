@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -229,28 +230,42 @@ WHERE SEARCH(Patches.TitleTokens, @name)
 }
 
 func (repo *SeriesRepository) ListAllVersions(ctx context.Context, title string) ([]*Series, error) {
+	if title == "" {
+		return nil, nil
+	}
 	ro := repo.client.ReadOnlyTransaction()
 	defer ro.Close()
 	return readEntities[Series](ctx, ro, spanner.Statement{
-		SQL: "SELECT ID, Version FROM SERIES where Title = @title ORDER BY Version",
+		SQL: "SELECT * FROM Series WHERE Title = @title ORDER BY Version, PublishedAt",
 		Params: map[string]any{
 			"title": title,
 		},
 	})
 }
 
+// ListPreviousVersions returns the lower versions of the series that were published no later than it.
+// nolint: dupl
 func (repo *SeriesRepository) ListPreviousVersions(ctx context.Context, series *Series) ([]*Series, error) {
-	ro := repo.client.ReadOnlyTransaction()
-	defer ro.Close()
-	return readEntities[Series](ctx, ro, spanner.Statement{
-		SQL: "SELECT * FROM Series WHERE Title = @title " +
-			"AND PublishedAt <= @publishedAt AND Version < @version ORDER BY Version",
-		Params: map[string]any{
-			"title":       series.Title,
-			"publishedAt": series.PublishedAt,
-			"version":     series.Version,
-		},
+	return repo.listVersions(ctx, series.Title, func(v *Series) bool {
+		return v.Version < series.Version && !v.PublishedAt.After(series.PublishedAt)
 	})
+}
+
+// ListNewerVersions returns the higher versions of the series that were published no earlier than it.
+// nolint: dupl
+func (repo *SeriesRepository) ListNewerVersions(ctx context.Context, series *Series) ([]*Series, error) {
+	return repo.listVersions(ctx, series.Title, func(v *Series) bool {
+		return v.Version > series.Version && !v.PublishedAt.Before(series.PublishedAt)
+	})
+}
+
+func (repo *SeriesRepository) listVersions(ctx context.Context, title string,
+	keep func(*Series) bool) ([]*Series, error) {
+	all, err := repo.ListAllVersions(ctx, title)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(all, func(v *Series) bool { return !keep(v) }), nil
 }
 
 func (repo *SeriesRepository) querySessions(ctx context.Context, ro *spanner.ReadOnlyTransaction,
