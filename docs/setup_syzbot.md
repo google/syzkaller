@@ -144,7 +144,12 @@ Type=simple
 User=root
 ExecStartPre=-/usr/bin/docker rm --force syz-ci
 ExecStartPre=/usr/bin/docker pull gcr.io/syzkaller/syzbot
+ExecStartPre=/usr/bin/docker container prune --filter="until=168h" -f
 ExecStartPre=/usr/bin/docker image prune --filter="dangling=true" -f
+# Go's cgo build cache does not track system C/C++ library changes (e.g. LLVM
+# major version bumps in gcr.io/syzkaller/syzbot), so clear the persistent cache
+# on each service restart.
+ExecStartPre=/bin/rm -rf /syzkaller/.cache/go-build
 # --privileged is required for pkg/osutil sandboxing,
 # otherwise unshare syscall fails with EPERM.
 # Consider giving it finer-grained permissions,
