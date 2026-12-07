@@ -2950,7 +2950,7 @@ func TestAIBisectFix(t *testing.T) {
 	assert.Contains(t, string(page), "<b>✨ AI fix bisection: candidate commits (most relevant first)</b>")
 	assert.Regexp(t, `(?s)kernel: first fix candidate.*kernel: second fix candidate`, string(page))
 	assert.Contains(t, string(page), jobLink)
-	c.checkBisectStatus(bug.Namespace, "", "done")
+	c.checkBisectStatus(bug.Namespace+"/fixed", "", "done")
 
 	// A later job has verified that the bug is still present, this replaces the result.
 	resp2 := c.startAIBisect(extID, ai.WorkflowBisectFix)
@@ -3255,14 +3255,16 @@ func TestAIBisectFixAutoClose(t *testing.T) {
 	assert.False(t, bug1.NeedCommitInfo)
 	assert.True(t, bug1.FixTime.IsZero())
 
-	// Multiple candidate commits do not auto-close the bug.
+	// Multiple candidate commits also auto-close the bug.
 	extID2 := reportCrash(2)
 	runFixBisect(extID2,
 		ai.Commit{Hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Title: "kernel: candidate 1"},
 		ai.Commit{Hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Title: "kernel: candidate 2"},
 	)
 	bug2, _, _ := c.loadBug(extID2)
-	assert.Empty(t, bug2.Commits)
+	assert.Equal(t, []string{"kernel: candidate 1", "kernel: candidate 2"}, bug2.Commits)
+	assert.True(t, bug2.NeedCommitInfo)
+	assert.False(t, bug2.FixTime.IsZero())
 
 	// StillPresent does not auto-close the bug.
 	extID3 := reportCrash(3)
