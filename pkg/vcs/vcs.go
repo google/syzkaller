@@ -19,9 +19,7 @@ import (
 	"time"
 
 	"github.com/google/syzkaller/dashboard/dashapi"
-	"github.com/google/syzkaller/pkg/debugtracer"
 	"github.com/google/syzkaller/pkg/osutil"
-	"github.com/google/syzkaller/pkg/report/crash"
 	"github.com/google/syzkaller/sys/targets"
 )
 
@@ -69,6 +67,9 @@ type Repo interface {
 	// ReleaseTag returns the latest release tag that is reachable from the given commit.
 	ReleaseTag(commit string) (string, error)
 
+	// IsReleaseOrRC returns true if the commit is tagged as a release or release candidate.
+	IsReleaseOrRC(commit string) (bool, error)
+
 	// Returns true if the current tree contains the specified commit.
 	// Remote is not fetched and only commits reachable from the checked out HEAD are searched
 	// (e.g. do CheckoutBranch before).
@@ -98,36 +99,6 @@ type Repo interface {
 
 	// fetchRemote fetches the specified commit from the given remote repo.
 	fetchRemote(repo, commit string) error
-}
-
-// Bisecter may be optionally implemented by Repo.
-type Bisecter interface {
-	// Can be used for last minute preparations like pulling release tags into the bisected repo, which
-	// is required to determin the compiler version to use on linux. Can be an empty function.
-	PrepareBisect() error
-
-	// Bisect bisects good..bad commit range against the provided predicate (wrapper around git bisect).
-	// The predicate should return an error only if there is no way to proceed
-	// (it will abort the process), if possible it should prefer to return BisectSkip.
-	// Progress of the process is streamed to the provided trace.
-	// Returns the first commit on which the predicate returns BisectBad,
-	// or multiple commits if bisection is inconclusive due to BisectSkip.
-	Bisect(bad, good string, dt debugtracer.DebugTracer, pred func() (BisectResult, error)) ([]*Commit, error)
-
-	// PreviousReleaseTags returns list of preceding release tags that are reachable from the given commit.
-	// If the commit itself has a release tag, this tag is not included.
-	PreviousReleaseTags(commit, compilerType string) ([]string, error)
-
-	IsRelease(commit string) (bool, error)
-	IsReleaseOrRC(commit string) (bool, error)
-
-	EnvForCommit(defaultCompiler, compilerType, binDir, commit string,
-		kernelConfig []byte, backports []BackportCommit) (*BisectEnv, error)
-}
-
-type ConfigMinimizer interface {
-	Minimize(target *targets.Target, original, baseline []byte, types []crash.Type,
-		dt debugtracer.DebugTracer, pred func(test []byte) (BisectResult, error)) ([]byte, error)
 }
 
 type Commit struct {
@@ -198,23 +169,9 @@ func (r Recipients) ToDash() dashapi.Recipients {
 	return d
 }
 
-type BisectResult int
-
-const (
-	BisectBad BisectResult = iota
-	BisectGood
-	BisectSkip
-)
-
-type BisectEnv struct {
-	Compiler     string
-	KernelConfig []byte
-}
-
 type repoConfig struct {
-	precious     bool
-	dontSandbox  bool
-	readOnlyDirs []string
+	precious    bool
+	dontSandbox bool
 }
 
 type RepoOpt func(*repoConfig)
@@ -228,31 +185,20 @@ var (
 	OptDontSandbox = RepoOpt(func(c *repoConfig) { c.dontSandbox = true })
 )
 
-// OptReadOnlyDirs mounts additional host directories read-only inside the git sandbox
-// (e.g. a reference repository directory used via git clone --reference).
-func OptReadOnlyDirs(dirs ...string) RepoOpt {
-	return func(c *repoConfig) {
-		c.readOnlyDirs = append(c.readOnlyDirs, dirs...)
-	}
-}
-
 func NewRepo(os, vmType, dir string, opts ...RepoOpt) (Repo, error) {
 	switch os {
 	case targets.Linux:
 		if vmType == targets.Starnix {
 			return newFuchsia(dir, opts), nil
 		}
-		return newLinux(dir, opts, vmType), nil
+		ignoreCC := map[string]bool{
+			"stable@vger.kernel.org": true,
+		}
+		return newGitRepo(dir, ignoreCC, opts), nil
 	case targets.Fuchsia:
 		return newFuchsia(dir, opts), nil
-	case targets.OpenBSD:
+	case targets.OpenBSD, targets.NetBSD, targets.FreeBSD, targets.TestOS:
 		return newGitRepo(dir, nil, opts), nil
-	case targets.NetBSD:
-		return newGitRepo(dir, nil, opts), nil
-	case targets.FreeBSD:
-		return newGitRepo(dir, nil, opts), nil
-	case targets.TestOS:
-		return newTestos(dir, opts), nil
 	}
 	return nil, fmt.Errorf("vcs is unsupported for %v", os)
 }
