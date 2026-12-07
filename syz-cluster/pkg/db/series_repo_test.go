@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/syzkaller/syz-cluster/pkg/api"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSeriesRepositoryGet(t *testing.T) {
@@ -313,17 +314,122 @@ func TestSeriesRepositoryListPreviousVersions(t *testing.T) {
 	}
 
 	list, err := repo.ListPreviousVersions(ctx, v3)
-	assert.NoError(t, err)
-	assert.Len(t, list, 2)
+	require.NoError(t, err)
+	require.Len(t, list, 2)
 	assert.Equal(t, "series-v1", list[0].ExtID)
 	assert.Equal(t, "series-v2", list[1].ExtID)
 
 	list, err = repo.ListPreviousVersions(ctx, v2)
-	assert.NoError(t, err)
-	assert.Len(t, list, 1)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
 	assert.Equal(t, "series-v1", list[0].ExtID)
 
 	list, err = repo.ListPreviousVersions(ctx, v1)
-	assert.NoError(t, err)
-	assert.Len(t, list, 0)
+	require.NoError(t, err)
+	assert.Empty(t, list)
+}
+
+func TestSeriesRepositoryListAllVersions(t *testing.T) {
+	client, ctx := NewTransientDB(t)
+	repo := NewSeriesRepository(client)
+
+	baseTime := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
+	makeSeries := func(extID, title string, ver int64, offset time.Duration) *Series {
+		return &Series{
+			ExtID:       extID,
+			Title:       title,
+			Version:     ver,
+			PublishedAt: baseTime.Add(offset),
+		}
+	}
+	v1 := makeSeries("series-v1", "My Series", 1, 0)
+	v3Resend := makeSeries("series-v3-resend", "My Series", 3, 3*time.Hour)
+	v3 := makeSeries("series-v3", "My Series", 3, 2*time.Hour)
+	v2 := makeSeries("series-v2", "My Series", 2, time.Hour)
+	other := makeSeries("series-other", "Other Series", 1, 4*time.Hour)
+
+	for _, s := range []*Series{v3Resend, v1, v3, v2, other} {
+		require.NoError(t, repo.Insert(ctx, s, nil))
+	}
+
+	t.Run("ordered_same_title", func(t *testing.T) {
+		list, err := repo.ListAllVersions(ctx, "My Series")
+		require.NoError(t, err)
+		require.Len(t, list, 4)
+		want := []*Series{v1, v2, v3, v3Resend}
+		for i, w := range want {
+			assert.Equal(t, w.ID, list[i].ID)
+			assert.Equal(t, w.ExtID, list[i].ExtID)
+			assert.Equal(t, w.Version, list[i].Version)
+			assert.True(t, list[i].PublishedAt.Equal(w.PublishedAt))
+		}
+	})
+
+	t.Run("unrelated_title", func(t *testing.T) {
+		list, err := repo.ListAllVersions(ctx, "Other Series")
+		require.NoError(t, err)
+		require.Len(t, list, 1)
+		assert.Equal(t, other.ID, list[0].ID)
+		assert.Equal(t, other.Version, list[0].Version)
+		assert.True(t, list[0].PublishedAt.Equal(other.PublishedAt))
+	})
+
+	t.Run("nonexistent_title", func(t *testing.T) {
+		list, err := repo.ListAllVersions(ctx, "Nonexistent")
+		require.NoError(t, err)
+		assert.Empty(t, list)
+	})
+}
+
+func TestSeriesRepositoryListNewerVersions(t *testing.T) {
+	client, ctx := NewTransientDB(t)
+	repo := NewSeriesRepository(client)
+
+	baseTime := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
+	makeSeries := func(extID, title string, ver int64, offset time.Duration) *Series {
+		return &Series{
+			ExtID:       extID,
+			Title:       title,
+			Version:     ver,
+			PublishedAt: baseTime.Add(offset),
+		}
+	}
+	oldV5 := makeSeries("old-v5", "My Series", 5, -time.Hour)
+	v1 := makeSeries("v1", "My Series", 1, 0)
+	v2 := makeSeries("v2", "My Series", 2, time.Hour)
+	v3 := makeSeries("v3", "My Series", 3, 2*time.Hour)
+	v3Resend := makeSeries("v3-resend", "My Series", 3, 3*time.Hour)
+	other := makeSeries("other-v9", "Other Series", 9, 4*time.Hour)
+	eqV1 := makeSeries("eq-v1", "Equal Time", 1, 0)
+	eqV2 := makeSeries("eq-v2", "Equal Time", 2, 0)
+	emptyV1 := makeSeries("empty-v1", "", 1, 0)
+	emptyV2 := makeSeries("empty-v2", "", 2, time.Hour)
+
+	for _, s := range []*Series{oldV5, v1, v2, v3, v3Resend, other, eqV1, eqV2, emptyV1, emptyV2} {
+		require.NoError(t, repo.Insert(ctx, s, nil))
+	}
+
+	tests := []struct {
+		name    string
+		cur     *Series
+		wantIDs []string
+	}{
+		{name: "v1_finds_newer_in_order_ignoring_older_high_ver", cur: v1, wantIDs: []string{v2.ID, v3.ID, v3Resend.ID}},
+		{name: "v2_finds_v3_and_resend", cur: v2, wantIDs: []string{v3.ID, v3Resend.ID}},
+		{name: "v3_ignores_same_version_resend", cur: v3},
+		{name: "old_high_version_ignores_lower", cur: oldV5},
+		{name: "equal_published_at_matches", cur: eqV1, wantIDs: []string{eqV2.ID}},
+		{name: "empty_title_returns_empty", cur: emptyV1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			list, err := repo.ListNewerVersions(ctx, tc.cur)
+			require.NoError(t, err)
+			var gotIDs []string
+			for _, s := range list {
+				gotIDs = append(gotIDs, s.ID)
+			}
+			assert.Equal(t, tc.wantIDs, gotIDs)
+		})
+	}
 }
