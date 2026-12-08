@@ -61,7 +61,7 @@ func main() {
 	if len(reps) == 0 {
 		rep := &report.Report{Report: text}
 		if err := reporter.Symbolize(rep); err != nil {
-			tool.Failf("failed to symbolize report: %v", err)
+			tool.Failf("failed to symbolize report: %v", osutil.VerboseMessage(err))
 		}
 		os.Stdout.Write(rep.Report)
 		return
@@ -71,7 +71,7 @@ func main() {
 			saveCrash(rep, *flagOutDir)
 		}
 		if err := reporter.Symbolize(rep); err != nil {
-			fmt.Fprintf(os.Stderr, "failed to symbolize report: %v\n", err)
+			fmt.Fprintf(os.Stderr, "failed to symbolize report: %v\n", osutil.VerboseMessage(err))
 		}
 		fmt.Printf("TITLE: %v\n", rep.Title)
 		fmt.Printf("CORRUPTED: %v (%v)\n", rep.Corrupted, rep.CorruptedReason)

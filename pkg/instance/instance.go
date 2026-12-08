@@ -376,7 +376,7 @@ func (inst *inst) test() EnvTestResult {
 			}
 			if err := inst.reporter.Symbolize(rep); err != nil {
 				// TODO(dvyukov): send such errors to dashboard.
-				log.Logf(0, "failed to symbolize report: %v", err)
+				log.Logf(0, "failed to symbolize report: %v", osutil.VerboseMessage(err))
 			}
 			testErr.Report = rep
 			testErr.Title = rep.Title
