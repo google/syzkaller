@@ -687,7 +687,7 @@ func (mgr *Manager) saveCrash(crash *manager.Crash) bool {
 		defer os.Remove(crash.MemoryDump)
 	}
 	if err := mgr.reporter.Symbolize(crash.Report); err != nil {
-		log.Errorf("failed to symbolize report: %v", err)
+		log.Errorf("failed to symbolize report: %v", osutil.VerboseMessage(err))
 	}
 	if crash.Type == crash_pkg.MemoryLeak {
 		mgr.mu.Lock()
