@@ -109,7 +109,12 @@ func (a android) build(params Params) (ImageDetails, error) {
 	}
 	defer imageFile.Close()
 
-	if err := copyModuleFiles(filepath.Join(params.KernelDir, "out"), params.OutputDir); err != nil {
+	root, err := osutil.OpenSandboxRoot(params.KernelDir)
+	if err != nil {
+		return details, err
+	}
+	defer root.Close()
+	if err := copyModuleFiles(root, "out", params.OutputDir); err != nil {
 		return details, fmt.Errorf("failed copying module files: %w", err)
 	}
 
@@ -126,21 +131,63 @@ func (a android) build(params Params) (ImageDetails, error) {
 	return details, nil
 }
 
-func copyModuleFiles(srcDir, dstDir string) error {
-	err := filepath.WalkDir(srcDir,
-		func(path string, d fs.DirEntry, err error) error {
+const (
+	maxModuleFiles       = 4096
+	maxModuleTotalBytes  = 4 << 30 // 4 GiB cumulative copied .ko bytes
+	maxModuleWalkEntries = 500000
+)
+
+func copyModuleFiles(root *osutil.SandboxRoot, relDir, dstDir string) error {
+	return copyModuleFilesLimited(root, relDir, dstDir, maxModuleFiles, maxModuleTotalBytes)
+}
+
+func copyModuleFilesLimited(root *osutil.SandboxRoot, relDir, dstDir string,
+	maxFiles int, maxTotalBytes int64) error {
+	visited := 0
+	copiedFiles := 0
+	var totalBytes int64
+	err := root.WalkDir(relDir,
+		func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return fmt.Errorf("error walking out dir: %w", err)
 			}
+			visited++
+			if visited > maxModuleWalkEntries {
+				return fmt.Errorf("exceeded maximum walk entry count (%d)", maxModuleWalkEntries)
+			}
 			// Staging directories contain stripped module object files.
-			if strings.Contains(path, "staging") {
+			if strings.Contains(p, "staging") {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
 				return nil
 			}
-
-			if filepath.Ext(path) == ".ko" {
-				if err := osutil.CopyFile(path, filepath.Join(dstDir, d.Name())); err != nil {
-					return fmt.Errorf("error copying file: %w", err)
-				}
+			if !d.Type().IsRegular() || filepath.Ext(p) != ".ko" {
+				return nil
+			}
+			copiedFiles++
+			if copiedFiles > maxFiles {
+				return fmt.Errorf("module files exceed maximum count (%d)", maxFiles)
+			}
+			info, err := d.Info()
+			if err != nil {
+				return fmt.Errorf("error statting module file: %w", err)
+			}
+			if info.Size() < 0 || totalBytes+info.Size() > maxTotalBytes {
+				return fmt.Errorf("module files exceed maximum total size (%d bytes)", maxTotalBytes)
+			}
+			dst := filepath.Join(dstDir, d.Name())
+			if err := root.CopyFileTo(p, dst); err != nil {
+				return fmt.Errorf("error copying file: %w", err)
+			}
+			dstInfo, err := os.Stat(dst)
+			if err != nil {
+				return fmt.Errorf("error statting copied module file: %w", err)
+			}
+			totalBytes += max(info.Size(), dstInfo.Size())
+			if totalBytes > maxTotalBytes {
+				os.Remove(dst)
+				return fmt.Errorf("module files exceed maximum total size (%d bytes)", maxTotalBytes)
 			}
 			return nil
 		})
