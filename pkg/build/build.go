@@ -396,3 +396,14 @@ var fileRes = []*regexp.Regexp{
 	regexp.MustCompile(`^(?:ld: )?(([a-zA-Z0-9_\-/.]+?)\.o):`),
 	regexp.MustCompile(`; (([a-zA-Z0-9_\-/.]+?)\.o):`),
 }
+
+// sandboxStageTempDir returns the parent directory for temporary staging
+// directories mounted into osutil.Sandbox. On Linux this is always "/tmp"
+// rather than $TMPDIR, which may point to a path forbidden by bwrap (such as
+// /var/tmp) or a 0700 root-owned directory untraversable by the sandbox user.
+func sandboxStageTempDir() string {
+	if runtime.GOOS == targets.Linux {
+		return "/tmp"
+	}
+	return ""
+}
