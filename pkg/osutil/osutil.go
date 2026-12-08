@@ -38,11 +38,9 @@ func RunCmd(timeout time.Duration, dir, bin string, args ...string) ([]byte, err
 	return Run(timeout, cmd)
 }
 
-// ErrSandboxDisabled is returned by CheckSandbox on Linux if sandboxing is turned off rather
-// than broken: the process is not running as root or SYZ_DISABLE_SANDBOXING=yes is set.
-// In this case Sandbox leaves the commands unmodified.
-// Sandboxing is not implemented on other OSes: there CheckSandbox returns nil and
-// Sandbox leaves the commands unmodified as well.
+// ErrSandboxDisabled is returned by CheckSandbox if sandboxing is turned off or
+// unavailable on the current OS (non-Linux hosts, non-root execution, or
+// SYZ_DISABLE_SANDBOXING=yes). In this case Sandbox leaves the commands unmodified.
 var ErrSandboxDisabled = errors.New("sandboxing is disabled")
 
 // SandboxOption configures additional behavior for Sandbox.

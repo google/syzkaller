@@ -7,6 +7,7 @@ package osutil
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -46,9 +47,9 @@ func Sandbox(cmd *exec.Cmd, opts ...SandboxOption) error {
 	return nil
 }
 
-// CheckSandbox returns nil: sandboxing is not implemented on non-Linux hosts.
+// CheckSandbox returns ErrSandboxDisabled because sandboxing is only supported on Linux.
 func CheckSandbox() error {
-	return nil
+	return fmt.Errorf("%w (sandboxing is only supported on linux)", ErrSandboxDisabled)
 }
 
 func cmdArgs(cmd *exec.Cmd) []string {
