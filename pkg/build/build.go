@@ -118,6 +118,13 @@ func Image(params Params) (details ImageDetails, err error) {
 		return
 	}
 	if key := filepath.Join(params.OutputDir, "key"); osutil.IsExist(key) {
+		fi, err := os.Lstat(key)
+		if err != nil {
+			return details, fmt.Errorf("failed to stat %v: %w", key, err)
+		}
+		if !fi.Mode().IsRegular() {
+			return details, fmt.Errorf("key %v is not a regular file", key)
+		}
 		if err := os.Chmod(key, 0600); err != nil {
 			return details, fmt.Errorf("failed to chmod 0600 %v: %w", key, err)
 		}
