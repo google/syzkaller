@@ -5,12 +5,14 @@ package build
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/google/syzkaller/pkg/log"
 	"github.com/google/syzkaller/pkg/osutil"
+	"github.com/google/syzkaller/pkg/vcs"
 )
 
 type gvisor struct{}
@@ -20,25 +22,69 @@ func (gvisor gvisor) build(params Params) (ImageDetails, error) {
 		params.Compiler = "bazel"
 	}
 
+	roDirs := vcs.GitReadOnlyDirs(params.KernelDir)
 	// Bring down bazel daemon right away. We don't need it running and consuming memory.
-	defer osutil.RunCmd(10*time.Minute, params.KernelDir, params.Compiler, "shutdown")
+	defer func() {
+		shutdownCmd := osutil.Command(params.Compiler, "shutdown")
+		shutdownCmd.Dir = params.KernelDir
+		opts := []osutil.SandboxOption{osutil.SandboxMountRW(params.KernelDir)}
+		if len(roDirs) > 0 {
+			opts = append(opts, osutil.SandboxMountRO(roDirs...))
+		}
+		if err := osutil.Sandbox(shutdownCmd, opts...); err == nil {
+			_, _ = osutil.Run(10*time.Minute, shutdownCmd)
+		}
+	}()
 
 	config, err := parseGVisorConfig(params.Config)
 	if err != nil {
 		return ImageDetails{}, fmt.Errorf("cannot parse gVisor configuration: %w", err)
 	}
 
-	image := filepath.Join(params.OutputDir, "image")
+	stageDir, err := os.MkdirTemp(sandboxStageTempDir(), "syz-gvisor-stage-*")
+	if err != nil {
+		return ImageDetails{}, err
+	}
+	defer os.RemoveAll(stageDir)
+	if err := os.Chmod(stageDir, 0755); err != nil {
+		return ImageDetails{}, err
+	}
+	if err := osutil.SandboxChown(stageDir); err != nil {
+		return ImageDetails{}, err
+	}
+
+	stagedImage := filepath.Join(stageDir, "image")
 	cmd := osutil.Command("make", "copy",
 		"DOCKER_BUILD=0",
 		"BAZEL_OPTIONS=--verbose_failures",
 		fmt.Sprintf("TARGETS=%s", config.releaseTarget()),
-		fmt.Sprintf("DESTINATION=%s", image),
+		fmt.Sprintf("DESTINATION=%s", stagedImage),
 	)
 	cmd.Dir = params.KernelDir
 	log.Logf(0, "bazel copy: %v", cmd.Args)
-	_, err = osutil.Run(60*time.Minute, cmd)
-	return ImageDetails{}, err
+	opts := []osutil.SandboxOption{
+		osutil.SandboxAllowHTTPProxy(),
+		osutil.SandboxMountRW(params.KernelDir, stageDir),
+	}
+	if len(roDirs) > 0 {
+		opts = append(opts, osutil.SandboxMountRO(roDirs...))
+	}
+	if err := osutil.Sandbox(cmd, opts...); err != nil {
+		return ImageDetails{}, &InfraError{Title: fmt.Sprintf("failed to sandbox gvisor build: %v", err)}
+	}
+	if _, err := osutil.Run(60*time.Minute, cmd); err != nil {
+		return ImageDetails{}, BwrapInfraError(err)
+	}
+
+	stageRoot, err := osutil.OpenSandboxRoot(stageDir)
+	if err != nil {
+		return ImageDetails{}, err
+	}
+	defer stageRoot.Close()
+	if err := stageRoot.CopyFileTo("image", filepath.Join(params.OutputDir, "image")); err != nil {
+		return ImageDetails{}, err
+	}
+	return ImageDetails{}, nil
 }
 
 func (gvisor) clean(params Params) error {
