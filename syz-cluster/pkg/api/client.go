@@ -34,6 +34,14 @@ func (client Client) GetSeries(ctx context.Context, seriesID string) (*Series, e
 	return getJSON[Series](ctx, client.baseURL+"/series/"+seriesID)
 }
 
+type LatestSeriesVersionResp struct {
+	Version int `json:"version"`
+}
+
+func (client Client) GetLatestSeriesVersion(ctx context.Context, seriesID string) (*LatestSeriesVersionResp, error) {
+	return getJSON[LatestSeriesVersionResp](ctx, client.baseURL+"/series/"+seriesID+"/latest_version")
+}
+
 func (client Client) GetJob(ctx context.Context, jobID string) (*Job, error) {
 	return getJSON[Job](ctx, client.baseURL+"/jobs/"+jobID)
 }

@@ -49,6 +49,7 @@ func (c APIServer) Mux() *http.ServeMux {
 	mux.HandleFunc("/findings/previous", c.getPreviousFindings)
 	mux.HandleFunc("/findings/{finding_id}", c.getFinding)
 	mux.HandleFunc("/series/upload", c.uploadSeries)
+	mux.HandleFunc("/series/{series_id}/latest_version", c.getLatestSeriesVersion)
 	mux.HandleFunc("/series/{series_id}", c.getSeries)
 	mux.HandleFunc("/sessions/upload", c.uploadSession)
 	mux.HandleFunc("/sessions/{session_id}/series", c.getSessionSeries)
@@ -107,6 +108,18 @@ func (c APIServer) triageResult(w http.ResponseWriter, r *http.Request) {
 
 func (c APIServer) getSeries(w http.ResponseWriter, r *http.Request) {
 	resp, err := c.seriesService.GetSeries(r.Context(), r.PathValue("series_id"))
+	if errors.Is(err, service.ErrSeriesNotFound) {
+		http.Error(w, fmt.Sprint(err), http.StatusNotFound)
+		return
+	} else if err != nil {
+		http.Error(w, fmt.Sprint(err), http.StatusInternalServerError)
+		return
+	}
+	api.ReplyJSON(w, resp)
+}
+
+func (c APIServer) getLatestSeriesVersion(w http.ResponseWriter, r *http.Request) {
+	resp, err := c.seriesService.GetLatestVersion(r.Context(), r.PathValue("series_id"))
 	if errors.Is(err, service.ErrSeriesNotFound) {
 		http.Error(w, fmt.Sprint(err), http.StatusNotFound)
 		return
