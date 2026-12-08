@@ -38,4 +38,8 @@ func TestSandboxRootWriteFileOwner(t *testing.T) {
 	root, rootDir, _ := makeSandboxRoot(t)
 	require.NoError(t, root.WriteFile("file", []byte("data")))
 	assert.True(t, IsSandboxOwned(t, filepath.Join(rootDir, "file")))
+
+	require.NoError(t, root.MkdirAll(filepath.Join("nested", "dir")))
+	assert.True(t, IsSandboxOwned(t, filepath.Join(rootDir, "nested")))
+	assert.True(t, IsSandboxOwned(t, filepath.Join(rootDir, "nested", "dir")))
 }
