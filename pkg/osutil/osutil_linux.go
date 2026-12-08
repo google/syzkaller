@@ -94,9 +94,6 @@ func Sandbox(cmd *exec.Cmd, opts ...SandboxOption) error {
 	if cfg.allowHTTPProxy {
 		bwrapOpts = append(bwrapOpts, bwrap.WithHTTPProxy())
 	}
-	if cfg.hostNet {
-		bwrapOpts = append(bwrapOpts, bwrap.WithHostNet())
-	}
 	if len(cfg.readOnly) > 0 {
 		bwrapOpts = append(bwrapOpts, bwrap.WithReadOnly(cfg.readOnly...))
 	}

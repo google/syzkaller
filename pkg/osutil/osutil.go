@@ -51,7 +51,6 @@ type SandboxOption func(*sandboxConfig)
 type sandboxConfig struct {
 	allowNet       bool
 	allowHTTPProxy bool
-	hostNet        bool
 	readOnly       []string
 	readWrite      []string
 	env            []string
@@ -69,16 +68,6 @@ func SandboxAllowNet() SandboxOption {
 func SandboxAllowHTTPProxy() SandboxOption {
 	return func(c *sandboxConfig) {
 		c.allowHTTPProxy = true
-	}
-}
-
-// SandboxFuchsiaHostNet retains the host network namespace inside the sandbox (--share-net)
-// instead of isolating networking or routing through the filtered proxy.
-// Intended exclusively for Fuchsia tooling that cannot operate over the filtered proxy;
-// mutually exclusive with SandboxAllowNet.
-func SandboxFuchsiaHostNet() SandboxOption {
-	return func(c *sandboxConfig) {
-		c.hostNet = true
 	}
 }
 
@@ -112,19 +101,8 @@ func parseSandboxOptions(cmd *exec.Cmd, opts []SandboxOption) (sandboxConfig, er
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	netModes := 0
-	if cfg.allowNet {
-		netModes++
-	}
-	if cfg.allowHTTPProxy {
-		netModes++
-	}
-	if cfg.hostNet {
-		netModes++
-	}
-	if netModes > 1 {
-		return cfg, errors.New("osutil.Sandbox: SandboxAllowNet, SandboxAllowHTTPProxy, " +
-			"and SandboxFuchsiaHostNet are mutually exclusive")
+	if cfg.allowNet && cfg.allowHTTPProxy {
+		return cfg, errors.New("osutil.Sandbox: SandboxAllowNet and SandboxAllowHTTPProxy are mutually exclusive")
 	}
 	return cfg, nil
 }
