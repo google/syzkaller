@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/google/syzkaller/pkg/log"
@@ -25,12 +26,22 @@ import (
 )
 
 const (
-	handshakeTimeout   = 30 * time.Second
-	dialTimeout        = 10 * time.Second
-	defaultIdleTimeout = 5 * time.Minute
-	maxConnectLine     = 1024
-	maxConcurrentConns = 64
+	defaultHandshakeTimeout = 30 * time.Second
+	dialTimeout             = 10 * time.Second
+	defaultIdleTimeout      = 5 * time.Minute
+	maxConnectLine          = 1024
+	maxConcurrentConns      = 64
+
+	// RFC 1928 Section 6 SOCKS5 reply codes.
+	socks5ReplySucceeded         byte = 0x00
+	socks5ReplyGeneralFailure    byte = 0x01
+	socks5ReplyNotAllowed        byte = 0x02
+	socks5ReplyNetworkUnreach    byte = 0x03
+	socks5ReplyHostUnreachable   byte = 0x04
+	socks5ReplyConnectionRefused byte = 0x05
 )
+
+var errProxyDisallowed = errors.New("disallowed proxy target")
 
 var disallowedPrefixes = []netip.Prefix{
 	// RFC 1122 "this host on this network".
@@ -72,13 +83,21 @@ var disallowedPrefixes = []netip.Prefix{
 }
 
 type proxy struct {
-	sockPath    string
-	scriptPath  string
-	ln          net.Listener
-	cancel      context.CancelFunc
-	done        chan struct{}
-	idleTimeout time.Duration
-	dial        func(ctx context.Context, hostPort string) (net.Conn, error)
+	sockPath         string
+	scriptPath       string
+	ln               net.Listener
+	cancel           context.CancelFunc
+	done             chan struct{}
+	handshakeTimeout time.Duration
+	idleTimeout      time.Duration
+	dial             func(ctx context.Context, hostPort string) (net.Conn, error)
+}
+
+func (p *proxy) handshakeTimeoutOrDefault() time.Duration {
+	if p.handshakeTimeout > 0 {
+		return p.handshakeTimeout
+	}
+	return defaultHandshakeTimeout
 }
 
 // startDefaultProxy starts a process-wide Unix-socket proxy owned by the sandbox user.
@@ -165,13 +184,14 @@ exec socat -t 86400 'SYSTEM:printenv SYZ_PROXY_HDR && exec cat!!STDOUT,shut-clos
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &proxy{
-		sockPath:    sockPath,
-		scriptPath:  scriptPath,
-		ln:          ln,
-		cancel:      cancel,
-		done:        make(chan struct{}),
-		idleTimeout: defaultIdleTimeout,
-		dial:        dial,
+		sockPath:         sockPath,
+		scriptPath:       scriptPath,
+		ln:               ln,
+		cancel:           cancel,
+		done:             make(chan struct{}),
+		handshakeTimeout: defaultHandshakeTimeout,
+		idleTimeout:      defaultIdleTimeout,
+		dial:             dial,
 	}
 	go p.serve(ctx)
 	return p, nil
@@ -214,7 +234,8 @@ func (p *proxy) handleConn(ctx context.Context, client net.Conn) {
 	})
 	defer stopClient()
 
-	handshakeDeadline := time.Now().Add(handshakeTimeout)
+	hsTimeout := p.handshakeTimeoutOrDefault()
+	handshakeDeadline := time.Now().Add(hsTimeout)
 	_ = client.SetDeadline(handshakeDeadline)
 	br := bufio.NewReaderSize(client, maxConnectLine)
 	first, err := br.Peek(1)
@@ -241,10 +262,16 @@ func (p *proxy) handleConn(ctx context.Context, client net.Conn) {
 	targetConn, err := p.dial(dialCtx, hostPort)
 	cancel()
 	if err != nil {
-		log.Logf(1, "bwrap proxy: blocked %q: %v", hostPort, err)
+		if errors.Is(err, errProxyDisallowed) {
+			log.Logf(1, "bwrap proxy: blocked %q: %v", hostPort, err)
+		} else {
+			log.Logf(1, "bwrap proxy: dial %q failed: %v", hostPort, err)
+		}
 		if isSocks5 {
-			// SOCKS5 reply 0x02: connection not allowed by ruleset.
-			_, _ = client.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			// p.dial may have consumed all of handshakeDeadline; grant a fresh write
+			// window so the SOCKS5 error reply is actually delivered to the client.
+			_ = client.SetWriteDeadline(time.Now().Add(hsTimeout))
+			_, _ = client.Write([]byte{0x05, socks5ReplyCode(err), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		}
 		return
 	}
@@ -256,8 +283,8 @@ func (p *proxy) handleConn(ctx context.Context, client net.Conn) {
 	defer stopTarget()
 
 	if isSocks5 {
-		// SOCKS5 reply 0x00: succeeded.
-		if _, err := client.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
+		_ = client.SetWriteDeadline(time.Now().Add(hsTimeout))
+		if _, err := client.Write([]byte{0x05, socks5ReplySucceeded, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
 			return
 		}
 	}
@@ -365,14 +392,21 @@ func readSocks5Request(w io.Writer, r io.Reader) (string, error) {
 func checkProxyAddress(ctx context.Context, hostPort string) ([]net.IP, string, error) {
 	host, portStr, err := net.SplitHostPort(hostPort)
 	if err != nil {
-		return nil, "", fmt.Errorf("invalid proxy target %q: %w", hostPort, err)
+		return nil, "", fmt.Errorf("%w %q: %w", errProxyDisallowed, hostPort, err)
 	}
 	if port, err := strconv.Atoi(portStr); err != nil || (port != 80 && port != 443 && port != 9418) {
-		return nil, "", fmt.Errorf("disallowed proxy port %q", portStr)
+		return nil, "", fmt.Errorf("%w: disallowed proxy port %q", errProxyDisallowed, portStr)
 	}
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil || len(addrs) == 0 {
+	if err != nil {
 		return nil, "", fmt.Errorf("failed to resolve %q: %w", host, err)
+	}
+	if len(addrs) == 0 {
+		return nil, "", fmt.Errorf("failed to resolve %q: %w", host, &net.DNSError{
+			Err:        "no such host",
+			Name:       host,
+			IsNotFound: true,
+		})
 	}
 	ips := make([]net.IP, 0, len(addrs))
 	for _, addr := range addrs {
@@ -387,18 +421,41 @@ func checkProxyAddress(ctx context.Context, hostPort string) ([]net.IP, string, 
 func checkProxyIP(ip net.IP) error {
 	addr, ok := netip.AddrFromSlice(ip)
 	if !ok {
-		return fmt.Errorf("invalid proxy IP %v", ip)
+		return fmt.Errorf("%w: invalid proxy IP %v", errProxyDisallowed, ip)
 	}
 	addr = addr.Unmap()
 	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLinkLocalUnicast() {
-		return fmt.Errorf("disallowed proxy IP %v", ip)
+		return fmt.Errorf("%w: disallowed proxy IP %v", errProxyDisallowed, ip)
 	}
 	for _, prefix := range disallowedPrefixes {
 		if prefix.Contains(addr) {
-			return fmt.Errorf("disallowed proxy IP %v", ip)
+			return fmt.Errorf("%w: disallowed proxy IP %v", errProxyDisallowed, ip)
 		}
 	}
 	return nil
+}
+
+func socks5ReplyCode(err error) byte {
+	switch {
+	case errors.Is(err, errProxyDisallowed):
+		return socks5ReplyNotAllowed
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return socks5ReplyConnectionRefused
+	case errors.Is(err, syscall.ENETUNREACH):
+		return socks5ReplyNetworkUnreach
+	case errors.Is(err, syscall.EHOSTUNREACH),
+		errors.Is(err, syscall.EHOSTDOWN),
+		errors.Is(err, syscall.ETIMEDOUT),
+		errors.Is(err, context.DeadlineExceeded):
+		return socks5ReplyHostUnreachable
+	}
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return socks5ReplyHostUnreachable
+	}
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+		return socks5ReplyHostUnreachable
+	}
+	return socks5ReplyGeneralFailure
 }
 
 func dialProxy(ctx context.Context, hostPort string) (net.Conn, error) {
