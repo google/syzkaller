@@ -393,6 +393,20 @@ baz
 			Args:    "",
 		},
 	},
+	{
+		body: `#syz's report`,
+		cmd:  nil,
+	},
+	{
+		body: `#syz2 test`,
+		cmd:  nil,
+	},
+	{
+		body: `#syz
+Thanks
+`,
+		cmd: nil,
+	},
 }
 
 type ParseTest struct {

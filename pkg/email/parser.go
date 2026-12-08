@@ -338,7 +338,7 @@ func extractCommands(body string) []*SingleCommand {
 
 const commandPrefix = "#syz"
 
-var commandStartRe = regexp.MustCompile(`(?:^|\n)(` + regexp.QuoteMeta(commandPrefix) + `[ \t-:])`)
+var commandStartRe = regexp.MustCompile(`(?:^|\n)(` + regexp.QuoteMeta(commandPrefix) + `[ \t:-])`)
 
 // extractCommand extracts command to syzbot from email body.
 // Commands are of the following form:
