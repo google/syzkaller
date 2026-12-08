@@ -4,13 +4,10 @@
 package vcs
 
 import (
-	"fmt"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
-	"github.com/google/syzkaller/pkg/debugtracer"
 	"github.com/google/syzkaller/pkg/osutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -334,100 +331,6 @@ Comment out an assertion that's now bogus and add a comment.
 		cc:     []string{userEmail},
 		tags:   []string{"3e3c7cfa8093f8de047e"},
 	},
-}
-
-func TestBisect(t *testing.T) {
-	t.Parallel()
-	repoDir := t.TempDir()
-	repo := MakeTestRepo(t, repoDir)
-	var commits []string
-	for i := range 5 {
-		repo.CommitChange(fmt.Sprintf("commit %v", i))
-		com, err := repo.repo.Commit(HEAD)
-		if err != nil {
-			t.Fatal(err)
-		}
-		commits = append(commits, com.Hash)
-		t.Logf("%v %v", com.Hash, com.Title)
-	}
-	type predFunc func() (BisectResult, error)
-	type Test struct {
-		pred   predFunc
-		result []string
-	}
-	makePred := func(res1, res2, res3 BisectResult) predFunc {
-		return func() (BisectResult, error) {
-			current, err := repo.repo.Commit(HEAD)
-			if err != nil {
-				t.Fatal(err)
-			}
-			switch current.Hash {
-			case commits[1]:
-				return res1, nil
-			case commits[2]:
-				return res2, nil
-			case commits[3]:
-				return res3, nil
-			default:
-				return 0, fmt.Errorf("unknown commit %v", current.Hash)
-			}
-		}
-	}
-	tests := []Test{
-		{
-			// All are bad.
-			func() (BisectResult, error) {
-				return BisectBad, nil
-			},
-			[]string{commits[1]},
-		},
-		{
-			// All are good.
-			func() (BisectResult, error) {
-				return BisectGood, nil
-			},
-			[]string{commits[4]},
-		},
-		{
-			// All are skipped.
-			func() (BisectResult, error) {
-				return BisectSkip, nil
-			},
-			[]string{commits[1], commits[2], commits[3], commits[4]},
-		},
-		{
-			// Some are skipped.
-			makePred(BisectSkip, BisectSkip, BisectGood),
-			[]string{commits[4]},
-		},
-		{
-			// Some are skipped.
-			makePred(BisectGood, BisectSkip, BisectBad),
-			[]string{commits[2], commits[3]},
-		},
-		{
-			// Some are skipped.
-			makePred(BisectSkip, BisectSkip, BisectGood),
-			[]string{commits[4]},
-		},
-	}
-	for i, test := range tests {
-		t.Logf("TEST %v", i)
-		result, err := repo.repo.Bisect(commits[4], commits[0], &debugtracer.TestTracer{T: t}, test.pred)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		for _, com := range result {
-			got = append(got, com.Hash)
-		}
-		slices.Sort(got) // git result order is non-deterministic (wat)
-		slices.Sort(test.result)
-		if !assert.Equal(t, test.result, got) {
-			t.Logf("result: %+v", got)
-			t.FailNow()
-		}
-	}
 }
 
 func TestAddLocalRepo(t *testing.T) {

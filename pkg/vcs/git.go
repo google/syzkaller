@@ -6,6 +6,7 @@ package vcs
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,11 +42,10 @@ func newGitRepo(dir string, ignoreCC map[string]bool, opts []RepoOpt) *gitRepo {
 	}
 	return &gitRepo{
 		Git: &Git{
-			Dir:          dir,
-			Sandbox:      !cfg.dontSandbox,
-			ReadOnlyDirs: cfg.readOnlyDirs,
-			precious:     cfg.precious,
-			ignoreCC:     ignoreCC,
+			Dir:      dir,
+			Sandbox:  !cfg.dontSandbox,
+			precious: cfg.precious,
+			ignoreCC: ignoreCC,
 		},
 	}
 }
@@ -555,82 +555,7 @@ func (git *gitRepo) ExtractFixTagsFromCommits(baseCommit, emailStr string) ([]*C
 	return git.fetchCommits(since, baseCommit, user, domain, []string{grep}, false)
 }
 
-func (git *gitRepo) Bisect(bad, good string, dt debugtracer.DebugTracer, pred func() (BisectResult,
-	error)) ([]*Commit, error) {
-	git.Reset()
-	firstBad, err := git.Commit(bad)
-	if err != nil {
-		return nil, err
-	}
-	output, err := git.Run("bisect", "start", bad, good)
-	if err != nil {
-		return nil, err
-	}
-	defer git.Reset()
-	dt.Logf("# git bisect start %v %v\n%s", bad, good, output)
-	current, err := git.Commit(HEAD)
-	if err != nil {
-		return nil, err
-	}
-	var bisectTerms = [...]string{
-		BisectBad:  "bad",
-		BisectGood: "good",
-		BisectSkip: "skip",
-	}
-	for {
-		res, err := pred()
-		// Linux EnvForCommit may cherry-pick some fixes, reset these before the next step.
-		git.Run("reset", "--hard")
-		if err != nil {
-			return nil, err
-		}
-		if res == BisectBad {
-			firstBad = current
-		}
-		output, err = git.Run("bisect", bisectTerms[res])
-		dt.Logf("# git bisect %v %v\n%s", bisectTerms[res], current.Hash, output)
-		if err != nil {
-			if bytes.Contains(output, []byte("There are only 'skip'ped commits left to test")) {
-				return git.bisectInconclusive(output)
-			}
-			return nil, err
-		}
-		next, err := git.Commit(HEAD)
-		if err != nil {
-			return nil, err
-		}
-		if current.Hash == next.Hash {
-			return []*Commit{firstBad}, nil
-		}
-		current = next
-	}
-}
-
 var gitFullHashRe = regexp.MustCompile("[a-f0-9]{40}")
-
-func (git *gitRepo) bisectInconclusive(output []byte) ([]*Commit, error) {
-	// For inconclusive bisection git prints the following message:
-	//
-	//	There are only 'skip'ped commits left to test.
-	//	The first bad commit could be any of:
-	//	1f43f400a2cbb02f3d34de8fe30075c070254816
-	//	4d96e13ee9cd1f7f801e8c7f4b12f09d1da4a5d8
-	//	5cd856a5ef9aa189df757c322be34ad735a5b17f
-	//	We cannot bisect more!
-	//
-	// For conclusive bisection:
-	//
-	//	7c3850adbcccc2c6c9e7ab23a7dcbc4926ee5b96 is the first bad commit
-	var commits []*Commit
-	for _, hash := range gitFullHashRe.FindAll(output, -1) {
-		com, err := git.Commit(string(hash))
-		if err != nil {
-			return nil, err
-		}
-		commits = append(commits, com)
-	}
-	return commits, nil
-}
 
 func (git *gitRepo) ReleaseTag(commit string) (string, error) {
 	tags, err := git.previousReleaseTags(commit, true, true, true)
@@ -675,9 +600,33 @@ func (git *gitRepo) previousReleaseTags(commit string, self, onlyTop, includeRC 
 	return tags, nil
 }
 
-func (git *gitRepo) IsRelease(commit string) (bool, error) {
-	tags, err := git.commitReleaseTags(commit, false)
-	return len(tags) != 0, err
+func gitParseReleaseTags(output []byte, includeRC bool) []string {
+	var tags []string
+	for tag := range bytes.SplitSeq(output, []byte{'\n'}) {
+		if gitReleaseTagToInt(string(tag), includeRC) != 0 {
+			tags = append(tags, string(tag))
+		}
+	}
+	slices.SortFunc(tags, func(a, b string) int {
+		return cmp.Compare(gitReleaseTagToInt(b, includeRC), gitReleaseTagToInt(a, includeRC))
+	})
+	return tags
+}
+
+func gitReleaseTagToInt(tag string, includeRC bool) uint64 {
+	v1, v2, rc, v3 := ParseReleaseTag(tag)
+	if v1 < 0 {
+		return 0
+	}
+	v3 = max(v3, 0)
+	if rc >= 0 {
+		if !includeRC {
+			return 0
+		}
+	} else {
+		rc = 999
+	}
+	return uint64(v1)*1e9 + uint64(v2)*1e6 + uint64(v3)*1e3 + uint64(rc)
 }
 
 func (git *gitRepo) IsReleaseOrRC(commit string) (bool, error) {
