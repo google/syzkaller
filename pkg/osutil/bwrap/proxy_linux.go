@@ -45,6 +45,10 @@ var disallowedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("192.0.2.0/24"),
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
+	// RFC 7535 AS112-v4, RFC 7450 AMT, RFC 7534 Direct Delegation AS112.
+	netip.MustParsePrefix("192.31.196.0/24"),
+	netip.MustParsePrefix("192.52.193.0/24"),
+	netip.MustParsePrefix("192.175.48.0/24"),
 	// RFC 7526 deprecated 6to4 relay anycast.
 	netip.MustParsePrefix("192.88.99.0/24"),
 	// RFC 2544 benchmarking.
@@ -56,20 +60,44 @@ var disallowedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),
 	// RFC 4291 deprecated IPv4-compatible IPv6 addresses.
 	netip.MustParsePrefix("::/96"),
+	// RFC 2765 SIIT IPv4-translated addresses.
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
 	// RFC 6052 / RFC 8215 NAT64 prefixes.
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
+	// RFC 6666 discard-only address block.
+	netip.MustParsePrefix("100::/64"),
 	// RFC 4380 Teredo tunneling.
 	netip.MustParsePrefix("2001::/32"),
-	// RFC 3849 IPv6 documentation.
+	// RFC 7723 / RFC 8155 PCP and TURN anycast.
+	netip.MustParsePrefix("2001:1::1/128"),
+	netip.MustParsePrefix("2001:1::2/128"),
+	// RFC 5180 IPv6 benchmarking.
+	netip.MustParsePrefix("2001:2::/48"),
+	// RFC 7450 AMT, RFC 7535 AS112-v6.
+	netip.MustParsePrefix("2001:3::/32"),
+	netip.MustParsePrefix("2001:4:112::/48"),
+	// RFC 4843 ORCHID, RFC 7343 ORCHIDv2, RFC 9374 Drone Remote ID.
+	netip.MustParsePrefix("2001:10::/28"),
+	netip.MustParsePrefix("2001:20::/28"),
+	netip.MustParsePrefix("2001:30::/28"),
+	// RFC 3849 / RFC 9637 IPv6 documentation.
 	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("3fff::/20"),
 	// RFC 3056 6to4 tunneling.
 	netip.MustParsePrefix("2002::/16"),
+	// RFC 9602 Segment Routing (SRv6) SIDs.
+	netip.MustParsePrefix("5f00::/16"),
 	netip.MustParsePrefix("2600:2d00:2:1000::/64"),
 	netip.MustParsePrefix("2600:2d00:2:2000::/64"),
 	// RFC 3879 deprecated IPv6 site-local unicast.
 	netip.MustParsePrefix("fec0::/10"),
 }
+
+var (
+	proxyDirMu     sync.RWMutex
+	activeProxyDir string
+)
 
 type proxy struct {
 	sockPath    string
@@ -110,6 +138,9 @@ var startDefaultProxy = sync.OnceValues(func() (p *proxy, err error) {
 	if err = os.Chown(p.sockPath, int(creds.uid), int(creds.gid)); err != nil {
 		return nil, err
 	}
+	proxyDirMu.Lock()
+	activeProxyDir = dir
+	proxyDirMu.Unlock()
 	return p, nil
 })
 
@@ -147,11 +178,22 @@ if [ ! -S "$sock" ]; then
 	sock=%q
 fi
 host="$1"
+port="$2"
+case "$host" in
+	""|*[!A-Za-z0-9.:_\[\]-]*)
+		exit 1
+		;;
+esac
+case "$port" in
+	""|*[!0-9]*)
+		exit 1
+		;;
+esac
 case "$host" in
 	'['*']') ;;
 	*:*) host="[$host]" ;;
 esac
-export SYZ_PROXY_HDR="CONNECT $host:$2"
+export SYZ_PROXY_HDR="CONNECT $host:$port"
 # -t 86400 (1 day): socat defaults to -t 0.5, waiting only 0.5s after EOF on stdin before
 # tearing down the socket. Git protocol v2 closes its write side right after sending the
 # fetch request, so socat must keep proxy->git open to receive the pack. Actual timeouts

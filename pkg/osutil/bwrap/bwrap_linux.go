@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -25,6 +27,8 @@ const (
 	sandboxHome      = "/home/syzkaller"
 	tmpfsSizeLarge   = int64(8) << 30 // 8 GiB (/tmp and HOME, e.g. for Bazel caches and build temporaries)
 	tmpfsSizeDefault = 64 << 20       // 64 MiB
+	maxSandboxNproc  = 8192
+	maxSandboxFsize  = 32 << 30 // 32 GiB
 )
 
 type sandboxCreds struct {
@@ -105,7 +109,9 @@ var bwrapSystemMounts = []string{
 	"/etc/ld.so.conf",
 	"/etc/ld.so.conf.d",
 	// TLS roots and system-wide git config (e.g. safe.directory).
-	"/etc/ssl",
+	// Mount only certs and openssl.cnf rather than all of /etc/ssl (which may contain /etc/ssl/private).
+	"/etc/ssl/certs",
+	"/etc/ssl/openssl.cnf",
 	"/etc/ca-certificates",
 	"/etc/gitconfig",
 	// DNS/NSS config and UID/GID tables (/etc/shadow is omitted; git, python, and id
@@ -143,6 +149,13 @@ var (
 			return "", fmt.Errorf("bwrap not found: %w", err)
 		}
 		return path, nil
+	})
+	lookupPrlimit = sync.OnceValue(func() string {
+		path, err := exec.LookPath("prlimit")
+		if err != nil {
+			return ""
+		}
+		return path
 	})
 	checkAvailable = sync.OnceValue(func() error {
 		// Pass a nested /tmp path so Wrap also exercises --dir and --chmod from bwrapBindArgs,
@@ -188,6 +201,7 @@ var (
 		"/run",
 		"/etc",
 		"/boot",
+		"/root",
 		"/var/tmp",
 	}
 	// Special tmpfs mounts created by Wrap whose parent directories (/var, /home)
@@ -222,6 +236,9 @@ func Available() error {
 func Wrap(cmd *exec.Cmd, opts ...Option) error {
 	if len(cmd.Env) > 0 {
 		return errors.New("bwrap: cmd.Env must not be set; use WithEnv")
+	}
+	if len(cmd.ExtraFiles) > 0 {
+		return errors.New("bwrap: cmd.ExtraFiles must not be set")
 	}
 	var cfg config
 	for _, opt := range opts {
@@ -317,7 +334,11 @@ func Wrap(cmd *exec.Cmd, opts ...Option) error {
 	}
 	// Lock the ephemeral root tmpfs itself read-only (non-recursively) after all
 	// mountpoints and --dir targets have been created so writes cannot hit /.
-	args = append(args, "--remount-ro", "/", "--", execPath)
+	args = append(args, "--remount-ro", "/", "--")
+	if prlimitArgs := bwrapPrlimitArgs(); len(prlimitArgs) > 0 {
+		args = append(args, prlimitArgs...)
+	}
+	args = append(args, execPath)
 	args = append(args, origArgs[1:]...)
 	cmd.Path = bwrapPath
 	cmd.Args = args
@@ -458,6 +479,7 @@ func bwrapMountArgs(mounts map[string]bool) ([]string, error) {
 	for _, p := range paths {
 		if p == "/" || p == "/tmp" || p == sandboxHome ||
 			isUnderAny(p, bwrapForbiddenMounts) ||
+			isProxyMountPath(p) ||
 			isAncestorOfAny(p, bwrapShadowedMounts) {
 			return nil, fmt.Errorf("bwrap: refusing to mount %q", p)
 		}
@@ -524,4 +546,43 @@ func isAncestorOfAny(p string, targets []string) bool {
 
 func isUnderSystemMounts(p string) bool {
 	return isUnderAny(filepath.Clean(p), bwrapSystemMounts)
+}
+
+func isProxyMountPath(p string) bool {
+	if strings.HasPrefix(p, "/tmp/syzkaller-proxy-") {
+		return true
+	}
+	proxyDirMu.RLock()
+	dir := activeProxyDir
+	proxyDirMu.RUnlock()
+	return dir != "" && (p == dir || strings.HasPrefix(p, dir+"/"))
+}
+
+// bwrapPrlimitArgs returns optional prlimit prefix arguments that enforce baseline
+// resource limits (RLIMIT_CORE=0, bounded RLIMIT_NPROC and RLIMIT_FSIZE) without
+// exceeding current hard limits.
+func bwrapPrlimitArgs() []string {
+	prlimitPath := lookupPrlimit()
+	if prlimitPath == "" {
+		return nil
+	}
+	args := []string{prlimitPath, "--core=0"}
+	if lim := cappedRlimit(unix.RLIMIT_NPROC, maxSandboxNproc); lim > 0 {
+		args = append(args, fmt.Sprintf("--nproc=%d", lim))
+	}
+	if lim := cappedRlimit(unix.RLIMIT_FSIZE, maxSandboxFsize); lim > 0 {
+		args = append(args, fmt.Sprintf("--fsize=%d", lim))
+	}
+	return append(args, "--")
+}
+
+func cappedRlimit(resource int, desired uint64) uint64 {
+	var rl unix.Rlimit
+	if err := unix.Getrlimit(resource, &rl); err != nil {
+		return 0
+	}
+	if rl.Max != unix.RLIM_INFINITY && rl.Max < desired {
+		return rl.Max
+	}
+	return desired
 }
