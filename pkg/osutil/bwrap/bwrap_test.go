@@ -61,6 +61,20 @@ func TestCheckProxyAddress(t *testing.T) {
 		"198.18.0.1:80",
 		"240.0.0.1:80",
 		"[::127.0.0.1]:80",
+		"[::ffff:0:127.0.0.1]:80",
+		"[100::1]:80",
+		"192.31.196.1:80",
+		"192.52.193.1:80",
+		"192.175.48.1:80",
+		"[2001:1::1]:443",
+		"[2001:2::1]:443",
+		"[2001:3::1]:443",
+		"[2001:4:112::1]:443",
+		"[2001:10::1]:443",
+		"[2001:20::1]:443",
+		"[2001:30::1]:443",
+		"[3fff::1]:443",
+		"[5f00::1]:443",
 		"[64:ff9b::7f00:1]:80",
 		"[64:ff9b:1::1]:80",
 		"[2001::1]:443",
@@ -1007,14 +1021,14 @@ func TestWrapPaths(t *testing.T) {
 	require.NoError(t, os.Symlink("/var", varLink))
 	for _, badDir := range []string{
 		"/", "/tmp", "/var", "/var/tmp", "/var/tmp/sub", "/home", "/home/syzkaller",
-		"/etc", etcLink, homeLink, varLink,
+		"/etc", "/root", etcLink, homeLink, varLink,
 	} {
 		bad := exec.Command("true")
 		bad.Dir = badDir
 		assert.Error(t, Wrap(bad), "expected cmd.Dir=%q to be rejected", badDir)
 	}
 	for _, badRO := range []string{
-		"/var", "/var/tmp", "/home", "/home/syzkaller",
+		"/var", "/var/tmp", "/home", "/home/syzkaller", "/root",
 		etcLink, filepath.Join(etcLink, "passwd"), homeLink, varLink,
 	} {
 		bad := exec.Command("true")
@@ -1064,6 +1078,61 @@ func TestWrapPaths(t *testing.T) {
 	out, err = roWorkCmd.CombinedOutput()
 	require.Error(t, err, "cmd.Dir must be read-only by default: %s", out)
 	assert.NoFileExists(t, filepath.Join(workDir, "should-fail"))
+}
+
+func TestWrapHardening(t *testing.T) {
+	uid, gid := requireBwrap(t)
+	workDir, err := os.MkdirTemp("", "bwrap-test-*")
+	require.NoError(t, err)
+	defer os.RemoveAll(workDir)
+	require.NoError(t, os.Chmod(workDir, 0755))
+	require.NoError(t, os.Chown(workDir, int(uid), int(gid)))
+
+	// ExtraFiles must be rejected to prevent leaking host file descriptors.
+	rPipe, wPipe, err := os.Pipe()
+	require.NoError(t, err)
+	defer rPipe.Close()
+	defer wPipe.Close()
+	extraFDCmd := exec.Command("true")
+	extraFDCmd.Dir = workDir
+	extraFDCmd.ExtraFiles = []*os.File{rPipe}
+	assert.Error(t, Wrap(extraFDCmd))
+
+	// Proxy directories must not be mountable into sandboxes.
+	proxyMountDir, err := os.MkdirTemp("/tmp", "syzkaller-proxy-test-*")
+	require.NoError(t, err)
+	defer os.RemoveAll(proxyMountDir)
+	proxyMountCmd := exec.Command("true")
+	proxyMountCmd.Dir = workDir
+	assert.Error(t, Wrap(proxyMountCmd, WithReadOnly(proxyMountDir)))
+
+	// /etc/ssl/private must not be exposed inside the sandbox.
+	sslCmd := exec.Command("sh", "-c", "test ! -e /etc/ssl/private")
+	sslCmd.Dir = workDir
+	require.NoError(t, Wrap(sslCmd))
+	out, err := sslCmd.CombinedOutput()
+	require.NoError(t, err, "output: %s", out)
+}
+
+func TestGitProxyScriptRejectsInvalidArgs(t *testing.T) {
+	p, err := newProxy(t.TempDir(), dialProxy)
+	require.NoError(t, err)
+	defer p.Close()
+
+	badCases := [][2]string{
+		{"", "9418"},
+		{"example.com", ""},
+		{"example.com\r\nCONNECT evil:80", "9418"},
+		{"example.com\nfoo", "9418"},
+		{"example.com foo", "9418"},
+		{"example.com", "9418\r\n"},
+		{"example.com", "abc"},
+	}
+	for _, tc := range badCases {
+		cmd := exec.Command(p.scriptPath, tc[0], tc[1])
+		err := cmd.Run()
+		assert.Error(t, err, "expected git-proxy.sh(%q, %q) to fail", tc[0], tc[1])
+	}
 }
 
 func requireBwrap(t *testing.T) (uint32, uint32) {

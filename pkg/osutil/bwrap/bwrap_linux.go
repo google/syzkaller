@@ -105,7 +105,9 @@ var bwrapSystemMounts = []string{
 	"/etc/ld.so.conf",
 	"/etc/ld.so.conf.d",
 	// TLS roots and system-wide git config (e.g. safe.directory).
-	"/etc/ssl",
+	// Mount only certs and openssl.cnf rather than all of /etc/ssl (which may contain /etc/ssl/private).
+	"/etc/ssl/certs",
+	"/etc/ssl/openssl.cnf",
 	"/etc/ca-certificates",
 	"/etc/gitconfig",
 	// DNS/NSS config and UID/GID tables (/etc/shadow is omitted; git, python, and id
@@ -188,6 +190,7 @@ var (
 		"/run",
 		"/etc",
 		"/boot",
+		"/root",
 		"/var/tmp",
 	}
 	// Special tmpfs mounts created by Wrap whose parent directories (/var, /home)
@@ -222,6 +225,9 @@ func Available() error {
 func Wrap(cmd *exec.Cmd, opts ...Option) error {
 	if len(cmd.Env) > 0 {
 		return errors.New("bwrap: cmd.Env must not be set; use WithEnv")
+	}
+	if len(cmd.ExtraFiles) > 0 {
+		return errors.New("bwrap: cmd.ExtraFiles must not be set")
 	}
 	var cfg config
 	for _, opt := range opts {
@@ -458,6 +464,7 @@ func bwrapMountArgs(mounts map[string]bool) ([]string, error) {
 	for _, p := range paths {
 		if p == "/" || p == "/tmp" || p == sandboxHome ||
 			isUnderAny(p, bwrapForbiddenMounts) ||
+			isProxyMountPath(p) ||
 			isAncestorOfAny(p, bwrapShadowedMounts) {
 			return nil, fmt.Errorf("bwrap: refusing to mount %q", p)
 		}
@@ -524,4 +531,8 @@ func isAncestorOfAny(p string, targets []string) bool {
 
 func isUnderSystemMounts(p string) bool {
 	return isUnderAny(filepath.Clean(p), bwrapSystemMounts)
+}
+
+func isProxyMountPath(p string) bool {
+	return strings.HasPrefix(p, "/tmp/syzkaller-proxy-")
 }
