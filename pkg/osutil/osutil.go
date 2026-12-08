@@ -49,17 +49,26 @@ var ErrSandboxDisabled = errors.New("sandboxing is disabled")
 type SandboxOption func(*sandboxConfig)
 
 type sandboxConfig struct {
-	allowNet  bool
-	hostNet   bool
-	readOnly  []string
-	readWrite []string
-	env       []string
+	allowNet       bool
+	allowHTTPProxy bool
+	hostNet        bool
+	readOnly       []string
+	readWrite      []string
+	env            []string
 }
 
-// SandboxAllowNet enables outbound HTTP/HTTPS/git access via the filtered network proxy.
+// SandboxAllowNet enables outbound HTTP/HTTPS/git access via the filtered SOCKS5 proxy.
 func SandboxAllowNet() SandboxOption {
 	return func(c *sandboxConfig) {
 		c.allowNet = true
+	}
+}
+
+// SandboxAllowHTTPProxy enables outbound HTTP/HTTPS/git access via a filtered HTTP/HTTPS
+// forward proxy inside an isolated network namespace.
+func SandboxAllowHTTPProxy() SandboxOption {
+	return func(c *sandboxConfig) {
+		c.allowHTTPProxy = true
 	}
 }
 
@@ -103,8 +112,19 @@ func parseSandboxOptions(cmd *exec.Cmd, opts []SandboxOption) (sandboxConfig, er
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	if cfg.allowNet && cfg.hostNet {
-		return cfg, errors.New("osutil.Sandbox: SandboxAllowNet and SandboxFuchsiaHostNet are mutually exclusive")
+	netModes := 0
+	if cfg.allowNet {
+		netModes++
+	}
+	if cfg.allowHTTPProxy {
+		netModes++
+	}
+	if cfg.hostNet {
+		netModes++
+	}
+	if netModes > 1 {
+		return cfg, errors.New("osutil.Sandbox: SandboxAllowNet, SandboxAllowHTTPProxy, " +
+			"and SandboxFuchsiaHostNet are mutually exclusive")
 	}
 	return cfg, nil
 }
@@ -154,6 +174,7 @@ func (b *limitedBuffer) Bytes() []byte {
 // Run runs cmd with the specified timeout.
 // Returns combined output. If the command fails, err includes output.
 func Run(timeout time.Duration, cmd *exec.Cmd) ([]byte, error) {
+	defer cleanupSandbox(cmd)
 	output := &limitedBuffer{limit: maxRunOutputSize}
 	if cmd.Stdout == nil {
 		cmd.Stdout = output

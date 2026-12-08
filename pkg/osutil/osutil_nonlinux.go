@@ -76,6 +76,9 @@ func IsSandboxOwned(t *testing.T, path string) bool {
 	return false
 }
 
+func cleanupSandbox(cmd *exec.Cmd) {
+}
+
 func setPdeathsig(cmd *exec.Cmd, hardKill bool) {
 }
 
