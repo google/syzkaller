@@ -13,15 +13,19 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/syzkaller/pkg/osutil"
 	"github.com/google/syzkaller/sys/targets"
 )
 
+const defaultAddr2LineTimeout = 30 * time.Second
+
 type addr2Line struct {
 	target   *targets.Target
 	subprocs map[string]*subprocess
 	interner Interner
+	timeout  time.Duration
 }
 
 type subprocess struct {
@@ -37,15 +41,35 @@ func (s *addr2Line) Symbolize(bin string, pcs ...uint64) ([]Frame, error) {
 	if err != nil {
 		return nil, err
 	}
-	return symbolize(&s.interner, sub.input, sub.scanner, pcs)
+	timeout := s.timeout
+	if timeout <= 0 {
+		timeout = defaultAddr2LineTimeout
+	}
+	frames, err := symbolizeWithTimeout(&s.interner, sub.input, sub.scanner, pcs, timeout, func() {
+		s.closeSubprocess(bin)
+	})
+	if err != nil {
+		s.closeSubprocess(bin)
+		return nil, err
+	}
+	return frames, nil
+}
+
+func (s *addr2Line) closeSubprocess(bin string) {
+	sub := s.subprocs[bin]
+	if sub == nil {
+		return
+	}
+	delete(s.subprocs, bin)
+	sub.stdin.Close()
+	sub.stdout.Close()
+	sub.cmd.Process.Kill()
+	sub.cmd.Wait()
 }
 
 func (s *addr2Line) Close() {
-	for _, sub := range s.subprocs {
-		sub.stdin.Close()
-		sub.stdout.Close()
-		sub.cmd.Process.Kill()
-		sub.cmd.Wait()
+	for bin := range s.subprocs {
+		s.closeSubprocess(bin)
 	}
 }
 
@@ -99,6 +123,11 @@ func (s *addr2Line) getSubprocess(bin string) (*subprocess, error) {
 }
 
 func symbolize(interner *Interner, input *bufio.Writer, scanner *bufio.Scanner, pcs []uint64) ([]Frame, error) {
+	return symbolizeWithTimeout(interner, input, scanner, pcs, 0, nil)
+}
+
+func symbolizeWithTimeout(interner *Interner, input *bufio.Writer, scanner *bufio.Scanner,
+	pcs []uint64, timeout time.Duration, onTimeout func()) ([]Frame, error) {
 	var frames []Frame
 	done := make(chan error, 1)
 	go func() {
@@ -125,22 +154,62 @@ func symbolize(interner *Interner, input *bufio.Writer, scanner *bufio.Scanner, 
 		}
 	}()
 
-	for _, pc := range pcs {
-		if _, err := fmt.Fprintf(input, "0x%x\n", pc); err != nil {
+	writeErr := make(chan error, 1)
+	go func() {
+		for _, pc := range pcs {
+			if _, err := fmt.Fprintf(input, "0x%x\n", pc); err != nil {
+				writeErr <- err
+				return
+			}
+		}
+		// Write an invalid PC so that parse doesn't block reading input.
+		// We read out result for this PC at the end of the function.
+		if _, err := fmt.Fprintf(input, "0xffffffffffffffff\n"); err != nil {
+			writeErr <- err
+			return
+		}
+		writeErr <- input.Flush()
+	}()
+
+	var timer *time.Timer
+	var timeoutCh <-chan time.Time
+	if timeout > 0 {
+		timer = time.NewTimer(timeout)
+		defer timer.Stop()
+		timeoutCh = timer.C
+	}
+
+	select {
+	case err := <-writeErr:
+		if err != nil {
+			if onTimeout != nil {
+				onTimeout()
+				<-done
+			}
 			return nil, err
 		}
+	case <-timeoutCh:
+		if onTimeout != nil {
+			onTimeout()
+			<-writeErr
+			<-done
+		}
+		return nil, fmt.Errorf("addr2line timed out after %v", timeout)
 	}
-	// Write an invalid PC so that parse doesn't block reading input.
-	// We read out result for this PC at the end of the function.
-	if _, err := fmt.Fprintf(input, "0xffffffffffffffff\n"); err != nil {
-		return nil, err
-	}
-	input.Flush()
 
-	if err := <-done; err != nil {
-		return nil, err
+	select {
+	case err := <-done:
+		if err != nil {
+			return nil, err
+		}
+		return frames, nil
+	case <-timeoutCh:
+		if onTimeout != nil {
+			onTimeout()
+			<-done
+		}
+		return nil, fmt.Errorf("addr2line timed out after %v", timeout)
 	}
-	return frames, nil
 }
 
 func parse(interner *Interner, s *bufio.Scanner) ([]Frame, error) {

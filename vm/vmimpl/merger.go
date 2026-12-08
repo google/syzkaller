@@ -104,46 +104,91 @@ func (merger *OutputMerger) AddDecoder(name string, typ OutputType, r io.ReadClo
 	})
 }
 
+const (
+	maxMergerLineLen  = 64 << 10 // 64 KiB cap on a single buffered line without newline
+	maxMergerProtoLen = 1 << 20  // 1 MiB cap on unparsed decoder buffer
+)
+
+func (merger *OutputMerger) writeTee(out []byte) {
+	if merger.tee != nil && len(out) > 0 {
+		merger.teeMu.Lock()
+		merger.tee.Write(out)
+		merger.teeMu.Unlock()
+	}
+}
+
+func (merger *OutputMerger) decodeChunk(typ OutputType, proto, chunk []byte,
+	decoder func(data []byte) (start, size int, decoded []byte)) []byte {
+	if decoder == nil {
+		return proto
+	}
+	proto = append(proto, chunk...)
+	start, size, decoded := decoder(proto)
+	proto = proto[start+size:]
+	if len(proto) > maxMergerProtoLen {
+		copy(proto, proto[len(proto)-maxMergerProtoLen:])
+		proto = proto[:maxMergerProtoLen]
+	}
+	if len(decoded) != 0 {
+		merger.Output <- Chunk{decoded, typ} // note: this can block
+	}
+	return proto
+}
+
+func (merger *OutputMerger) appendPending(typ OutputType, pending []byte, teed int, chunk []byte) ([]byte, int) {
+	pending = append(pending, chunk...)
+	if pos := bytes.LastIndexByte(pending, '\n'); pos != -1 {
+		out := pending[:pos+1]
+		if len(out) > teed {
+			merger.writeTee(out[teed:])
+			teed = len(out)
+		}
+		select {
+		case merger.Output <- Chunk{slices.Clone(out), typ}:
+			r := copy(pending, pending[pos+1:])
+			pending = pending[:r]
+			teed = 0
+		default:
+			if len(pending) >= maxMergerLineLen {
+				r := copy(pending, pending[pos+1:])
+				pending = pending[:r]
+				teed = 0
+			}
+		}
+	}
+	if len(pending) >= maxMergerLineLen {
+		if len(pending) > teed {
+			merger.writeTee(pending[teed:])
+		}
+		select {
+		case merger.Output <- Chunk{slices.Clone(pending), typ}:
+		default:
+		}
+		pending = pending[:0]
+		teed = 0
+	}
+	return pending, teed
+}
+
 func (merger *OutputMerger) runDecoder(typ OutputType, r io.ReadCloser,
 	decoder func(data []byte) (start, size int, decoded []byte)) error {
 	var pending []byte
+	var teed int // number of leading bytes in pending already written to merger.tee
 	var proto []byte
 	var buf [4 << 10]byte
 	for {
 		n, err := r.Read(buf[:])
 		if n != 0 {
-			if decoder != nil {
-				proto = append(proto, buf[:n]...)
-				start, size, decoded := decoder(proto)
-				proto = proto[start+size:]
-				if len(decoded) != 0 {
-					merger.Output <- Chunk{decoded, typ} // note: this can block
-				}
-			}
-			buf := buf[:n]
-			pending = append(pending, buf...)
-			if pos := bytes.LastIndexByte(pending, '\n'); pos != -1 {
-				out := pending[:pos+1]
-				if merger.tee != nil {
-					merger.teeMu.Lock()
-					merger.tee.Write(out)
-					merger.teeMu.Unlock()
-				}
-				select {
-				case merger.Output <- Chunk{slices.Clone(out), typ}:
-					r := copy(pending, pending[pos+1:])
-					pending = pending[:r]
-				default:
-				}
-			}
+			proto = merger.decodeChunk(typ, proto, buf[:n], decoder)
+			pending, teed = merger.appendPending(typ, pending, teed, buf[:n])
 		}
 		if err != nil {
 			if len(pending) != 0 {
-				pending = append(pending, '\n')
-				if merger.tee != nil {
-					merger.teeMu.Lock()
-					merger.tee.Write(pending)
-					merger.teeMu.Unlock()
+				if pending[len(pending)-1] != '\n' {
+					pending = append(pending, '\n')
+				}
+				if len(pending) > teed {
+					merger.writeTee(pending[teed:])
 				}
 				select {
 				case merger.Output <- Chunk{pending, typ}:
