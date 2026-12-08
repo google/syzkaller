@@ -55,6 +55,12 @@ type Inputs struct {
 	BaseBranch     string
 	BaseCommit     string
 	StraceBin      string
+
+	// Optional prior analysis results from other workflows on the same bug.
+	// If present, the agents verify and build on them instead of starting from scratch.
+	RootCauseAnalysis  string      `json:",omitempty"`
+	RootCauseCommit    string      `json:",omitempty"`
+	BisectCauseCommits []ai.Commit `json:",omitempty"`
 }
 
 func init() {
@@ -117,7 +123,7 @@ func init() {
 					Name:        "fixes-finder",
 					Model:       aflow.CoreModel,
 					Outputs:     aflow.ValidatedLLMOutputs[fixesFinderArgs](validateFixesHashes),
-					Instruction: fixesInstruction,
+					Instruction: patchingFixesInstruction,
 					Prompt:      fixesPrompt,
 					Tools:       codeAccessTools,
 				},
@@ -146,6 +152,18 @@ able to write a fix for the bug based on your explanation. Include all relevant 
 into the response: function/struct/field/etc names, code snippets, line numbers,
 macro/enum values, etc.
 
+{{if .RootCauseAnalysis}}
+A previous root cause analysis of this bug is provided{{if .RootCauseCommit}} (at commit {{.RootCauseCommit}}){{end}}.
+Do NOT re-debug the bug from scratch if this analysis is already accurate. Instead, use it as
+your starting point: verify its key claims against the current source tree (commit {{.KernelCommit}})
+and the reproduced crash report, update any drifted line numbers or code details, fill in any
+missing details needed to write a fix, and correct anything that turns out to be inaccurate.
+{{end}}
+{{if .BisectCauseCommits}}
+A previous AI cause bisection identified candidate bug-introducing commit(s). Inspect them with
+{{.toolGitShow}} if helpful to understand what change introduced the bug and what invariant was
+broken, while verifying that they actually explain the crash.
+{{end}}
 {{if titleIsKASANNullDeref .ReproducedBugTitle}}
 Note: under KASAN NULL-derefs on the source level don't happen around the actual 0 address,
 they happen on the KASAN shadow memory around address dfff800000000000 or dffffc0000000000.
@@ -163,7 +181,22 @@ The following C code is a draft of the vulnerable syscall sequence. Keep in mind
 it may lack the precise threading, sandboxing, and some arguments of a working reproducer:
 
 {{.SimplifiedCRepro}}
-` + commonFaultInjectionPrompt
+` + commonFaultInjectionPrompt + priorRootCausePrompt + priorBisectCausePrompt
+
+const priorRootCausePrompt = `
+{{if .RootCauseAnalysis}}
+A previous root cause analysis of this bug{{if .RootCauseCommit}} (at commit {{.RootCauseCommit}}){{end}} concluded:
+
+{{.RootCauseAnalysis}}
+{{end}}`
+
+const priorBisectCausePrompt = `
+{{if .BisectCauseCommits}}
+A previous AI cause bisection identified the following bug-introducing commit(s):
+{{range $c := .BisectCauseCommits}}
+- {{$c.Hash}} {{$c.Title}}
+{{end}}
+{{end}}`
 
 const historyExplorerInstruction = `
 You are an experienced Linux kernel developer researching prior art for fixing a kernel bug.
@@ -658,6 +691,16 @@ If you are unable to confidently determine the bug-introducing commit after inve
 return an empty string rather than guessing.
 `
 
+const patchingFixesInstruction = fixesInstruction + `
+{{if .BisectCauseCommits}}
+A previous AI cause bisection has already identified candidate bug-introducing commit(s).
+Start by inspecting those commit(s) with {{.toolGitShow}} and verifying whether one of them
+actually introduced the buggy logic fixed by the patch (and is present in the current branch
+history). If confirmed, return that commit hash directly without redoing a full git history
+search. Only fall back to the full investigation strategy above if none of the bisected
+commits match the root cause/patch or are valid ancestors of the current commit.
+{{end}}`
+
 const fixesPrompt = `
 The crash is:
 
@@ -672,7 +715,7 @@ The explanation of the root cause is:
 The patch that fixes the bug is:
 
 {{.PatchDiff}}
-
+` + priorBisectCausePrompt + `
 Search for the commit(s) that introduced this bug.
 `
 
