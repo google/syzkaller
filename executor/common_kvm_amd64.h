@@ -1229,10 +1229,13 @@ static int install_user_code(struct kvm_syz_vm* vm, int cpufd, int cpu_id, const
 	if (reset_cpu_regs(cpufd, entry_rip, cpu_id))
 		return -1;
 
-	// Pass the text size via the shared globals page.
+	// Pass the text size and in-kernel LAPIC presence via the shared globals page.
 	if (vm->globals_mem) {
 		struct syzos_globals* globals = (struct syzos_globals*)vm->globals_mem;
 		globals->text_sizes[cpu_id] = text_size;
+		struct kvm_lapic_state lapic;
+		if (ioctl(cpufd, KVM_GET_LAPIC, &lapic) == 0)
+			globals->has_irqchip = 1;
 	}
 	return 0;
 }
