@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/syzkaller/dashboard/dashapi"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // Normal workflow:
@@ -396,7 +398,7 @@ func TestFailedReproLogs(t *testing.T) {
 
 	dbBug, _, _ = c.loadBug(rep.ID)
 	lastRecords := dbBug.ReproAttempts
-	c.expectEQ(len(firstRecords), maxReproLogs)
+	require.Len(t, lastRecords, maxReproLogs)
 
 	// Ensure the first record was dropped.
 	checkResponseStatusCode(c, AccessAdmin,
@@ -406,6 +408,11 @@ func TestFailedReproLogs(t *testing.T) {
 	reply, err := c.AuthGET(AccessAdmin, textLink(textReproLog, lastRecords[0].Log))
 	c.expectOK(err)
 	c.expectEQ(reply, []byte("report log 1"))
+
+	// Ensure that the new record was saved.
+	reply, err = c.AuthGET(AccessAdmin, textLink(textReproLog, lastRecords[maxReproLogs-1].Log))
+	require.NoError(t, err)
+	assert.Equal(t, fmt.Sprintf("report log %#v", maxReproLogs), string(reply))
 }
 
 func TestLogToReproduce(t *testing.T) {

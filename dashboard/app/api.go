@@ -1182,10 +1182,10 @@ func saveReproAttempt(ctx context.Context, bug *Bug, build *Build, log []byte) e
 	if entry.Log, err = putText(ctx, bug.Namespace, textReproLog, log); err != nil {
 		return err
 	}
+	bug.ReproAttempts = append(bug.ReproAttempts, entry)
 	if len(deleteKeys) > 0 {
 		return db.DeleteMulti(ctx, deleteKeys)
 	}
-	bug.ReproAttempts = append(bug.ReproAttempts, entry)
 	return nil
 }
 
