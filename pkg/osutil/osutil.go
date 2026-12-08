@@ -111,10 +111,33 @@ func parseSandboxOptions(cmd *exec.Cmd, opts []SandboxOption) (sandboxConfig, er
 
 var ErrTimeout = errors.New("timedout")
 
+const maxRunOutputSize = 64 << 20 // 64 MiB cap for combined stdout/stderr captured by Run
+
+var errOutputLimit = errors.New("output exceeded limit")
+
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	exceeded bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if rem := b.limit - b.buf.Len(); len(p) > rem {
+		b.buf.Write(p[:rem])
+		b.exceeded = true
+		return rem, errOutputLimit
+	}
+	return b.buf.Write(p)
+}
+
 // Run runs cmd with the specified timeout.
 // Returns combined output. If the command fails, err includes output.
 func Run(timeout time.Duration, cmd *exec.Cmd) ([]byte, error) {
-	output := new(bytes.Buffer)
+	return run(timeout, cmd, maxRunOutputSize)
+}
+
+func run(timeout time.Duration, cmd *exec.Cmd, outputLimit int) ([]byte, error) {
+	output := &limitedBuffer{limit: outputLimit}
 	if cmd.Stdout == nil {
 		cmd.Stdout = output
 	}
@@ -145,6 +168,8 @@ func Run(timeout time.Duration, cmd *exec.Cmd) ([]byte, error) {
 		retErr := fmt.Errorf("failed to run %q: %w", cmdArgs(cmd), err)
 		if <-timedout {
 			retErr = fmt.Errorf("%w after %v %q", ErrTimeout, timeout, cmdArgs(cmd))
+		} else if output.exceeded {
+			retErr = fmt.Errorf("%w (%d bytes) %q", errOutputLimit, outputLimit, cmdArgs(cmd))
 		}
 		exitCode := cmd.ProcessState.ExitCode()
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -152,13 +177,14 @@ func Run(timeout time.Duration, cmd *exec.Cmd) ([]byte, error) {
 				exitCode = status.ExitStatus()
 			}
 		}
-		return output.Bytes(), &VerboseError{
+		out := output.buf.Bytes()
+		return out, &VerboseError{
 			Err:      retErr,
-			Output:   output.Bytes(),
+			Output:   out,
 			ExitCode: exitCode,
 		}
 	}
-	return output.Bytes(), nil
+	return output.buf.Bytes(), nil
 }
 
 // CommandContext is similar to os/exec.CommandContext, but also sets PDEATHSIG to SIGKILL on linux,
@@ -364,7 +390,7 @@ func ReadDirInRoot(rootDir, relDir string) ([]os.DirEntry, error) {
 		return nil, err
 	}
 	defer root.Close()
-	f, err := root.Open(relDir)
+	f, err := root.OpenFile(relDir, openDirFlags, 0)
 	if err != nil {
 		return nil, err
 	}
