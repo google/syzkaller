@@ -2619,7 +2619,7 @@ func TestAIRootCauseSubsystems(t *testing.T) {
 	expectLabels(t, c.aiClient, extID3, "subsystems:mm")
 }
 
-func TestAIRootCausePassedToBisect(t *testing.T) {
+func TestAIPriorResultsPassedToJobs(t *testing.T) {
 	c := NewSpannerCtx(t)
 	defer c.Close()
 
@@ -2630,15 +2630,26 @@ func TestAIRootCausePassedToBisect(t *testing.T) {
 	c.aiClient.ReportCrash(crash)
 	extID := c.aiClient.pollEmailExtID()
 
-	// Register the bisect-cause workflow on a separate agent so that its jobs can be created
-	// manually (polls replace the set of workflows registered for the polling agent).
-	// The poll also creates a bisect-cause job for the new bug, before it has a root cause analysis.
+	// Register the bisect-cause and patching workflows on separate agents so that their jobs can be
+	// created manually (polls replace the set of workflows registered for the polling agent).
+	// The bisect poll also creates a bisect-cause job for the new bug, before any prior results exist.
 	const bisectAgent = "bisect-agent"
 	bisectWorkflow := dashapi.AIWorkflow{Type: ai.WorkflowBisectCause, Name: string(ai.WorkflowBisectCause)}
 	resp := c.pollAIJob(t, bisectAgent, bisectWorkflow)
 	require.NotEmpty(t, resp.ID)
 	assert.NotContains(t, resp.Args, "RootCauseAnalysis")
 	require.NoError(t, c.agentClient.AIJobDone(&dashapi.AIJobDoneReq{ID: resp.ID, Error: "stopped"}))
+
+	const patchAgent = "patch-agent"
+	patchWorkflow := dashapi.AIWorkflow{Type: ai.WorkflowPatching, Name: string(ai.WorkflowPatching)}
+	require.Empty(t, c.pollAIJob(t, patchAgent, patchWorkflow).ID)
+	patchJobID := c.createAIJob(extID, string(ai.WorkflowPatching), "")
+	patchResp := c.pollAIJob(t, patchAgent, patchWorkflow)
+	require.Equal(t, patchJobID, patchResp.ID)
+	assert.NotContains(t, patchResp.Args, "RootCauseAnalysis")
+	assert.NotContains(t, patchResp.Args, "RootCauseCommit")
+	assert.NotContains(t, patchResp.Args, "BisectCauseCommits")
+	require.NoError(t, c.agentClient.AIJobDone(&dashapi.AIJobDoneReq{ID: patchResp.ID, Error: "stopped"}))
 
 	secResp := c.pollAIWorkflow(t, ai.WorkflowAssessmentSecurity)
 	require.NotEmpty(t, secResp.ID)
@@ -2666,17 +2677,53 @@ func TestAIRootCausePassedToBisect(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(jobPage), analysis)
 	assert.NotContains(t, string(jobPage), "RootCauseAnalysisID")
-	require.NoError(t, c.agentClient.AIJobDone(&dashapi.AIJobDoneReq{ID: jobID, Error: "stopped"}))
 
-	// Marking the assessment job as incorrect stops passing the analysis to new jobs.
+	bisectCommit := ai.Commit{
+		Hash:        "1111111111111111111111111111111111111111",
+		Title:       "dev: introduce buggy config handling",
+		AuthorName:  "Alice Dev",
+		AuthorEmail: "alice@example.com",
+		Date:        time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC),
+	}
+	c.finishAIJob(jobID, ai.BisectCauseOutputs{BisectOutputs: ai.BisectOutputs{
+		KernelCommit:    resp.Args["KernelCommit"].(string),
+		Commits:         []ai.Commit{bisectCommit},
+		BisectReasoning: "Bisection reasoning.",
+	}})
+
+	// Patching jobs receive both the root cause analysis and the AI cause bisection commits.
+	patchJobID2 := c.createAIJob(extID, string(ai.WorkflowPatching), "")
+	patchResp2 := c.pollAIJob(t, patchAgent, patchWorkflow)
+	require.Equal(t, patchJobID2, patchResp2.ID)
+	assert.Equal(t, analysis, patchResp2.Args["RootCauseAnalysis"])
+	assert.Equal(t, build.KernelCommit, patchResp2.Args["RootCauseCommit"])
+	assert.NotContains(t, patchResp2.Args, "RootCauseAnalysisID")
+	data, err := json.Marshal(patchResp2.Args["BisectCauseCommits"])
+	require.NoError(t, err)
+	var gotCommits []ai.Commit
+	require.NoError(t, json.Unmarshal(data, &gotCommits))
+	assert.Equal(t, []ai.Commit{bisectCommit}, gotCommits)
+	require.NoError(t, c.agentClient.AIJobDone(&dashapi.AIJobDoneReq{ID: patchJobID2, Error: "stopped"}))
+
+	// Marking prior jobs as incorrect stops passing their results to new jobs.
 	values := url.Values{"action": {"set_correctness"}, "correct": {aiCorrectnessIncorrect}}
 	_, err = c.POSTForm(fmt.Sprintf("/ai_job?id=%v", secResp.ID), values)
 	require.NoError(t, err)
+	_, err = c.POSTForm(fmt.Sprintf("/ai_job?id=%v", jobID), values)
+	require.NoError(t, err)
+
 	jobID2 := c.createAIJob(extID, string(ai.WorkflowBisectCause), "")
 	resp2 := c.pollAIJob(t, bisectAgent, bisectWorkflow)
 	require.Equal(t, jobID2, resp2.ID)
 	assert.NotContains(t, resp2.Args, "RootCauseAnalysis")
 	assert.NotContains(t, resp2.Args, "RootCauseCommit")
+
+	patchJobID3 := c.createAIJob(extID, string(ai.WorkflowPatching), "")
+	patchResp3 := c.pollAIJob(t, patchAgent, patchWorkflow)
+	require.Equal(t, patchJobID3, patchResp3.ID)
+	assert.NotContains(t, patchResp3.Args, "RootCauseAnalysis")
+	assert.NotContains(t, patchResp3.Args, "RootCauseCommit")
+	assert.NotContains(t, patchResp3.Args, "BisectCauseCommits")
 }
 
 func enableAIMailMaintainers(c *Ctx) {
