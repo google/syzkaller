@@ -164,8 +164,8 @@ type BisectOutputs struct {
 	// KernelCommit is the commit the bisection ran on (for bisect-fix, the newer commit
 	// the fix was searched up to).
 	KernelCommit string
-	// Candidate commits that introduced (bisect-cause) or fixed (bisect-fix) the bug,
-	// ordered by relevance with the primary commit first; empty if not identified.
+	// Commits that introduced (bisect-cause) or fixed (bisect-fix) the bug (multiple only when
+	// all of them together were strictly required); empty if not identified.
 	Commits []Commit `json:",omitempty"`
 	// IsRelease is set if the primary commit (Commits[0]) is a release commit
 	// (including release candidates), in which case the bisection is treated as inconclusive.
