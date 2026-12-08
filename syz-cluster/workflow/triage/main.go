@@ -95,6 +95,17 @@ func (triager *seriesTriager) GetVerdict(ctx context.Context, sessionID string) 
 		return nil, fmt.Errorf("failed to query series: %w", err)
 	}
 	series := sessionInfo.Series
+	if sessionInfo.Job == nil {
+		latest, err := triager.client.GetLatestSeriesVersion(ctx, series.ID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query latest series version: %w", err)
+		}
+		if latest.Version > series.Version {
+			return &api.TriageResult{
+				SkipReason: fmt.Sprintf("newer version v%d is already available", latest.Version),
+			}, nil
+		}
+	}
 	treesResp, err := triager.client.GetTrees(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query trees: %w", err)
