@@ -328,3 +328,51 @@ func TestBisectMissingManagerKernelDir(t *testing.T) {
 	}, nil))
 	require.DirExists(t, filepath.Join(jobRepoDir, ".git"))
 }
+
+func TestEnforceTestPatchSandboxPolicy(t *testing.T) {
+	makeMgr := func(name, osName, arch, vmType, makeBin string) *ManagerConfig {
+		return &ManagerConfig{
+			Name: name,
+			Make: makeBin,
+			Jobs: ManagerJobs{TestPatches: true},
+			managercfg: &mgrconfig.Config{
+				Name: name,
+				Type: vmType,
+				Derived: mgrconfig.Derived{
+					TargetOS:   osName,
+					TargetArch: arch,
+				},
+			},
+		}
+	}
+
+	cfg := &Config{
+		Managers: []*ManagerConfig{
+			makeMgr("linux-gce", targets.Linux, targets.AMD64, "gce", ""),
+			makeMgr("cuttlefish", targets.Linux, targets.AMD64, "cuttlefish", ""),
+			makeMgr("freebsd-gce", targets.FreeBSD, targets.AMD64, "gce", ""),
+			makeMgr("netbsd-gce", targets.NetBSD, targets.AMD64, "gce", ""),
+			makeMgr("gvisor", targets.Linux, targets.AMD64, targets.GVisor, ""),
+			makeMgr("starnix", targets.Linux, targets.AMD64, targets.Starnix, ""),
+			makeMgr("shell", targets.Linux, targets.AMD64, "qemu", "SHELL: ./build.sh"),
+		},
+	}
+
+	enforceTestPatchSandboxPolicy(cfg, true)
+	assert.True(t, cfg.Managers[0].Jobs.TestPatches)
+	assert.True(t, cfg.Managers[1].Jobs.TestPatches)
+	assert.True(t, cfg.Managers[2].Jobs.TestPatches)
+	assert.False(t, cfg.Managers[3].Jobs.TestPatches)
+	assert.False(t, cfg.Managers[4].Jobs.TestPatches)
+	assert.False(t, cfg.Managers[5].Jobs.TestPatches)
+	assert.False(t, cfg.Managers[6].Jobs.TestPatches)
+
+	// When sandboxing is disabled, all managers must have TestPatches disabled.
+	cfgDisabled := &Config{
+		Managers: []*ManagerConfig{
+			makeMgr("linux-gce", targets.Linux, targets.AMD64, "gce", ""),
+		},
+	}
+	enforceTestPatchSandboxPolicy(cfgDisabled, false)
+	assert.False(t, cfgDisabled.Managers[0].Jobs.TestPatches)
+}
