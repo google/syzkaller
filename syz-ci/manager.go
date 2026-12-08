@@ -187,6 +187,16 @@ func (mgr *Manager) loop(ctx context.Context) {
 	lastCommit := ""
 	nextBuildTime := time.Now()
 	var managerRestartTime, artifactUploadTime, benchUploadTime time.Time
+	restart := func(info *BuildInfo) {
+		managerRestartTime = info.Time
+		mgr.restartManager()
+		if mgr.cmd != nil {
+			artifactUploadTime = time.Now().Add(fuzzingMinutesBeforeCover * time.Minute)
+		} else {
+			// Cancel any pending upload since the manager is not running.
+			artifactUploadTime = time.Time{}
+		}
+	}
 	latestInfo := mgr.checkLatest()
 	if latestInfo != nil && time.Since(latestInfo.Time) < kernelRebuildPeriod/2 &&
 		mgr.managercfg.TargetOS != targets.Fuchsia {
@@ -195,9 +205,8 @@ func (mgr *Manager) loop(ctx context.Context) {
 		// Fuchsia is a special case: it builds with syz-executor, so if we just updated syzkaller, we need
 		// to rebuild fuchsia as well.
 		log.Logf(0, "%v: using latest image built on %v", mgr.name, latestInfo.KernelCommit)
-		managerRestartTime = latestInfo.Time
 		nextBuildTime = time.Now().Add(kernelRebuildPeriod)
-		mgr.restartManager()
+		restart(latestInfo)
 	} else if latestInfo != nil {
 		log.Logf(0, "%v: latest image is on %v", mgr.name, latestInfo.KernelCommit)
 	}
@@ -245,11 +254,7 @@ loop:
 		}
 
 		if latestInfo != nil && (latestInfo.Time != managerRestartTime || mgr.cmd == nil) {
-			managerRestartTime = latestInfo.Time
-			mgr.restartManager()
-			if mgr.cmd != nil {
-				artifactUploadTime = time.Now().Add(fuzzingMinutesBeforeCover * time.Minute)
-			}
+			restart(latestInfo)
 		}
 
 		select {
