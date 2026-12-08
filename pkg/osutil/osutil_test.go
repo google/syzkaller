@@ -373,3 +373,18 @@ func TestAvailableMemorySize(t *testing.T) {
 	require.NoError(t, err)
 	assert.Greater(t, avail, uint64(0))
 }
+
+func TestRunOutputLimit(t *testing.T) {
+	origLimit := maxRunOutputSize
+	maxRunOutputSize = 32
+	t.Cleanup(func() {
+		maxRunOutputSize = origLimit
+	})
+
+	cmd := Command("sh", "-c", "printf '0123456789abcdef0123456789abcdefEXTRA'")
+	out, err := Run(10*time.Second, cmd)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "0123456789abcdef0123456789abcdef")
+	assert.Contains(t, string(out), "output truncated")
+	assert.NotContains(t, string(out), "EXTRA")
+}

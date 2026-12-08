@@ -111,10 +111,50 @@ func parseSandboxOptions(cmd *exec.Cmd, opts []SandboxOption) (sandboxConfig, er
 
 var ErrTimeout = errors.New("timedout")
 
+var maxRunOutputSize = 64 << 20 // 64 MiB cap for combined stdout/stderr captured by Run
+
+type limitedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rem := b.limit - b.buf.Len()
+	if rem > 0 {
+		if len(p) <= rem {
+			b.buf.Write(p)
+		} else {
+			b.buf.Write(p[:rem])
+			b.truncated = true
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	data := b.buf.Bytes()
+	if b.truncated {
+		const suffix = "\n... (output truncated)\n"
+		out := make([]byte, len(data)+len(suffix))
+		copy(out, data)
+		copy(out[len(data):], suffix)
+		return out
+	}
+	return data
+}
+
 // Run runs cmd with the specified timeout.
 // Returns combined output. If the command fails, err includes output.
 func Run(timeout time.Duration, cmd *exec.Cmd) ([]byte, error) {
-	output := new(bytes.Buffer)
+	output := &limitedBuffer{limit: maxRunOutputSize}
 	if cmd.Stdout == nil {
 		cmd.Stdout = output
 	}
@@ -364,7 +404,7 @@ func ReadDirInRoot(rootDir, relDir string) ([]os.DirEntry, error) {
 		return nil, err
 	}
 	defer root.Close()
-	f, err := root.Open(relDir)
+	f, err := root.OpenFile(relDir, openDirFlags, 0)
 	if err != nil {
 		return nil, err
 	}
