@@ -4,8 +4,10 @@
 package osutil
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -85,4 +87,56 @@ func TestSandboxRootWriteFile(t *testing.T) {
 	entries, err := os.ReadDir(rootDir)
 	require.NoError(t, err)
 	assert.Len(t, entries, len(files)+1)
+}
+
+func TestSandboxRootWriteFileRejectsIntermediateSymlinks(t *testing.T) {
+	root, rootDir, _ := makeSandboxRoot(t)
+	protectedDir := filepath.Join(rootDir, "protected")
+	require.NoError(t, MkdirAll(protectedDir))
+	require.NoError(t, os.Symlink("protected", filepath.Join(rootDir, "alias")))
+
+	err := root.WriteFile(filepath.Join("alias", "target.txt"), []byte("data"))
+	require.Error(t, err)
+	assert.ErrorIs(t, err, syscall.ELOOP)
+	assert.NotErrorIs(t, err, fs.ErrNotExist)
+	assert.NoFileExists(t, filepath.Join(protectedDir, "target.txt"))
+
+	// Reject interior ".." and directory-like paths instead of lexically cleaning them away.
+	for _, p := range []string{"alias/../target.txt", "dir/", "dir/.", "."} {
+		err = root.WriteFile(p, []byte("data"))
+		require.ErrorIs(t, err, fs.ErrInvalid, p)
+	}
+	assert.NoFileExists(t, filepath.Join(rootDir, "target.txt"))
+	assert.NoFileExists(t, filepath.Join(rootDir, "dir"))
+
+	// Missing intermediate directory must still return fs.ErrNotExist.
+	err = root.WriteFile(filepath.Join("missing", "target.txt"), []byte("data"))
+	require.ErrorIs(t, err, fs.ErrNotExist)
+
+	// Regular intermediate directories must succeed.
+	realDir := filepath.Join(rootDir, "real", "nested")
+	require.NoError(t, MkdirAll(realDir))
+	require.NoError(t, root.WriteFile(filepath.Join("real", "nested", "ok.txt"), []byte("ok")))
+	data, err := os.ReadFile(filepath.Join(realDir, "ok.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("ok"), data)
+}
+
+func TestSandboxRootSizeLimits(t *testing.T) {
+	root, rootDir, _ := makeSandboxRoot(t)
+	require.NoError(t, WriteFile(filepath.Join(rootDir, "small.txt"), []byte("12345")))
+	require.NoError(t, WriteFile(filepath.Join(rootDir, "large.txt"), []byte("1234567890")))
+
+	data, err := root.readFile("small.txt", 6)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("12345"), data)
+
+	_, err = root.readFile("large.txt", 6)
+	require.Error(t, err)
+
+	dst := filepath.Join(t.TempDir(), "dst")
+	require.NoError(t, root.copyFileTo("small.txt", dst, 6))
+	require.NoError(t, os.Remove(dst))
+	require.Error(t, root.copyFileTo("large.txt", dst, 6))
+	assert.NoFileExists(t, dst)
 }
