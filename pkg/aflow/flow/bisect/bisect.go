@@ -230,14 +230,13 @@ const candidateOutputRules = `- Returning a SINGLE commit in CandidateCommits (a
   enabled the code path (e.g. new callers, default config changes, or sanitizer/debug checks).
   Mention those related commits in your text reply for context instead.
 - Returning more than one commit (at most 3) is the rare exception, not the norm. Only return
-  multiple commits when:
-  1. There is genuine, unresolvable ambiguity between 2-3 equally plausible candidates after
-     thorough investigation, OR
-  2. The bug was strictly and inseparably introduced (or fixed) by 2-3 commits together, with
-     no single primary commit.
-  In those rare cases, order CandidateCommits by relevance with the most important/likely
-  commit FIRST.
-- If you cannot determine the commit with confidence, return an empty CandidateCommits list
+  multiple commits when the bug was strictly and inseparably introduced (or fixed) by 2-3 commits
+  together (all of them required, with no single primary commit). Order them with the most
+  important commit FIRST.
+- NEVER return multiple commits to hedge between uncertain or alternative candidates: if there is
+  genuine, unresolvable ambiguity between multiple candidates, return an empty CandidateCommits list
+  and explain the candidates in your text reply instead.
+- If you cannot determine the commit(s) with confidence, return an empty CandidateCommits list
   rather than guessing.
 - Your text reply must provide a clear bisection log explaining the root cause of the bug,
   the git history you traced, the commits you examined (with their hashes and titles), why
@@ -282,7 +281,7 @@ type causeFinderState struct {
 }
 
 type causeFinderOutputs struct {
-	CandidateCommits []string `jsonschema:"Single commit hash (or empty); multiple (primary first) only in rare cases."`
+	CandidateCommits []string `jsonschema:"Single commit hash (or empty); multiple only if all were required together."`
 }
 
 func validateCauseFinderOutputs(ctx *aflow.Context, state causeFinderState, args causeFinderOutputs) (
@@ -301,7 +300,7 @@ type fixFinderState struct {
 
 type fixFinderOutputs struct {
 	BugStillPresent  bool     `jsonschema:"Set if the bug is verified to still be present at the current commit."`
-	CandidateCommits []string `jsonschema:"Single commit hash (or empty); multiple (primary first) only in rare cases."`
+	CandidateCommits []string `jsonschema:"Single commit hash (or empty); multiple only if all were required together."`
 }
 
 func validateFixFinderOutputs(ctx *aflow.Context, state fixFinderState, args fixFinderOutputs) (
