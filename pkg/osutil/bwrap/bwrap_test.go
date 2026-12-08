@@ -226,6 +226,167 @@ func TestProxySocks5(t *testing.T) {
 	assert.Equal(t, "proxied-ok", string(out))
 }
 
+type testTimeoutError struct{}
+
+func (testTimeoutError) Error() string   { return "timeout" }
+func (testTimeoutError) Timeout() bool   { return true }
+func (testTimeoutError) Temporary() bool { return true }
+
+func TestSocks5ReplyCode(t *testing.T) {
+	_, _, disallowedIP := checkProxyAddress(t.Context(), "127.0.0.1:80")
+	require.Error(t, disallowedIP)
+	_, _, disallowedPort := checkProxyAddress(t.Context(), "8.8.8.8:22")
+	require.Error(t, disallowedPort)
+
+	opErr := func(err error) error {
+		return &net.OpError{Op: "dial", Net: "tcp", Err: &os.SyscallError{Syscall: "connect", Err: err}}
+	}
+	tests := []struct {
+		name string
+		err  error
+		want byte
+	}{
+		{name: "disallowed ip", err: disallowedIP, want: socks5ReplyNotAllowed},
+		{name: "disallowed port", err: disallowedPort, want: socks5ReplyNotAllowed},
+		{name: "connection refused", err: opErr(syscall.ECONNREFUSED), want: socks5ReplyConnectionRefused},
+		{name: "network unreachable", err: opErr(syscall.ENETUNREACH), want: socks5ReplyNetworkUnreach},
+		{name: "host unreachable", err: opErr(syscall.EHOSTUNREACH), want: socks5ReplyHostUnreachable},
+		{name: "host down", err: opErr(syscall.EHOSTDOWN), want: socks5ReplyHostUnreachable},
+		{name: "etimedout", err: opErr(syscall.ETIMEDOUT), want: socks5ReplyHostUnreachable},
+		{name: "deadline exceeded", err: context.DeadlineExceeded, want: socks5ReplyHostUnreachable},
+		{name: "dns error", err: &net.DNSError{Err: "no such host", IsNotFound: true}, want: socks5ReplyHostUnreachable},
+		{name: "net timeout", err: testTimeoutError{}, want: socks5ReplyHostUnreachable},
+		{name: "other", err: errors.New("unexpected"), want: socks5ReplyGeneralFailure},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, socks5ReplyCode(tc.err))
+		})
+	}
+}
+
+func TestProxySocks5ReplyCodes(t *testing.T) {
+	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	closedAddr := closedLn.Addr().String()
+	require.NoError(t, closedLn.Close())
+
+	var dialErr error
+	p, err := newProxy(t.TempDir(), func(ctx context.Context, hostPort string) (net.Conn, error) {
+		if _, _, err := checkProxyAddress(ctx, hostPort); err != nil {
+			return nil, err
+		}
+		if dialErr != nil {
+			return nil, dialErr
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", closedAddr)
+	})
+	require.NoError(t, err)
+	defer p.Close()
+
+	sendSocks5Connect := func(ip net.IP, port uint16) byte {
+		t.Helper()
+		c, err := net.Dial("unix", p.sockPath)
+		require.NoError(t, err)
+		defer c.Close()
+		require.NoError(t, c.SetDeadline(time.Now().Add(5*time.Second)))
+		return doSocks5Handshake(t, c, ip, port)
+	}
+
+	assert.Equal(t, socks5ReplyNotAllowed, sendSocks5Connect(net.IPv4(127, 0, 0, 1), 80))
+	assert.Equal(t, socks5ReplyNotAllowed, sendSocks5Connect(net.IPv4(8, 8, 8, 8), 22))
+	assert.Equal(t, socks5ReplyConnectionRefused, sendSocks5Connect(net.IPv4(8, 8, 8, 8), 443))
+
+	dialErr = syscall.ENETUNREACH
+	assert.Equal(t, socks5ReplyNetworkUnreach, sendSocks5Connect(net.IPv4(8, 8, 8, 8), 443))
+
+	dialErr = &net.DNSError{Err: "no such host", IsNotFound: true}
+	assert.Equal(t, socks5ReplyHostUnreachable, sendSocks5Connect(net.IPv4(8, 8, 8, 8), 443))
+
+	dialErr = errors.New("other failure")
+	assert.Equal(t, socks5ReplyGeneralFailure, sendSocks5Connect(net.IPv4(8, 8, 8, 8), 443))
+}
+
+func doSocks5Handshake(t *testing.T, c net.Conn, ip net.IP, port uint16) byte {
+	t.Helper()
+	_, err := c.Write([]byte{0x05, 0x01, 0x00})
+	require.NoError(t, err)
+	methodReply := make([]byte, 2)
+	_, err = io.ReadFull(c, methodReply)
+	require.NoError(t, err)
+	require.Equal(t, []byte{0x05, 0x00}, methodReply)
+
+	ip4 := ip.To4()
+	require.NotNil(t, ip4)
+	req := []byte{0x05, 0x01, 0x00, 0x01, ip4[0], ip4[1], ip4[2], ip4[3], byte(port >> 8), byte(port)}
+	_, err = c.Write(req)
+	require.NoError(t, err)
+
+	reply := make([]byte, 10)
+	_, err = io.ReadFull(c, reply)
+	require.NoError(t, err)
+	return reply[1]
+}
+
+func TestProxySocks5HandshakeDeadline(t *testing.T) {
+	t.Run("timeout returns host unreachable", func(t *testing.T) {
+		p := &proxy{
+			handshakeTimeout: 50 * time.Millisecond,
+			idleTimeout:      defaultIdleTimeout,
+			dial: func(ctx context.Context, hostPort string) (net.Conn, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+		client, server := net.Pipe()
+		defer client.Close()
+		require.NoError(t, client.SetDeadline(time.Now().Add(5*time.Second)))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.handleConn(t.Context(), server)
+		}()
+
+		assert.Equal(t, socks5ReplyHostUnreachable, doSocks5Handshake(t, client, net.IPv4(8, 8, 8, 8), 443))
+		<-done
+	})
+
+	t.Run("connect at deadline returns succeeded", func(t *testing.T) {
+		p := &proxy{
+			handshakeTimeout: 50 * time.Millisecond,
+			idleTimeout:      defaultIdleTimeout,
+			dial: func(ctx context.Context, hostPort string) (net.Conn, error) {
+				<-ctx.Done()
+				local, remote := net.Pipe()
+				go func() {
+					defer remote.Close()
+					_, _ = io.Copy(remote, remote)
+				}()
+				return local, nil
+			},
+		}
+		client, server := net.Pipe()
+		defer client.Close()
+		require.NoError(t, client.SetDeadline(time.Now().Add(5*time.Second)))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.handleConn(t.Context(), server)
+		}()
+
+		require.Equal(t, socks5ReplySucceeded, doSocks5Handshake(t, client, net.IPv4(8, 8, 8, 8), 443))
+		_, err := client.Write([]byte("ping"))
+		require.NoError(t, err)
+		buf := make([]byte, 4)
+		_, err = io.ReadFull(client, buf)
+		require.NoError(t, err)
+		assert.Equal(t, "ping", string(buf))
+		require.NoError(t, client.Close())
+		<-done
+	})
+}
+
 func TestProxyGitConnect(t *testing.T) {
 	if _, err := exec.LookPath("socat"); err != nil {
 		if os.Getenv("CI") != "" {
