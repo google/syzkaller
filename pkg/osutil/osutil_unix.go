@@ -15,11 +15,14 @@ import (
 	"syscall"
 )
 
+// openDirFlags avoids blocking on FIFOs and rejects non-directories at open time.
+const openDirFlags = os.O_RDONLY | syscall.O_NONBLOCK | syscall.O_DIRECTORY
+
 // ProcessTempDir creates a new temp dir in where and returns its path and an unique index.
 // It also cleans up old, unused temp dirs after dead processes.
 func ProcessTempDir(where string) (string, error) {
 	lk := filepath.Join(where, "instance-lock")
-	lkf, err := syscall.Open(lk, syscall.O_RDWR|syscall.O_CREAT, DefaultFilePerm)
+	lkf, err := syscall.Open(lk, syscall.O_RDWR|syscall.O_CREAT|syscall.O_CLOEXEC, DefaultFilePerm)
 	if err != nil {
 		return "", err
 	}

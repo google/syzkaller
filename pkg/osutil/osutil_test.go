@@ -373,3 +373,23 @@ func TestAvailableMemorySize(t *testing.T) {
 	require.NoError(t, err)
 	assert.Greater(t, avail, uint64(0))
 }
+
+func TestRunOutputLimit(t *testing.T) {
+	cmd := Command("sh", "-c", "printf '0123456789abcdef0123456789abcdef'")
+	out, err := run(10*time.Second, cmd, 32)
+	require.NoError(t, err)
+	assert.Equal(t, "0123456789abcdef0123456789abcdef", string(out))
+
+	cmd = Command("sh", "-c", "printf '0123456789abcdef0123456789abcdefEXTRA'")
+	out, err = run(10*time.Second, cmd, 32)
+	require.ErrorIs(t, err, errOutputLimit)
+	assert.Equal(t, "0123456789abcdef0123456789abcdef", string(out))
+
+	// A runaway producer must stop promptly via broken pipe rather than waiting for timeout.
+	start := time.Now()
+	cmd = Command("sh", "-c", "while printf '0123456789abcdef'; do :; done")
+	out, err = run(10*time.Second, cmd, 32)
+	require.ErrorIs(t, err, errOutputLimit)
+	assert.Equal(t, "0123456789abcdef0123456789abcdef", string(out))
+	assert.Less(t, time.Since(start), 5*time.Second)
+}
