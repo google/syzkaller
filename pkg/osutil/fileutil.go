@@ -20,13 +20,18 @@ func CopyFile(oldFile, newFile string) error {
 		return err
 	}
 	defer oldf.Close()
-	return copyFile(oldf, newFile, true)
+	return copyFile(oldf, newFile, true, 0)
 }
 
-func copyFile(oldf *os.File, newFile string, preserveMeta bool) error {
+// copyFile atomically copies a regular file from oldf to newFile.
+// maxBytes <= 0 disables the copy size limit.
+func copyFile(oldf *os.File, newFile string, preserveMeta bool, maxBytes int64) error {
 	stat, err := regularFileStat(oldf)
 	if err != nil {
 		return err
+	}
+	if maxBytes > 0 && stat.Size() > maxBytes {
+		return fmt.Errorf("file %q exceeds maximum copy size of %d bytes", oldf.Name(), maxBytes)
 	}
 	perm := os.FileMode(DefaultFilePerm)
 	if preserveMeta {
@@ -37,7 +42,14 @@ func copyFile(oldf *os.File, newFile string, preserveMeta bool) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(newf, oldf)
+	src := io.Reader(oldf)
+	if maxBytes > 0 {
+		src = io.LimitReader(oldf, maxBytes+1)
+	}
+	n, err := io.Copy(newf, src)
+	if err == nil && maxBytes > 0 && n > maxBytes {
+		err = fmt.Errorf("file %q exceeds maximum copy size of %d bytes", oldf.Name(), maxBytes)
+	}
 	if closeErr := newf.Close(); err == nil {
 		err = closeErr
 	}
