@@ -133,6 +133,27 @@ func (s *SeriesService) GetSeries(ctx context.Context, seriesID string) (*api.Se
 	return s.getSeries(ctx, seriesID, true)
 }
 
+func (s *SeriesService) GetLatestVersion(ctx context.Context, seriesID string) (*api.LatestSeriesVersionResp, error) {
+	series, err := s.seriesRepo.GetByID(ctx, seriesID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch the series: %w", err)
+	} else if series == nil {
+		return nil, ErrSeriesNotFound
+	}
+	newer, err := s.seriesRepo.ListNewerVersions(ctx, series)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query newer series versions: %w", err)
+	}
+	latest := series.Version
+	if len(newer) > 0 {
+		// The list is ordered by version.
+		latest = newer[len(newer)-1].Version
+	}
+	return &api.LatestSeriesVersionResp{
+		Version: int(latest),
+	}, nil
+}
+
 func (s *SeriesService) getSeries(ctx context.Context,
 	seriesID string, includeBody bool) (*api.Series, error) {
 	series, err := s.seriesRepo.GetByID(ctx, seriesID)

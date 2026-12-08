@@ -584,3 +584,45 @@ func TestAPIGetSessionInfo(t *testing.T) {
 		CommitHash: "abcd",
 	}, info.Job.FindingGroups[0].Build)
 }
+
+func TestAPIGetLatestSeriesVersion(t *testing.T) {
+	env, ctx := app.TestEnvironment(t)
+	client := TestServer(t, env)
+
+	baseTime := time.Date(2025, time.January, 1, 12, 0, 0, 0, time.UTC)
+	upload := func(extID, title string, version int, offset time.Duration) EntityIDs {
+		return UploadTestSeries(t, ctx, client, &api.Series{
+			ExtID:       extID,
+			Title:       title,
+			Version:     version,
+			PublishedAt: baseTime.Add(offset),
+		})
+	}
+	v1 := upload("series-v1", "mm/ksm: clean up", 1, 0)
+	v2 := upload("series-v2", "mm/ksm: clean up", 2, time.Hour)
+	v3 := upload("series-v3", "mm/ksm: clean up", 3, 2*time.Hour)
+	other := upload("other-v1", "another series", 1, 3*time.Hour)
+
+	tests := []struct {
+		name     string
+		seriesID string
+		want     int
+	}{
+		{name: "oldest_reports_the_highest", seriesID: v1.SeriesID, want: 3},
+		{name: "middle", seriesID: v2.SeriesID, want: 3},
+		{name: "latest", seriesID: v3.SeriesID, want: 3},
+		{name: "unrelated_title", seriesID: other.SeriesID, want: 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			resp, err := client.GetLatestSeriesVersion(ctx, test.seriesID)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, resp.Version)
+		})
+	}
+
+	t.Run("not_found", func(t *testing.T) {
+		_, err := client.GetLatestSeriesVersion(ctx, "nonexistent")
+		assert.Error(t, err)
+	})
+}
