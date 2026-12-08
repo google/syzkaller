@@ -124,7 +124,7 @@ The following primitives control the nested guest's existence and execution flow
 
 ##### State Mutation (Architecture Specific)
 To stress the host's handling of invalid or edge-case states, SYZOS allows direct mutation of the hardware control structures. This is done by applying the "set/unset/flip" mask logic: `new_val = (old_val & ~unset_mask) | set_mask ^ flip_mask`.
-The SYZOS commands are **`SYZOS_API_NESTED_INTEL_VMWRITE_MASK`** (mutates the VMCS fields on Intel) and **`SYZOS_API_NESTED_AMD_VMCB_WRITE_MASK`** (VMCB on AMD).
+The SYZOS commands are **`SYZOS_API_NESTED_INTEL_VMWRITE_MASK`** (mutates the VMCS fields on Intel) and **`SYZOS_API_NESTED_AMD_VMCB_WRITE_MASK`** (VMCB on AMD). On Intel VMX, **`SYZOS_API_NESTED_INTEL_POST_INTR`** additionally configures nested APICv / posted-interrupt VMCS controls and triggers L1 posted-interrupt delivery.
 
 ---
 

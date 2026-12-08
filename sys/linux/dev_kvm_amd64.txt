@@ -359,6 +359,21 @@ syzos_api_nested_intel_evmcs_write_mask {
 	flip_mask	int64
 }
 
+# Flags for SYZOS_API_NESTED_INTEL_POST_INTR:
+# 1: set ON (outstanding notification) bit in posted-interrupt descriptor,
+# 2: send L1 x2APIC self-IPI with notification vector (requires KVM_CREATE_IRQCHIP),
+# 4: enable virtualize x2APIC mode + APIC register virtualization,
+# 8: enable virtualize APIC accesses.
+nested_pi_flags = 1, 2, 4, 8
+nested_pi_nvs = 0x0, 0x40, 0xf2, 0xfe, 0x100
+
+syzos_api_nested_intel_post_intr {
+	vm_id	syzos_api_vm_id
+	vector	int64[0:255]
+	nv	flags[nested_pi_nvs, int64]
+	flags	flags[nested_pi_flags, int64]
+}
+
 syzos_api_nested_amd_vmcb_write_mask {
 	vm_id		syzos_api_vm_id
 	offset		vmcb_offset
@@ -456,6 +471,7 @@ syzos_api_call$x86 [
 	nested_intel_vmwrite		syzos_api$x86[347, syzos_api_nested_intel_vmwrite]
 	nested_intel_evmcs_enable	syzos_api$x86[348, syzos_api_nested_intel_evmcs_enable]
 	nested_intel_evmcs_write_mask	syzos_api$x86[349, syzos_api_nested_intel_evmcs_write_mask]
+	nested_intel_post_intr		syzos_api$x86[350, syzos_api_nested_intel_post_intr]
 	nested_amd_vmcb_write_mask	syzos_api$x86[380, syzos_api_nested_amd_vmcb_write_mask]
 	nested_amd_invlpga		syzos_api$x86[381, syzos_api_nested_amd_invlpga]
 	nested_amd_stgi			syzos_api$x86[382, void]
