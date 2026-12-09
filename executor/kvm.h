@@ -397,7 +397,9 @@
 #define X86_APIC_BASE_X2APIC (1ULL << 10)
 #define X86_APIC_BASE_ENABLE (1ULL << 11)
 #define X86_MSR_X2APIC_SVR 0x80f
+#define X86_MSR_X2APIC_ICR 0x830
 #define X86_MSR_X2APIC_SELF_IPI 0x83f
+#define X86_APIC_ICR_SELF_NMI 0x44400ULL
 #define X86_SYZOS_POSTED_INTR_NV 0xf2
 
 #define VMX_ACCESS_RIGHTS_P (1 << 7)
@@ -578,14 +580,34 @@
 #define VMCB_CTRL_INTERCEPT_VEC5 0x14
 
 // Intercept bits in VMCB_CTRL_INTERCEPT_VEC3 (offset 0x0c)
+#define VMCB_INTERCEPT_INTR (1U << 0)
+#define VMCB_INTERCEPT_NMI (1U << 1)
+#define VMCB_INTERCEPT_VINTR (1U << 4)
+#define VMCB_INTERCEPT_IRET (1U << 20)
 #define VMCB_INTERCEPT_IOIO_PROT (1U << 27)
 #define VMCB_INTERCEPT_MSR_PROT (1U << 28)
 
 #define VMCB_CTRL_IOPM_BASE_PA 0x040
 #define VMCB_CTRL_MSRPM_BASE_PA 0x048
 #define VMCB_CTRL_ASID 0x058
+#define VMCB_CTRL_INT_CTL 0x060
+#define VMCB_CTRL_INT_VECTOR 0x064
+#define VMCB_CTRL_INT_STATE 0x068
 #define VMCB_EXIT_CODE 0x070
 #define VMCB_EXITINFO2 0x080
+
+// VMCB int_ctl bits (offset 0x60), per AMD APM Vol. 2 Appendix B.
+#define VMCB_INT_CTL_V_TPR_MASK 0x0fU
+#define VMCB_INT_CTL_V_IRQ (1U << 8)
+#define VMCB_INT_CTL_V_GIF (1U << 9)
+#define VMCB_INT_CTL_V_NMI_PENDING (1U << 11)
+#define VMCB_INT_CTL_V_NMI_BLOCKING (1U << 12)
+#define VMCB_INT_CTL_V_INTR_PRIO_SHIFT 16
+#define VMCB_INT_CTL_V_INTR_PRIO_MASK (0x0fU << VMCB_INT_CTL_V_INTR_PRIO_SHIFT)
+#define VMCB_INT_CTL_V_IGN_TPR (1U << 20)
+#define VMCB_INT_CTL_V_INTR_MASKING (1U << 24)
+#define VMCB_INT_CTL_V_GIF_ENABLE (1U << 25)
+#define VMCB_INT_CTL_V_NMI_ENABLE (1U << 26)
 
 // NP_ENABLE is actually 1 byte, but the 7 following bytes are reserved, so it's okay
 #define VMCB_CTRL_NP_ENABLE 0x090

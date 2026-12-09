@@ -57,6 +57,7 @@ typedef enum {
 	SYZOS_API_NESTED_AMD_SET_INTERCEPT = 385,
 	SYZOS_API_NESTED_AMD_VMLOAD = 386,
 	SYZOS_API_NESTED_AMD_VMSAVE = 387,
+	SYZOS_API_NESTED_AMD_VIRT_INTR = 388,
 	SYZOS_API_STOP, // Must be the last one
 } syzos_api_id;
 
@@ -87,6 +88,20 @@ typedef enum {
 	NESTED_PI_FLAG_VIRT_X2APIC = 1 << 2,
 	NESTED_PI_FLAG_APIC_ACCESS = 1 << 3,
 } nested_pi_flags;
+
+typedef enum {
+	NESTED_AMD_VINTR_V_IRQ = 1 << 0,
+	NESTED_AMD_VINTR_IGN_TPR = 1 << 1,
+	NESTED_AMD_VINTR_MASKING = 1 << 2,
+	NESTED_AMD_VINTR_VGIF_ENABLE = 1 << 3,
+	NESTED_AMD_VINTR_VGIF_SET = 1 << 4,
+	NESTED_AMD_VINTR_VNMI_ENABLE = 1 << 5,
+	NESTED_AMD_VINTR_VNMI_PENDING = 1 << 6,
+	NESTED_AMD_VINTR_INTERCEPT_VINTR = 1 << 7,
+	NESTED_AMD_VINTR_CLEAR_INTERCEPT_INTR = 1 << 8,
+	NESTED_AMD_VINTR_SEND_SELF_IPI = 1 << 9,
+	NESTED_AMD_VINTR_SEND_SELF_NMI = 1 << 10,
+} nested_amd_vintr_flags;
 
 // Non-VMCS Hyper-V fields mutated by SYZOS_API_NESTED_INTEL_EVMCS_WRITE_MASK.
 typedef enum {
@@ -491,6 +506,7 @@ GUEST_CODE static void guest_handle_nested_amd_inject_event(struct api_call_5* c
 GUEST_CODE static void guest_handle_nested_amd_set_intercept(struct api_call_4* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_amd_vmload(struct api_call_1* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_amd_vmsave(struct api_call_1* cmd, uint64 cpu_id);
+GUEST_CODE static void guest_handle_nested_amd_virt_intr(struct api_call_5* cmd, uint64 cpu_id);
 
 typedef enum {
 	UEXIT_END = (uint64)-1,
@@ -758,6 +774,9 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_NESTED_AMD_VMSAVE) {
 			// Execute VMSAVE to save state to VMCB.
 			guest_handle_nested_amd_vmsave((struct api_call_1*)cmd, cpu);
+		} else if (call == SYZOS_API_NESTED_AMD_VIRT_INTR) {
+			// Configure AMD nested virtual interrupt, vGIF, and vNMI controls.
+			guest_handle_nested_amd_virt_intr((struct api_call_5*)cmd, cpu);
 		}
 		addr += cmd->size;
 		size -= cmd->size;
@@ -806,7 +825,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	    (call == SYZOS_API_NESTED_INTEL_VMWRITE_MASK) ||
 	    (call == SYZOS_API_NESTED_INTEL_EVMCS_WRITE_MASK) ||
 	    (call == SYZOS_API_NESTED_AMD_VMCB_WRITE_MASK) ||
-	    (call == SYZOS_API_NESTED_AMD_INJECT_EVENT))
+	    (call == SYZOS_API_NESTED_AMD_INJECT_EVENT) ||
+	    (call == SYZOS_API_NESTED_AMD_VIRT_INTR))
 		return sizeof(struct api_call_5);
 	// SYZOS_API_CODE, SYZOS_API_SMM_LOAD_CODE, SYZOS_API_NESTED_AMD_STGI and
 	// SYZOS_API_NESTED_AMD_CLGI have no fixed arguments.
@@ -1623,6 +1643,14 @@ GUEST_CODE static noinline uint32 cpuid_ecx(uint32 leaf)
 	uint32 eax = leaf, ecx = 0;
 	asm volatile("cpuid" : "+a"(eax), "+c"(ecx) : : "ebx", "edx");
 	return ecx;
+}
+
+// Return EDX of the given CPUID leaf (subleaf 0).
+GUEST_CODE static noinline uint32 cpuid_edx(uint32 leaf)
+{
+	uint32 eax = leaf, ecx = 0, edx = 0;
+	asm volatile("cpuid" : "+a"(eax), "+c"(ecx), "=d"(edx) : : "ebx");
+	return edx;
 }
 
 GUEST_CODE static noinline void
@@ -3437,6 +3465,31 @@ guest_handle_nested_intel_evmcs_write_mask(struct api_call_5* cmd, uint64 cpu_id
 		evmcs->hv_clean_fields &= ~HV_VMX_ENLIGHTENED_CLEAN_FIELD_ENLIGHTENMENTSCONTROL;
 }
 
+// Transition L1's LAPIC to x2APIC mode, software-enable it, and clear IF so a
+// subsequent self-IPI/NMI remains pending across VMLAUNCH/VMRUN.
+GUEST_CODE static noinline void enable_l1_x2apic_and_cli(void)
+{
+	// Intel SDM Vol. 3A 10.12.5.1 (and KVM kvm_apic_set_base()) forbid jumping
+	// directly from DISABLED to x2APIC in one WRMSR (#GP); transition through
+	// xAPIC (ENABLE=1, X2APIC=0) first when the LAPIC is currently disabled.
+	uint64 apic_base = rdmsr(X86_MSR_IA32_APIC_BASE);
+	if (!(apic_base & X86_APIC_BASE_ENABLE)) {
+		apic_base |= X86_APIC_BASE_ENABLE;
+		wrmsr(X86_MSR_IA32_APIC_BASE, apic_base);
+	}
+	if (!(apic_base & X86_APIC_BASE_X2APIC)) {
+		apic_base |= X86_APIC_BASE_X2APIC;
+		wrmsr(X86_MSR_IA32_APIC_BASE, apic_base);
+	}
+	// Software-enable the LAPIC (SVR bit 8) with spurious vector 0xff.
+	uint64 svr = rdmsr(X86_MSR_X2APIC_SVR);
+	if (!(svr & 0x100))
+		wrmsr(X86_MSR_X2APIC_SVR, svr | 0x100 | 0xff);
+	// L1 starts with RFLAGS.IF=1; clear IF so a self-IPI remains pending in L1 LAPIC IRR
+	// across VMLAUNCH/VMRUN for nested event evaluation while running L2.
+	asm volatile("cli" ::: "memory");
+}
+
 // Configure Intel nested APICv / posted-interrupt state for an L2 VM, post a vector
 // into its posted-interrupt descriptor, and optionally send an L1 x2APIC self-IPI
 // with the notification vector so KVM morphs it on the next L2 VMLAUNCH/VMRESUME.
@@ -3498,25 +3551,7 @@ guest_handle_nested_intel_post_intr(struct api_call_4* cmd, uint64 cpu_id)
 	uint64 self_vec = nv & 0xff;
 	if ((flags & NESTED_PI_FLAG_SEND_SELF_IPI) && globals->has_irqchip &&
 	    (cpuid_ecx(1) & (1U << 21)) && self_vec >= 0x10) {
-		// Intel SDM Vol. 3A 10.12.5.1 (and KVM kvm_apic_set_base()) forbid jumping
-		// directly from DISABLED to x2APIC in one WRMSR (#GP); transition through
-		// xAPIC (ENABLE=1, X2APIC=0) first when the LAPIC is currently disabled.
-		uint64 apic_base = rdmsr(X86_MSR_IA32_APIC_BASE);
-		if (!(apic_base & X86_APIC_BASE_ENABLE)) {
-			apic_base |= X86_APIC_BASE_ENABLE;
-			wrmsr(X86_MSR_IA32_APIC_BASE, apic_base);
-		}
-		if (!(apic_base & X86_APIC_BASE_X2APIC)) {
-			apic_base |= X86_APIC_BASE_X2APIC;
-			wrmsr(X86_MSR_IA32_APIC_BASE, apic_base);
-		}
-		// Software-enable the LAPIC (SVR bit 8) with spurious vector 0xff.
-		uint64 svr = rdmsr(X86_MSR_X2APIC_SVR);
-		if (!(svr & 0x100))
-			wrmsr(X86_MSR_X2APIC_SVR, svr | 0x100 | 0xff);
-		// L1 starts with RFLAGS.IF=1; clear IF so self_vec stays pending in L1 LAPIC IRR
-		// across VMLAUNCH for vmx_check_nested_events() to intercept while running L2.
-		asm volatile("cli" ::: "memory");
+		enable_l1_x2apic_and_cli();
 		wrmsr(X86_MSR_X2APIC_SELF_IPI, self_vec);
 	}
 }
@@ -3658,6 +3693,81 @@ guest_handle_nested_amd_vmsave(struct api_call_1* cmd, uint64 cpu_id)
 	uint64 vmcb_pa = X86_SYZOS_ADDR_VMCS_VMCB(cpu_id, vm_id);
 
 	asm volatile("vmsave %%rax" ::"a"(vmcb_pa) : "memory");
+}
+
+// Configure AMD SVM nested virtual interrupt controls (V_IRQ, V_INTR_MASKING,
+// vGIF, vNMI) in VMCB12 and optionally trigger an L1 x2APIC self-IPI or
+// self-NMI with RFLAGS.IF=0 so KVM evaluates svm_check_nested_events() on VMRUN.
+GUEST_CODE static noinline void
+guest_handle_nested_amd_virt_intr(struct api_call_5* cmd, uint64 cpu_id)
+{
+	if (get_cpu_vendor() != CPU_VENDOR_AMD)
+		return;
+	uint64 vm_id = cmd->args[0];
+	if (!nested_vm_id_valid(vm_id))
+		return;
+
+	uint64 vector = cmd->args[1] & 0xff;
+	uint32 v_tpr = (uint32)(cmd->args[2] & VMCB_INT_CTL_V_TPR_MASK);
+	uint32 v_prio = (uint32)((cmd->args[3] & 0xf) << VMCB_INT_CTL_V_INTR_PRIO_SHIFT);
+	uint64 flags = cmd->args[4];
+
+	// CPUID.8000000A:EDX advertises SVM features (bit 16 = VGIF, bit 25 = VNMI).
+	uint32 svm_edx = 0;
+	if (cpuid_eax(0x80000000) >= 0x8000000a)
+		svm_edx = cpuid_edx(0x8000000a);
+
+	uint64 vmcb_addr = X86_SYZOS_ADDR_VMCS_VMCB(cpu_id, vm_id);
+	uint32 int_ctl = vmcb_read32(vmcb_addr, VMCB_CTRL_INT_CTL);
+	int_ctl &= ~(VMCB_INT_CTL_V_TPR_MASK | VMCB_INT_CTL_V_INTR_PRIO_MASK);
+	int_ctl |= v_tpr | v_prio;
+
+	if (flags & NESTED_AMD_VINTR_V_IRQ)
+		int_ctl |= VMCB_INT_CTL_V_IRQ;
+	if (flags & NESTED_AMD_VINTR_IGN_TPR)
+		int_ctl |= VMCB_INT_CTL_V_IGN_TPR;
+	if (flags & NESTED_AMD_VINTR_MASKING)
+		int_ctl |= VMCB_INT_CTL_V_INTR_MASKING;
+
+	// Mask vGIF and vNMI bits against CPUID SVM capability flags.
+	if (svm_edx & (1U << 16)) {
+		if (flags & NESTED_AMD_VINTR_VGIF_ENABLE)
+			int_ctl |= VMCB_INT_CTL_V_GIF_ENABLE;
+		if (flags & NESTED_AMD_VINTR_VGIF_SET)
+			int_ctl |= VMCB_INT_CTL_V_GIF;
+	}
+	if (svm_edx & (1U << 25)) {
+		if (flags & NESTED_AMD_VINTR_VNMI_ENABLE) {
+			int_ctl |= VMCB_INT_CTL_V_NMI_ENABLE;
+			// KVM nested_vmcb_check_controls() rejects V_NMI_ENABLE without INTERCEPT_NMI.
+			uint32 vec3 = vmcb_read32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3);
+			vmcb_write32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3, vec3 | VMCB_INTERCEPT_NMI);
+		}
+		if (flags & NESTED_AMD_VINTR_VNMI_PENDING)
+			int_ctl |= VMCB_INT_CTL_V_NMI_PENDING;
+	}
+
+	vmcb_write32(vmcb_addr, VMCB_CTRL_INT_CTL, int_ctl);
+	vmcb_write32(vmcb_addr, VMCB_CTRL_INT_VECTOR, (uint32)vector);
+
+	if (flags & (NESTED_AMD_VINTR_INTERCEPT_VINTR | NESTED_AMD_VINTR_CLEAR_INTERCEPT_INTR)) {
+		uint32 vec3 = vmcb_read32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3);
+		if (flags & NESTED_AMD_VINTR_INTERCEPT_VINTR)
+			vec3 |= VMCB_INTERCEPT_VINTR;
+		if (flags & NESTED_AMD_VINTR_CLEAR_INTERCEPT_INTR)
+			vec3 &= ~VMCB_INTERCEPT_INTR;
+		vmcb_write32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3, vec3);
+	}
+
+	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
+	if ((flags & (NESTED_AMD_VINTR_SEND_SELF_IPI | NESTED_AMD_VINTR_SEND_SELF_NMI)) &&
+	    globals->has_irqchip && (cpuid_ecx(1) & (1U << 21))) {
+		enable_l1_x2apic_and_cli();
+		if ((flags & NESTED_AMD_VINTR_SEND_SELF_IPI) && vector >= 0x10)
+			wrmsr(X86_MSR_X2APIC_SELF_IPI, vector);
+		if (flags & NESTED_AMD_VINTR_SEND_SELF_NMI)
+			wrmsr(X86_MSR_X2APIC_ICR, X86_APIC_ICR_SELF_NMI);
+	}
 }
 
 #endif // EXECUTOR_COMMON_KVM_AMD64_SYZOS_H
