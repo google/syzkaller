@@ -438,6 +438,23 @@ syzos_api_nested_amd_set_intercept {
 	action		int64[0:1]
 }
 
+# Flags for SYZOS_API_NESTED_AMD_VIRT_INTR (must match executor/common_kvm_amd64_syzos.h):
+# 1: set V_IRQ, 2: set V_IGN_TPR, 4: enable V_INTR_MASKING,
+# 8: enable vGIF (V_GIF_ENABLE), 16: set V_GIF,
+# 32: enable vNMI (V_NMI_ENABLE, keeps INTERCEPT_NMI set), 64: set V_NMI_PENDING,
+# 128: set INTERCEPT_VINTR, 256: clear INTERCEPT_INTR,
+# 512: send L1 x2APIC self-IPI (requires KVM_CREATE_IRQCHIP),
+# 1024: send L1 x2APIC self-NMI (requires KVM_CREATE_IRQCHIP).
+nested_amd_vintr_flags = 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024
+
+syzos_api_nested_amd_virt_intr {
+	vm_id		syzos_api_vm_id
+	vector		int64[0:255]
+	v_tpr		int64[0:15]
+	v_intr_prio	int64[0:15]
+	flags		flags[nested_amd_vintr_flags, int64]
+}
+
 # IDs here must match those in executor/common_kvm_amd64_syzos.h.
 syzos_api_call$x86 [
 	uexit				syzos_api$x86[0, intptr]
@@ -480,6 +497,7 @@ syzos_api_call$x86 [
 	nested_amd_set_intercept	syzos_api$x86[385, syzos_api_nested_amd_set_intercept]
 	nested_amd_vmload		syzos_api$x86[386, syzos_api_vm_id]
 	nested_amd_vmsave		syzos_api$x86[387, syzos_api_vm_id]
+	nested_amd_virt_intr		syzos_api$x86[388, syzos_api_nested_amd_virt_intr]
 ] [varlen]
 
 kvm_text_x86 [
