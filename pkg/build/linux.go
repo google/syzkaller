@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -359,6 +360,25 @@ func ElfSymbolHashes(bin string) (SectionHashes, error) {
 	return result, nil
 }
 
+const (
+	maxELFSectionSize int64 = 1 << 30 // 1 GiB per section
+	maxELFTotalSize   int64 = 2 << 30 // 2 GiB total across hashed sections
+)
+
+func readELFSection(sec *elf.Section, limit int64) ([]byte, error) {
+	if sec.Size > uint64(limit) {
+		return nil, fmt.Errorf("ELF section %v size %d exceeds limit %d", sec.Name, sec.Size, limit)
+	}
+	data, err := io.ReadAll(io.LimitReader(sec.Open(), limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("ELF section %v exceeds limit %d", sec.Name, limit)
+	}
+	return data, nil
+}
+
 // elfBinarySignature calculates signature of an elf binary aiming at runtime behavior
 // (text/data, debug info is ignored).
 func elfBinarySignature(bin string, tracer debugtracer.DebugTracer) (string, error) {
@@ -366,11 +386,13 @@ func elfBinarySignature(bin string, tracer debugtracer.DebugTracer) (string, err
 	if err != nil {
 		return "", fmt.Errorf("failed to open binary for signature: %w", err)
 	}
+	defer f.Close()
 	ef, err := elf.NewFile(f)
 	if err != nil {
 		return "", fmt.Errorf("failed to open elf binary: %w", err)
 	}
 	hasher := sha256.New()
+	var totalBytes int64
 	for _, sec := range ef.Sections {
 		// Hash allocated sections (e.g. no debug info as it's not allocated)
 		// with file data (e.g. no bss). We also ignore .notes section as it
@@ -380,10 +402,15 @@ func elfBinarySignature(bin string, tracer debugtracer.DebugTracer) (string, err
 		if sec.Flags&elf.SHF_ALLOC == 0 || sec.Type == elf.SHT_NOBITS || sec.Type == elf.SHT_NOTE {
 			continue
 		}
-		data, err := sec.Data()
+		rem := maxELFTotalSize - totalBytes
+		if rem <= 0 {
+			return "", fmt.Errorf("ELF binary %v exceeds maximum hashed size %d", bin, maxELFTotalSize)
+		}
+		data, err := readELFSection(sec, min(maxELFSectionSize, rem))
 		if err != nil {
 			return "", fmt.Errorf("failed to read ELF section %v: %w", sec.Name, err)
 		}
+		totalBytes += int64(len(data))
 		hasher1 := sha256.New()
 		hasher1.Write(data)
 		hash := hasher1.Sum(nil)

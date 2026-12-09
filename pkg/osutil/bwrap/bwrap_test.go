@@ -59,6 +59,20 @@ func TestCheckProxyAddress(t *testing.T) {
 		"198.18.0.1:80",
 		"240.0.0.1:80",
 		"[::127.0.0.1]:80",
+		"[::ffff:0:127.0.0.1]:80",
+		"[100::1]:80",
+		"192.31.196.1:80",
+		"192.52.193.1:80",
+		"192.175.48.1:80",
+		"[2001:1::1]:443",
+		"[2001:2::1]:443",
+		"[2001:3::1]:443",
+		"[2001:4:112::1]:443",
+		"[2001:10::1]:443",
+		"[2001:20::1]:443",
+		"[2001:30::1]:443",
+		"[3fff::1]:443",
+		"[5f00::1]:443",
 		"[64:ff9b::7f00:1]:80",
 		"[64:ff9b:1::1]:80",
 		"[2001::1]:443",
@@ -702,15 +716,7 @@ func TestWrap(t *testing.T) {
 
 	proxyDir := filepath.Join(baseDir, "proxy")
 	require.NoError(t, os.MkdirAll(proxyDir, 0755))
-	p, err := newProxy(proxyDir, func(ctx context.Context, hostPort string) (net.Conn, error) {
-		if _, _, err := checkProxyAddress(ctx, hostPort); err != nil {
-			return nil, err
-		}
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", srv.Listener.Addr().String())
-	})
-	require.NoError(t, err)
-	defer p.Close()
+	p := newTestRedirectProxy(t, proxyDir, srv.Listener.Addr().String())
 	require.NoError(t, os.Chown(p.sockPath, int(uid), int(gid)))
 
 	netCmd := exec.Command("curl", "-sS", "http://8.8.8.8:80/hello")
@@ -785,14 +791,14 @@ func TestWrapPaths(t *testing.T) {
 	require.NoError(t, os.Symlink("/var", varLink))
 	for _, badDir := range []string{
 		"/", "/tmp", "/var", "/var/tmp", "/var/tmp/sub", "/home", "/home/syzkaller",
-		"/etc", etcLink, homeLink, varLink,
+		"/etc", "/root", etcLink, homeLink, varLink,
 	} {
 		bad := exec.Command("true")
 		bad.Dir = badDir
 		assert.Error(t, Wrap(bad), "expected cmd.Dir=%q to be rejected", badDir)
 	}
 	for _, badRO := range []string{
-		"/var", "/var/tmp", "/home", "/home/syzkaller",
+		"/var", "/var/tmp", "/home", "/home/syzkaller", "/root",
 		etcLink, filepath.Join(etcLink, "passwd"), homeLink, varLink,
 	} {
 		bad := exec.Command("true")
@@ -842,6 +848,335 @@ func TestWrapPaths(t *testing.T) {
 	out, err = roWorkCmd.CombinedOutput()
 	require.Error(t, err, "cmd.Dir must be read-only by default: %s", out)
 	assert.NoFileExists(t, filepath.Join(workDir, "should-fail"))
+}
+
+func TestWrapHardening(t *testing.T) {
+	uid, gid := requireBwrap(t)
+	workDir, err := os.MkdirTemp("", "bwrap-harden-*")
+	require.NoError(t, err)
+	defer os.RemoveAll(workDir)
+	require.NoError(t, os.Chmod(workDir, 0755))
+	require.NoError(t, os.Chown(workDir, int(uid), int(gid)))
+
+	// ExtraFiles must be rejected to prevent leaking host file descriptors.
+	rPipe, wPipe, err := os.Pipe()
+	require.NoError(t, err)
+	defer rPipe.Close()
+	defer wPipe.Close()
+	extraFDCmd := exec.Command("true")
+	extraFDCmd.Dir = workDir
+	extraFDCmd.ExtraFiles = []*os.File{rPipe}
+	assert.Error(t, Wrap(extraFDCmd))
+
+	// Proxy directories must not be mountable into sandboxes.
+	proxyMountDir, err := os.MkdirTemp("/tmp", "syzkaller-proxy-test-*")
+	require.NoError(t, err)
+	defer os.RemoveAll(proxyMountDir)
+	proxyMountCmd := exec.Command("true")
+	proxyMountCmd.Dir = workDir
+	assert.Error(t, Wrap(proxyMountCmd, WithReadOnly(proxyMountDir)))
+
+	// /etc/ssl/private must not be exposed inside the sandbox.
+	sslCmd := exec.Command("sh", "-c", "test ! -e /etc/ssl/private")
+	sslCmd.Dir = workDir
+	require.NoError(t, Wrap(sslCmd))
+	out, err := sslCmd.CombinedOutput()
+	require.NoError(t, err, "output: %s", out)
+
+	// RLIMIT_CORE must be 0 when prlimit is available.
+	if lookupPrlimit() != "" {
+		rlimCmd := exec.Command("sh", "-c", "ulimit -c")
+		rlimCmd.Dir = workDir
+		require.NoError(t, Wrap(rlimCmd))
+		out, err = rlimCmd.CombinedOutput()
+		require.NoError(t, err, "output: %s", out)
+		assert.Equal(t, "0", strings.TrimSpace(string(out)))
+	}
+}
+
+func newTestRedirectProxy(t *testing.T, dir, targetAddr string) *proxy {
+	t.Helper()
+	p, err := newProxy(dir, func(ctx context.Context, hostPort string) (net.Conn, error) {
+		if _, _, err := checkProxyAddress(ctx, hostPort); err != nil {
+			return nil, err
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", targetAddr)
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = p.Close() })
+	return p
+}
+
+func TestGitProxyScriptRejectsInvalidArgs(t *testing.T) {
+	p, err := newProxy(t.TempDir(), dialProxy)
+	require.NoError(t, err)
+	defer p.Close()
+
+	badCases := [][2]string{
+		{"", "9418"},
+		{"example.com", ""},
+		{"example.com\r\nCONNECT evil:80", "9418"},
+		{"example.com\nfoo", "9418"},
+		{"example.com foo", "9418"},
+		{"example.com", "9418\r\n"},
+		{"example.com", "abc"},
+	}
+	for _, tc := range badCases {
+		cmd := exec.Command(p.scriptPath, tc[0], tc[1])
+		err := cmd.Run()
+		assert.Error(t, err, "expected git-proxy.sh(%q, %q) to fail", tc[0], tc[1])
+	}
+}
+
+func TestProxyPerSandboxIsolation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, "ok")
+	}))
+	defer srv.Close()
+
+	holdCh := make(chan struct{})
+	defer close(holdCh)
+	p, err := newProxy(t.TempDir(), func(ctx context.Context, hostPort string) (net.Conn, error) {
+		if hostPort == "hold.example:80" {
+			select {
+			case <-holdCh:
+			case <-ctx.Done():
+			}
+			return nil, errors.New("canceled")
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	})
+	require.NoError(t, err)
+	defer p.Close()
+
+	sockA, cleanA, err := p.openSandboxSocket(0, 0, 2)
+	require.NoError(t, err)
+	defer cleanA()
+	sockB, cleanB, err := p.openSandboxSocket(0, 0, 2)
+	require.NoError(t, err)
+	defer cleanB()
+
+	// Saturate sandbox A's connection limit.
+	var held []net.Conn
+	defer func() {
+		for _, c := range held {
+			c.Close()
+		}
+	}()
+	for range 2 {
+		c, err := net.Dial("unix", sockA)
+		require.NoError(t, err)
+		_, err = fmt.Fprintf(c, "CONNECT hold.example:80\n")
+		require.NoError(t, err)
+		held = append(held, c)
+	}
+	// Give the proxy time to enter the dial callback for socket A.
+	time.Sleep(50 * time.Millisecond)
+
+	// Sandbox B must still succeed immediately despite sandbox A being saturated.
+	cB, err := net.DialTimeout("unix", sockB, 2*time.Second)
+	require.NoError(t, err)
+	defer cB.Close()
+	require.NoError(t, cB.SetDeadline(time.Now().Add(2*time.Second)))
+	_, err = fmt.Fprintf(cB, "GET http://8.8.8.8/hello HTTP/1.1\r\nHost: 8.8.8.8\r\nConnection: close\r\n\r\n")
+	require.NoError(t, err)
+	resp, err := http.ReadResponse(bufio.NewReader(cB), nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "ok", string(body))
+}
+
+func TestProxyHTTPForwardAndConnect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			reqBody, _ := io.ReadAll(r.Body)
+			_, _ = fmt.Fprintf(w, "http-ok:%s:%s", r.URL.Path, reqBody)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "http-ok:%s", r.URL.Path)
+	}))
+	defer srv.Close()
+
+	p := newTestRedirectProxy(t, t.TempDir(), srv.Listener.Addr().String())
+
+	// Allowed plain HTTP forward request.
+	c, err := net.Dial("unix", p.sockPath)
+	require.NoError(t, err)
+	_, err = fmt.Fprintf(c, "GET http://8.8.8.8/test HTTP/1.1\r\nHost: 8.8.8.8\r\nConnection: close\r\n\r\n")
+	require.NoError(t, err)
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	c.Close()
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "http-ok:/test", string(body))
+
+	// Allowed HTTP CONNECT tunnel.
+	c, err = net.Dial("unix", p.sockPath)
+	require.NoError(t, err)
+	_, err = fmt.Fprintf(c, "CONNECT 8.8.8.8:443 HTTP/1.1\r\nHost: 8.8.8.8:443\r\n\r\n")
+	require.NoError(t, err)
+	br := bufio.NewReader(c)
+	statusLine, err := br.ReadString('\n')
+	require.NoError(t, err)
+	assert.Contains(t, statusLine, "200 Connection Established")
+	_, err = br.ReadString('\n')
+	require.NoError(t, err)
+	_, err = fmt.Fprintf(c, "GET /tunnel HTTP/1.1\r\nHost: 8.8.8.8\r\nConnection: close\r\n\r\n")
+	require.NoError(t, err)
+	resp, err = http.ReadResponse(br, nil)
+	require.NoError(t, err)
+	body, err = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	c.Close()
+	require.NoError(t, err)
+	assert.Equal(t, "http-ok:/tunnel", string(body))
+
+	// Allowed plain HTTP forward request with a long URL (>4 KiB bufio buffer).
+	longQuery := "sig=" + strings.Repeat("a", 8192)
+	c, err = net.Dial("unix", p.sockPath)
+	require.NoError(t, err)
+	_, err = fmt.Fprintf(c, "GET http://8.8.8.8/long?%s HTTP/1.1\r\nHost: 8.8.8.8\r\nConnection: close\r\n\r\n", longQuery)
+	require.NoError(t, err)
+	resp, err = http.ReadResponse(bufio.NewReader(c), nil)
+	require.NoError(t, err)
+	body, err = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	c.Close()
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "http-ok:/long", string(body))
+
+	// Allowed HTTP CONNECT tunnel with a long header (>4 KiB bufio buffer).
+	c, err = net.Dial("unix", p.sockPath)
+	require.NoError(t, err)
+	_, err = fmt.Fprintf(c, "CONNECT 8.8.8.8:443 HTTP/1.1\r\nHost: 8.8.8.8:443\r\nUser-Agent: %s\r\n\r\n",
+		strings.Repeat("x", 8192))
+	require.NoError(t, err)
+	br = bufio.NewReader(c)
+	statusLine, err = br.ReadString('\n')
+	require.NoError(t, err)
+	assert.Contains(t, statusLine, "200 Connection Established")
+	c.Close()
+}
+
+func TestProxyHTTPBoundsAndBlocking(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqBody, _ := io.ReadAll(r.Body)
+		_, _ = fmt.Fprintf(w, "http-ok:%s:%s", r.URL.Path, reqBody)
+	}))
+	defer srv.Close()
+
+	p := newTestRedirectProxy(t, t.TempDir(), srv.Listener.Addr().String())
+
+	// Oversized request lines and header blocks are rejected cleanly.
+	var manyHeaders strings.Builder
+	manyHeaders.WriteString("GET http://8.8.8.8/many HTTP/1.1\r\nHost: 8.8.8.8\r\n")
+	for range maxHTTPProxyHeaders + 1 {
+		manyHeaders.WriteString("X-H: 1\r\n")
+	}
+	manyHeaders.WriteString("\r\n")
+	oversizedHeader := strings.Repeat("b", maxHTTPHeaderBytes+1)
+	for _, oversized := range []string{
+		fmt.Sprintf("GET http://8.8.8.8/%s HTTP/1.1\r\nHost: 8.8.8.8\r\n\r\n", strings.Repeat("a", maxHTTPRequestLine+1)),
+		fmt.Sprintf("GET http://8.8.8.8/hdr HTTP/1.1\r\nHost: 8.8.8.8\r\nX-Pad: %s\r\n\r\n", oversizedHeader),
+		manyHeaders.String(),
+		fmt.Sprintf("CONNECT 8.8.8.8:443 HTTP/1.1\r\nX-Pad: %s\r\n\r\n", oversizedHeader),
+	} {
+		c, err := net.Dial("unix", p.sockPath)
+		require.NoError(t, err)
+		_, _ = c.Write([]byte(oversized))
+		data, _ := io.ReadAll(c)
+		c.Close()
+		assert.Empty(t, data)
+	}
+
+	// Plain HTTP POST with body passes headers and body cleanly through the forward proxy.
+	c, err := net.Dial("unix", p.sockPath)
+	require.NoError(t, err)
+	postReq := "POST http://8.8.8.8/upload HTTP/1.1\r\n" +
+		"Host: 8.8.8.8\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+	_, err = c.Write([]byte(postReq))
+	require.NoError(t, err)
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	c.Close()
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "http-ok:/upload:hello", string(body))
+
+	// Blocked destinations must return 403 Forbidden for both GET and CONNECT.
+	for _, req := range []string{
+		"GET http://127.0.0.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+		"GET http://169.254.169.254/ HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n",
+		"CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n\r\n",
+		"CONNECT 169.254.169.254:80 HTTP/1.1\r\nHost: 169.254.169.254:80\r\n\r\n",
+	} {
+		c, err := net.Dial("unix", p.sockPath)
+		require.NoError(t, err)
+		_, err = c.Write([]byte(req))
+		require.NoError(t, err)
+		line, err := bufio.NewReader(c).ReadString('\n')
+		c.Close()
+		require.NoError(t, err)
+		assert.Contains(t, line, "403 Forbidden", "request: %q", req)
+	}
+}
+
+func TestWrapHTTPProxy(t *testing.T) {
+	uid, gid := requireBwrap(t)
+	baseDir, err := os.MkdirTemp("/tmp", "bwrap-httpproxy-*")
+	require.NoError(t, err)
+	defer os.RemoveAll(baseDir)
+	require.NoError(t, os.Chmod(baseDir, 0755))
+
+	workDir := filepath.Join(baseDir, "work")
+	require.NoError(t, os.MkdirAll(workDir, 0755))
+	require.NoError(t, os.Chown(workDir, int(uid), int(gid)))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, "via-http-proxy")
+	}))
+	defer srv.Close()
+
+	p := newTestRedirectProxy(t, baseDir, srv.Listener.Addr().String())
+	require.NoError(t, os.Chown(p.sockPath, int(uid), int(gid)))
+
+	// Allowed request flows through the sandbox loopback HTTP proxy bridge.
+	okCmd := exec.Command("curl", "-fsS", "http://8.8.8.8/hello")
+	okCmd.Dir = workDir
+	require.NoError(t, Wrap(okCmd, withCustomHTTPProxy(p)))
+	out, err := okCmd.CombinedOutput()
+	require.NoError(t, err, "output: %s", out)
+	assert.Equal(t, "via-http-proxy", strings.TrimSpace(string(out)))
+
+	// Host loopback and metadata addresses are blocked (isolated netns + filtered proxy).
+	blockedCmd := exec.Command("curl", "-fsS", srv.URL)
+	blockedCmd.Dir = workDir
+	require.NoError(t, Wrap(blockedCmd, withCustomHTTPProxy(p)))
+	out, err = blockedCmd.CombinedOutput()
+	require.Error(t, err, "expected host loopback to be blocked: %s", out)
+
+	// Default WithHTTPProxy also rejects mutually exclusive options and runs cleanly.
+	conflictCmd := exec.Command("true")
+	conflictCmd.Dir = workDir
+	assert.Error(t, Wrap(conflictCmd, WithNetworkProxy(), WithHTTPProxy()))
+
+	metaCmd := exec.Command("curl", "-fsS", "http://169.254.169.254/")
+	metaCmd.Dir = workDir
+	require.NoError(t, Wrap(metaCmd, WithHTTPProxy()))
+	defer Cleanup(metaCmd)
+	out, err = metaCmd.CombinedOutput()
+	require.Error(t, err, "expected link-local address to be blocked: %s", out)
 }
 
 func requireBwrap(t *testing.T) (uint32, uint32) {

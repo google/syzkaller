@@ -13,11 +13,15 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
+	"weak"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -25,6 +29,8 @@ const (
 	sandboxHome      = "/home/syzkaller"
 	tmpfsSizeLarge   = int64(8) << 30 // 8 GiB (/tmp and HOME, e.g. for Bazel caches and build temporaries)
 	tmpfsSizeDefault = 64 << 20       // 64 MiB
+	maxSandboxNproc  = 8192
+	maxSandboxFsize  = 32 << 30 // 32 GiB
 )
 
 type sandboxCreds struct {
@@ -37,6 +43,7 @@ type Option func(*config)
 
 type config struct {
 	netProxy    bool
+	httpProxy   bool
 	hostNet     bool
 	customProxy *proxy
 	readOnly    []string
@@ -51,10 +58,25 @@ func withCustomProxy(p *proxy) Option {
 	}
 }
 
-// WithNetworkProxy enables outbound HTTP/HTTPS/git access via the filtered proxy.
+func withCustomHTTPProxy(p *proxy) Option {
+	return func(c *config) {
+		c.httpProxy = true
+		c.customProxy = p
+	}
+}
+
+// WithNetworkProxy enables outbound HTTP/HTTPS/git access via the filtered SOCKS5 proxy.
 func WithNetworkProxy() Option {
 	return func(c *config) {
 		c.netProxy = true
+	}
+}
+
+// WithHTTPProxy enables outbound HTTP/HTTPS/git access via an in-sandbox loopback bridge
+// forwarding to the filtered host HTTP/HTTPS proxy inside an isolated network namespace.
+func WithHTTPProxy() Option {
+	return func(c *config) {
+		c.httpProxy = true
 	}
 }
 
@@ -105,7 +127,9 @@ var bwrapSystemMounts = []string{
 	"/etc/ld.so.conf",
 	"/etc/ld.so.conf.d",
 	// TLS roots and system-wide git config (e.g. safe.directory).
-	"/etc/ssl",
+	// Mount only certs and openssl.cnf rather than all of /etc/ssl (which may contain /etc/ssl/private).
+	"/etc/ssl/certs",
+	"/etc/ssl/openssl.cnf",
 	"/etc/ca-certificates",
 	"/etc/gitconfig",
 	// DNS/NSS config and UID/GID tables (/etc/shadow is omitted; git, python, and id
@@ -143,6 +167,13 @@ var (
 			return "", fmt.Errorf("bwrap not found: %w", err)
 		}
 		return path, nil
+	})
+	lookupPrlimit = sync.OnceValue(func() string {
+		path, err := exec.LookPath("prlimit")
+		if err != nil {
+			return ""
+		}
+		return path
 	})
 	checkAvailable = sync.OnceValue(func() error {
 		// Pass a nested /tmp path so Wrap also exercises --dir and --chmod from bwrapBindArgs,
@@ -188,6 +219,7 @@ var (
 		"/run",
 		"/etc",
 		"/boot",
+		"/root",
 		"/var/tmp",
 	}
 	// Special tmpfs mounts created by Wrap whose parent directories (/var, /home)
@@ -220,15 +252,34 @@ func Available() error {
 // irrespective of the order of options. If the same path is requested both read-only
 // and read-write, it is mounted read-write.
 func Wrap(cmd *exec.Cmd, opts ...Option) error {
+	var success bool
+	defer func() {
+		if !success {
+			Cleanup(cmd)
+		}
+	}()
 	if len(cmd.Env) > 0 {
 		return errors.New("bwrap: cmd.Env must not be set; use WithEnv")
+	}
+	if len(cmd.ExtraFiles) > 0 {
+		return errors.New("bwrap: cmd.ExtraFiles must not be set")
 	}
 	var cfg config
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	if cfg.netProxy && cfg.hostNet {
-		return errors.New("bwrap: WithNetworkProxy and WithHostNet are mutually exclusive")
+	netModes := 0
+	if cfg.netProxy {
+		netModes++
+	}
+	if cfg.httpProxy {
+		netModes++
+	}
+	if cfg.hostNet {
+		netModes++
+	}
+	if netModes > 1 {
+		return errors.New("bwrap: WithNetworkProxy, WithHTTPProxy, and WithHostNet are mutually exclusive")
 	}
 	creds, err := lookupUser()
 	if err != nil {
@@ -282,51 +333,97 @@ func Wrap(cmd *exec.Cmd, opts ...Option) error {
 	args = append(args, mountArgs...)
 	args = append(args, "--chdir", chdir)
 
-	if cfg.netProxy {
-		p := cfg.customProxy
-		if p == nil {
-			p, err = startDefaultProxy()
-			if err != nil {
-				return err
-			}
-		}
-		// "socks5h://localhost/<path>" is libcurl's syntax for a SOCKS5 proxy over a Unix
-		// domain socket (used by git's HTTP/HTTPS transport and curl). Non-libcurl tools
-		// generally do not understand this URL scheme, which is fine because the proxy is
-		// intended for git (HTTP/HTTPS via libcurl, git:// via GIT_PROXY_COMMAND) while
-		// other tools fail closed in the isolated network namespace.
-		// Set both lowercase and uppercase proxy variables: libcurl ignores uppercase
-		// HTTP_PROXY (to avoid CGI header collisions) and reads lowercase http_proxy,
-		// https_proxy/HTTPS_PROXY, and ALL_PROXY, while setting all variants ensures any
-		// pre-existing host proxy variables are overridden.
-		const (
-			sandboxSock      = "/run/.syz_proxy.sock"
-			sandboxGitScript = "/run/.syz_git_proxy"
-			proxyURL         = "socks5h://localhost" + sandboxSock
-		)
-		args = append(args,
-			"--ro-bind", p.sockPath, sandboxSock,
-			"--ro-bind", p.scriptPath, sandboxGitScript,
-			"--setenv", "ALL_PROXY", proxyURL,
-			"--setenv", "http_proxy", proxyURL,
-			"--setenv", "https_proxy", proxyURL,
-			"--setenv", "HTTP_PROXY", proxyURL,
-			"--setenv", "HTTPS_PROXY", proxyURL,
-			"--setenv", "GIT_PROXY_COMMAND", sandboxGitScript,
-		)
+	proxyArgs, execPrefix, err := bwrapProxyArgs(cmd, &cfg, creds)
+	if err != nil {
+		return err
 	}
+	args = append(args, proxyArgs...)
 	// Lock the ephemeral root tmpfs itself read-only (non-recursively) after all
 	// mountpoints and --dir targets have been created so writes cannot hit /.
-	args = append(args, "--remount-ro", "/", "--", execPath)
+	args = append(args, "--remount-ro", "/", "--")
+	args = append(args, execPrefix...)
+	args = append(args, execPath)
 	args = append(args, origArgs[1:]...)
-	cmd.Path = bwrapPath
-	cmd.Args = args
+	if prlimitArgs := bwrapPrlimitArgs(); len(prlimitArgs) > 0 {
+		// Wrap bwrap itself with prlimit so rlimits are inherited by the sandboxed
+		// process while preserving bwrap's own "bwrap: execvp ..." diagnostics.
+		cmd.Path = prlimitArgs[0]
+		cmd.Args = slices.Concat(prlimitArgs, args)
+	} else {
+		cmd.Path = bwrapPath
+		cmd.Args = args
+	}
 	// Clear cmd.Env so unallowed host variables (e.g. API keys) are not even
 	// exposed in the outer bwrap process's /proc/1/environ inside the PID namespace.
 	cmd.Env = []string{}
 	// Bwrap sets the working directory inside the sandbox via --chdir.
 	cmd.Dir = ""
+	success = true
 	return nil
+}
+
+func bwrapProxyArgs(cmd *exec.Cmd, cfg *config, creds sandboxCreds) ([]string, []string, error) {
+	if !cfg.netProxy && !cfg.httpProxy {
+		return nil, nil, nil
+	}
+	p := cfg.customProxy
+	var sockPath string
+	if p == nil {
+		var err error
+		p, err = startDefaultProxy()
+		if err != nil {
+			return nil, nil, err
+		}
+		var cleanup func()
+		sockPath, cleanup, err = p.openSandboxSocket(creds.uid, creds.gid, maxConnsPerSandbox)
+		if err != nil {
+			return nil, nil, err
+		}
+		registerCleanup(cmd, cleanup)
+	} else {
+		sockPath = p.sockPath
+	}
+	const (
+		sandboxSock       = "/run/.syz_proxy.sock"
+		sandboxGitScript  = "/run/.syz_git_proxy"
+		sandboxHTTPScript = "/run/.syz_http_proxy"
+	)
+	args := []string{
+		"--ro-bind", sockPath, sandboxSock,
+		"--ro-bind", p.scriptPath, sandboxGitScript,
+		"--setenv", "GIT_PROXY_COMMAND", sandboxGitScript,
+	}
+	if cfg.httpProxy {
+		const httpProxyURL = "http://127.0.0.1:3128"
+		args = append(args,
+			"--ro-bind", p.httpScriptPath, sandboxHTTPScript,
+			"--setenv", "http_proxy", httpProxyURL,
+			"--setenv", "https_proxy", httpProxyURL,
+			"--setenv", "HTTP_PROXY", httpProxyURL,
+			"--setenv", "HTTPS_PROXY", httpProxyURL,
+			"--setenv", "NO_PROXY", "",
+			"--setenv", "no_proxy", "",
+		)
+		return args, []string{sandboxHTTPScript}, nil
+	}
+	// "socks5h://localhost/<path>" is libcurl's syntax for a SOCKS5 proxy over a Unix
+	// domain socket (used by git's HTTP/HTTPS transport and curl). Non-libcurl tools
+	// generally do not understand this URL scheme, which is fine because the proxy is
+	// intended for git (HTTP/HTTPS via libcurl, git:// via GIT_PROXY_COMMAND) while
+	// other tools fail closed in the isolated network namespace.
+	// Set both lowercase and uppercase proxy variables: libcurl ignores uppercase
+	// HTTP_PROXY (to avoid CGI header collisions) and reads lowercase http_proxy,
+	// https_proxy/HTTPS_PROXY, and ALL_PROXY, while setting all variants ensures any
+	// pre-existing host proxy variables are overridden.
+	const proxyURL = "socks5h://localhost" + sandboxSock
+	args = append(args,
+		"--setenv", "ALL_PROXY", proxyURL,
+		"--setenv", "http_proxy", proxyURL,
+		"--setenv", "https_proxy", proxyURL,
+		"--setenv", "HTTP_PROXY", proxyURL,
+		"--setenv", "HTTPS_PROXY", proxyURL,
+	)
+	return args, nil, nil
 }
 
 func bwrapEnvArgs(extra []string) ([]string, error) {
@@ -458,6 +555,7 @@ func bwrapMountArgs(mounts map[string]bool) ([]string, error) {
 	for _, p := range paths {
 		if p == "/" || p == "/tmp" || p == sandboxHome ||
 			isUnderAny(p, bwrapForbiddenMounts) ||
+			isProxyMountPath(p) ||
 			isAncestorOfAny(p, bwrapShadowedMounts) {
 			return nil, fmt.Errorf("bwrap: refusing to mount %q", p)
 		}
@@ -524,4 +622,66 @@ func isAncestorOfAny(p string, targets []string) bool {
 
 func isUnderSystemMounts(p string) bool {
 	return isUnderAny(filepath.Clean(p), bwrapSystemMounts)
+}
+
+func isProxyMountPath(p string) bool {
+	if strings.HasPrefix(p, "/tmp/syzkaller-proxy-") {
+		return true
+	}
+	proxyDirMu.RLock()
+	dir := activeProxyDir
+	proxyDirMu.RUnlock()
+	return dir != "" && (p == dir || strings.HasPrefix(p, dir+"/"))
+}
+
+// bwrapPrlimitArgs returns optional prlimit prefix arguments that enforce baseline
+// resource limits (RLIMIT_CORE=0, bounded RLIMIT_NPROC and RLIMIT_FSIZE) without
+// exceeding current hard limits.
+func bwrapPrlimitArgs() []string {
+	prlimitPath := lookupPrlimit()
+	if prlimitPath == "" {
+		return nil
+	}
+	args := []string{prlimitPath, "--core=0"}
+	if lim := cappedRlimit(unix.RLIMIT_NPROC, maxSandboxNproc); lim > 0 {
+		args = append(args, fmt.Sprintf("--nproc=%d", lim))
+	}
+	if lim := cappedRlimit(unix.RLIMIT_FSIZE, maxSandboxFsize); lim > 0 {
+		args = append(args, fmt.Sprintf("--fsize=%d", lim))
+	}
+	return append(args, "--")
+}
+
+func cappedRlimit(resource int, desired uint64) uint64 {
+	var rl unix.Rlimit
+	if err := unix.Getrlimit(resource, &rl); err != nil {
+		return 0
+	}
+	if rl.Max != unix.RLIM_INFINITY && rl.Max < desired {
+		return rl.Max
+	}
+	return desired
+}
+
+var sandboxCleanups sync.Map // map[weak.Pointer[exec.Cmd]]func()
+
+func registerCleanup(cmd *exec.Cmd, cleanup func()) {
+	key := weak.Make(cmd)
+	sandboxCleanups.Store(key, cleanup)
+	runtime.AddCleanup(cmd, func(fn func()) {
+		fn()
+		sandboxCleanups.Delete(key)
+	}, cleanup)
+}
+
+// Cleanup releases per-command sandbox resources (such as a per-sandbox proxy socket)
+// associated with cmd. It is safe to call multiple times or on unwrapped commands.
+func Cleanup(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	key := weak.Make(cmd)
+	if fn, ok := sandboxCleanups.LoadAndDelete(key); ok {
+		fn.(func())()
+	}
 }
