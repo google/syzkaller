@@ -422,12 +422,13 @@ func TestAgentRegistrationErrors(t *testing.T) {
 		})
 }
 
-func TestOutputOverflow(t *testing.T) {
+func TestThinkingLevelReduction(t *testing.T) {
 	type flowResults struct {
 		Result string
 		Output int
 	}
 	overflowErr := &backend.OutputTokenOverflowError{Err: errors.New("MAX_TOKENS")}
+	timeoutErr := &backend.TimeoutError{Err: errors.New("deadline exceeded")}
 	testFlow[struct{}, flowResults](t, nil, "MAX_TOKENS",
 		&LLMAgent{
 			Reply: "Result",
@@ -437,8 +438,9 @@ func TestOutputOverflow(t *testing.T) {
 		},
 		[]any{
 			// First return few overflow errors. The framework should reduce amount of thinking.
+			// A timeout reduces it the same way.
 			overflowErr,
-			overflowErr,
+			timeoutErr,
 			overflowErr,
 			// But in the end the invocation succeeds.
 			&backend.Part{FunctionCall: &backend.FunctionCall{Name: "set-results", Args: map[string]any{"Output": 42}}},

@@ -254,8 +254,9 @@ func (c *client) GenerateContent(ctx context.Context, model string, cfg *backend
 	if err != nil {
 		if timedCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 			// The internal 10-minute timeout expired, but the parent context is still alive.
-			// This means the LLM request hung. We should retry.
-			return nil, &backend.RetryError{Delay: time.Second, Err: err}
+			// This means the LLM request hung, or the model needs more time than that to reply.
+			// The caller retries such requests with less thinking.
+			return nil, &backend.TimeoutError{Err: err}
 		}
 		return nil, parseLLMError(err, model)
 	}
