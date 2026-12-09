@@ -374,6 +374,23 @@ syzos_api_nested_intel_post_intr {
 	flags	flags[nested_pi_flags, int64]
 }
 
+# Intel VM-entry event injection types (Intel SDM Vol. 3C 24.8.3):
+# 0 = external interrupt, 1 = reserved, 2 = NMI, 3 = hardware exception,
+# 4 = software interrupt, 5 = privileged software exception,
+# 6 = software exception, 7 = other event (MTF).
+# Flags: 1 = valid, 2 = deliver error code, 4 = set exception bitmap bit,
+# 8 = set L2 RFLAGS.IF, 16 = block by STI, 32 = block by MOV SS, 64 = block NMI.
+nested_intel_inject_flags = 1, 2, 4, 8, 16, 32, 64
+
+syzos_api_nested_intel_inject_event {
+	vm_id		syzos_api_vm_id
+	vector		int64[0:255]
+	type		int64[0:7]
+	error_code	int64
+	insn_len	int64[0:16]
+	flags		flags[nested_intel_inject_flags, int64]
+}
+
 syzos_api_nested_amd_vmcb_write_mask {
 	vm_id		syzos_api_vm_id
 	offset		vmcb_offset
@@ -489,6 +506,7 @@ syzos_api_call$x86 [
 	nested_intel_evmcs_enable	syzos_api$x86[348, syzos_api_nested_intel_evmcs_enable]
 	nested_intel_evmcs_write_mask	syzos_api$x86[349, syzos_api_nested_intel_evmcs_write_mask]
 	nested_intel_post_intr		syzos_api$x86[350, syzos_api_nested_intel_post_intr]
+	nested_intel_inject_event	syzos_api$x86[351, syzos_api_nested_intel_inject_event]
 	nested_amd_vmcb_write_mask	syzos_api$x86[380, syzos_api_nested_amd_vmcb_write_mask]
 	nested_amd_invlpga		syzos_api$x86[381, syzos_api_nested_amd_invlpga]
 	nested_amd_stgi			syzos_api$x86[382, void]

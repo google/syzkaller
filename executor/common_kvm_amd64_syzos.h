@@ -49,6 +49,7 @@ typedef enum {
 	SYZOS_API_NESTED_INTEL_EVMCS_ENABLE = 348,
 	SYZOS_API_NESTED_INTEL_EVMCS_WRITE_MASK = 349,
 	SYZOS_API_NESTED_INTEL_POST_INTR = 350,
+	SYZOS_API_NESTED_INTEL_INJECT_EVENT = 351,
 	SYZOS_API_NESTED_AMD_VMCB_WRITE_MASK = 380,
 	SYZOS_API_NESTED_AMD_INVLPGA = 381,
 	SYZOS_API_NESTED_AMD_STGI = 382,
@@ -102,6 +103,16 @@ typedef enum {
 	NESTED_AMD_VINTR_SEND_SELF_IPI = 1 << 9,
 	NESTED_AMD_VINTR_SEND_SELF_NMI = 1 << 10,
 } nested_amd_vintr_flags;
+
+typedef enum {
+	NESTED_INTEL_INJECT_VALID = 1 << 0,
+	NESTED_INTEL_INJECT_ERRCODE = 1 << 1,
+	NESTED_INTEL_INJECT_TRAP_EXC = 1 << 2,
+	NESTED_INTEL_INJECT_SET_IF = 1 << 3,
+	NESTED_INTEL_INJECT_BLOCK_STI = 1 << 4,
+	NESTED_INTEL_INJECT_BLOCK_MOV_SS = 1 << 5,
+	NESTED_INTEL_INJECT_BLOCK_NMI = 1 << 6,
+} nested_intel_inject_flags;
 
 // Non-VMCS Hyper-V fields mutated by SYZOS_API_NESTED_INTEL_EVMCS_WRITE_MASK.
 typedef enum {
@@ -205,6 +216,16 @@ struct api_call_memwrite {
 	uint64 offset;
 	uint64 value;
 	uint64 len;
+};
+
+struct api_call_nested_intel_inject_event {
+	struct api_call_header header;
+	uint64 vm_id;
+	uint64 vector;
+	uint64 type;
+	uint64 error_code;
+	uint64 insn_len;
+	uint64 flags;
 };
 
 // This struct must match the push/pop order in nested_vm_exit_handler_intel_asm().
@@ -498,6 +519,7 @@ GUEST_CODE static void guest_handle_nested_intel_vmwrite(struct api_call_2* cmd)
 GUEST_CODE static void guest_handle_nested_intel_evmcs_enable(struct api_call_2* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_intel_evmcs_write_mask(struct api_call_5* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_intel_post_intr(struct api_call_4* cmd, uint64 cpu_id);
+GUEST_CODE static void guest_handle_nested_intel_inject_event(struct api_call_nested_intel_inject_event* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_amd_vmcb_write_mask(struct api_call_5* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_amd_invlpga(struct api_call_2* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_amd_stgi();
@@ -750,6 +772,9 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_NESTED_INTEL_POST_INTR) {
 			// Configure nested APICv / posted interrupts and optionally send an L1 self-IPI.
 			guest_handle_nested_intel_post_intr((struct api_call_4*)cmd, cpu);
+		} else if (call == SYZOS_API_NESTED_INTEL_INJECT_EVENT) {
+			// Inject a VM-entry event into the L2 guest via VMCS.
+			guest_handle_nested_intel_inject_event((struct api_call_nested_intel_inject_event*)cmd, cpu);
 		} else if (call == SYZOS_API_NESTED_AMD_VMCB_WRITE_MASK) {
 			// Write to a VMCB field using masks.
 			guest_handle_nested_amd_vmcb_write_mask((struct api_call_5*)cmd, cpu);
@@ -796,6 +821,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 		return sizeof(struct api_call_cpuid);
 	if (call == SYZOS_API_MEMWRITE)
 		return sizeof(struct api_call_memwrite);
+	if (call == SYZOS_API_NESTED_INTEL_INJECT_EVENT)
+		return sizeof(struct api_call_nested_intel_inject_event);
 	if (call == SYZOS_API_HYPERCALL)
 		return __builtin_offsetof(struct api_call_hypercall, data);
 	if (call == SYZOS_API_NESTED_LOAD_CODE)
@@ -1994,6 +2021,8 @@ GUEST_CODE static noinline void init_vmcs_control_fields(uint64 cpu_id, uint64 v
 	vmwrite(VMCS_VM_EXIT_MSR_LOAD_COUNT, 0);
 	vmwrite(VMCS_VM_ENTRY_MSR_LOAD_COUNT, 0);
 	vmwrite(VMCS_VM_ENTRY_INTR_INFO_FIELD, 0);
+	vmwrite(VMCS_VM_ENTRY_EXCEPTION_ERROR_CODE, 0);
+	vmwrite(VMCS_VM_ENTRY_INSTRUCTION_LEN, 0);
 	if (vmcs_field_exists(VMCS_TPR_THRESHOLD))
 		vmwrite(VMCS_TPR_THRESHOLD, 0);
 }
@@ -3554,6 +3583,49 @@ guest_handle_nested_intel_post_intr(struct api_call_4* cmd, uint64 cpu_id)
 		enable_l1_x2apic_and_cli();
 		wrmsr(X86_MSR_X2APIC_SELF_IPI, self_vec);
 	}
+}
+
+// Inject a VM-entry event (interrupt, NMI, exception, or MTF) into an Intel L2 VM
+// via VMCS_VM_ENTRY_INTR_INFO_FIELD, and optionally configure L2 RFLAGS.IF, exception
+// interception, or interruptibility blocking state.
+GUEST_CODE static noinline void
+guest_handle_nested_intel_inject_event(struct api_call_nested_intel_inject_event* cmd, uint64 cpu_id)
+{
+	if (get_cpu_vendor() != CPU_VENDOR_INTEL)
+		return;
+	uint64 vm_id = cmd->vm_id;
+	if (!nested_vm_id_valid(vm_id) || !nested_select_vm_intel(cpu_id, vm_id))
+		return;
+
+	// Intel SDM Vol. 3C 24.8.3: bits [7:0] = vector, [10:8] = type,
+	// bit 11 = deliver error code, bit 31 = valid.
+	uint32 intr_info = ((uint32)(cmd->vector & 0xff)) | (((uint32)(cmd->type & 0x7)) << 8);
+	if (cmd->flags & NESTED_INTEL_INJECT_ERRCODE)
+		intr_info |= (1U << 11);
+	if (cmd->flags & NESTED_INTEL_INJECT_VALID)
+		intr_info |= (1U << 31);
+
+	nested_vmwrite(cpu_id, vm_id, VMCS_VM_ENTRY_INTR_INFO_FIELD, intr_info);
+	nested_vmwrite(cpu_id, vm_id, VMCS_VM_ENTRY_EXCEPTION_ERROR_CODE, (uint32)cmd->error_code);
+	nested_vmwrite(cpu_id, vm_id, VMCS_VM_ENTRY_INSTRUCTION_LEN, (uint32)cmd->insn_len);
+
+	if ((cmd->flags & NESTED_INTEL_INJECT_TRAP_EXC) && (cmd->vector < 32))
+		nested_vmcs_set_bits(cpu_id, vm_id, VMCS_EXCEPTION_BITMAP, 1ULL << cmd->vector);
+
+	if (cmd->flags & NESTED_INTEL_INJECT_SET_IF)
+		nested_vmcs_set_bits(cpu_id, vm_id, VMCS_GUEST_RFLAGS, 1ULL << 9);
+
+	// Apply interruptibility blocking flags (bit 0 = STI, bit 1 = MOV SS, bit 3 = NMI)
+	// while preserving any bits already set via VMWRITE_MASK.
+	uint64 intr_state = 0;
+	if (cmd->flags & NESTED_INTEL_INJECT_BLOCK_STI)
+		intr_state |= 1ULL << 0;
+	if (cmd->flags & NESTED_INTEL_INJECT_BLOCK_MOV_SS)
+		intr_state |= 1ULL << 1;
+	if (cmd->flags & NESTED_INTEL_INJECT_BLOCK_NMI)
+		intr_state |= 1ULL << 3;
+	if (intr_state)
+		nested_vmcs_set_bits(cpu_id, vm_id, VMCS_GUEST_INTERRUPTIBILITY_INFO, intr_state);
 }
 
 GUEST_CODE static noinline void
