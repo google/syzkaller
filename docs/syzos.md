@@ -124,7 +124,7 @@ The following primitives control the nested guest's existence and execution flow
 
 ##### State Mutation (Architecture Specific)
 To stress the host's handling of invalid or edge-case states, SYZOS allows direct mutation of the hardware control structures. This is done by applying the "set/unset/flip" mask logic: `new_val = (old_val & ~unset_mask) | set_mask ^ flip_mask`.
-The SYZOS commands are **`SYZOS_API_NESTED_INTEL_VMWRITE_MASK`** (mutates the VMCS fields on Intel) and **`SYZOS_API_NESTED_AMD_VMCB_WRITE_MASK`** (VMCB on AMD). On Intel VMX, **`SYZOS_API_NESTED_INTEL_POST_INTR`** configures nested APICv / posted-interrupt VMCS controls and triggers L1 posted-interrupt delivery. On AMD SVM, **`SYZOS_API_NESTED_AMD_VIRT_INTR`** configures nested virtual interrupts (`V_IRQ`, `V_INTR_MASKING`, `vGIF`, `vNMI`) and triggers L1 self-IPI/NMI delivery.
+The SYZOS commands are **`SYZOS_API_NESTED_INTEL_VMWRITE_MASK`** (mutates the VMCS fields on Intel) and **`SYZOS_API_NESTED_AMD_VMCB_WRITE_MASK`** (VMCB on AMD). On Intel VMX, **`SYZOS_API_NESTED_INTEL_POST_INTR`** configures nested APICv / posted-interrupt VMCS controls and triggers L1 posted-interrupt delivery, and **`SYZOS_API_NESTED_INTEL_INJECT_EVENT`** injects VM-entry events and configures L2 interruptibility state. On AMD SVM, **`SYZOS_API_NESTED_AMD_VIRT_INTR`** configures nested virtual interrupts (`V_IRQ`, `V_INTR_MASKING`, `vGIF`, `vNMI`) and triggers L1 self-IPI/NMI delivery.
 
 ---
 
