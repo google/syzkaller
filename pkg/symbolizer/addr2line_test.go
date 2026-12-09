@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/google/syzkaller/pkg/osutil"
 	"github.com/google/syzkaller/sys/targets"
@@ -242,4 +243,34 @@ func TestSymbolizeSandbox(t *testing.T) {
 	require.NoError(t, os.Chmod(secretBin, 0600))
 	_, err = symb.Symbolize(secretBin, 0x400507)
 	require.Error(t, err)
+}
+
+func TestSymbolizeTimeout(t *testing.T) {
+	inR, inW, err := os.Pipe()
+	require.NoError(t, err)
+	defer inR.Close()
+	defer inW.Close()
+
+	outR, outW, err := os.Pipe()
+	require.NoError(t, err)
+	defer outR.Close()
+	defer outW.Close()
+
+	killed := false
+	var interner Interner
+	_, err = symbolizeWithTimeout(
+		&interner,
+		bufio.NewWriter(inW),
+		bufio.NewScanner(outR),
+		[]uint64{0x1234},
+		100*time.Millisecond,
+		func() {
+			killed = true
+			inW.Close()
+			outW.Close()
+			outR.Close()
+		},
+	)
+	require.Error(t, err)
+	require.True(t, killed)
 }

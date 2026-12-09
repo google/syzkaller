@@ -4,10 +4,17 @@
 package symbolizer
 
 import (
+	"bytes"
 	"cmp"
 	"debug/elf"
 	"fmt"
+	"io"
 	"slices"
+)
+
+const (
+	maxSymtabSectionSize int64 = 64 << 20 // 64 MiB (~2.8M ELF64 symbols)
+	maxStrtabSectionSize int64 = 64 << 20 // 64 MiB
 )
 
 type Symbol struct {
@@ -60,7 +67,8 @@ func load(bin string, text bool) ([]elf.Symbol, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open ELF file %v: %w", bin, err)
 	}
-	allSymbols, err := file.Symbols()
+	defer file.Close()
+	allSymbols, err := readBoundedSymbols(file)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read ELF symbols: %w", err)
 	}
@@ -81,4 +89,110 @@ func load(bin string, text bool) ([]elf.Symbol, error) {
 		symbols = append(symbols, symb)
 	}
 	return symbols, nil
+}
+
+func readBoundedELFSection(sec *elf.Section, limit int64) ([]byte, error) {
+	if sec.Size > uint64(limit) {
+		return nil, fmt.Errorf("ELF section %q size %d exceeds limit %d", sec.Name, sec.Size, limit)
+	}
+	readLimit := limit
+	if sec.Flags&elf.SHF_COMPRESSED != 0 && int64(sec.Size) < readLimit {
+		readLimit = int64(sec.Size)
+	}
+	data, err := io.ReadAll(io.LimitReader(sec.Open(), readLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > readLimit {
+		return nil, fmt.Errorf("ELF section %q exceeds limit %d", sec.Name, readLimit)
+	}
+	return data, nil
+}
+
+func readBoundedSymbols(file *elf.File) ([]elf.Symbol, error) {
+	symSec := file.SectionByType(elf.SHT_SYMTAB)
+	if symSec == nil {
+		return nil, elf.ErrNoSymbols
+	}
+	if symSec.Link == 0 || int(symSec.Link) >= len(file.Sections) {
+		return nil, fmt.Errorf("invalid symbol string table index %d", symSec.Link)
+	}
+	strSec := file.Sections[symSec.Link]
+
+	symData, err := readBoundedELFSection(symSec, maxSymtabSectionSize)
+	if err != nil {
+		return nil, err
+	}
+	strData, err := readBoundedELFSection(strSec, maxStrtabSectionSize)
+	if err != nil {
+		return nil, err
+	}
+
+	var shndxData []byte
+	if shndxSec := file.SectionByType(elf.SHT_SYMTAB_SHNDX); shndxSec != nil {
+		shndxData, err = readBoundedELFSection(shndxSec, maxSymtabSectionSize)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var entrySize int
+	switch file.Class {
+	case elf.ELFCLASS64:
+		entrySize = elf.Sym64Size
+	case elf.ELFCLASS32:
+		entrySize = elf.Sym32Size
+	default:
+		return nil, fmt.Errorf("unsupported ELF class %v", file.Class)
+	}
+	if len(symData)%entrySize != 0 {
+		return nil, fmt.Errorf("length of symbol section is not a multiple of %d", entrySize)
+	}
+	if len(symData) <= entrySize {
+		return nil, nil
+	}
+
+	bo := file.ByteOrder
+	count := len(symData)/entrySize - 1
+	symbols := make([]elf.Symbol, 0, count)
+	for idx := 1; idx <= count; idx++ {
+		off := idx * entrySize
+		var (
+			nameOff uint32
+			sym     elf.Symbol
+		)
+		if file.Class == elf.ELFCLASS64 {
+			nameOff = bo.Uint32(symData[off : off+4])
+			sym.Info = symData[off+4]
+			sym.Other = symData[off+5]
+			sym.Section = elf.SectionIndex(bo.Uint16(symData[off+6 : off+8]))
+			sym.Value = bo.Uint64(symData[off+8 : off+16])
+			sym.Size = bo.Uint64(symData[off+16 : off+24])
+		} else {
+			nameOff = bo.Uint32(symData[off : off+4])
+			sym.Value = uint64(bo.Uint32(symData[off+4 : off+8]))
+			sym.Size = uint64(bo.Uint32(symData[off+8 : off+12]))
+			sym.Info = symData[off+12]
+			sym.Other = symData[off+13]
+			sym.Section = elf.SectionIndex(bo.Uint16(symData[off+14 : off+16]))
+		}
+		if sym.Section == elf.SHN_XINDEX && len(shndxData) >= (idx+1)*4 {
+			sym.Section = elf.SectionIndex(bo.Uint32(shndxData[idx*4 : (idx+1)*4]))
+		}
+		name, _ := elfString(strData, int(nameOff))
+		sym.Name = name
+		symbols = append(symbols, sym)
+	}
+	return symbols, nil
+}
+
+func elfString(section []byte, start int) (string, bool) {
+	if start < 0 || start >= len(section) {
+		return "", false
+	}
+	end := bytes.IndexByte(section[start:], 0)
+	if end < 0 {
+		return "", false
+	}
+	return string(section[start : start+end]), true
 }

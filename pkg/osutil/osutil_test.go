@@ -302,7 +302,7 @@ func TestSandbox(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, out, "cannot complete SOCKS5 connection")
 
-		// With SandboxFuchsiaHostNet, host loopback is reachable while fs/env isolation stays intact.
+		// With SandboxAllowHTTPProxy, host loopback is also blocked inside the isolated netns.
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprint(w, "host-net-ok")
 		}))
@@ -311,12 +311,11 @@ func TestSandbox(t *testing.T) {
 		_, err = run([]SandboxOption{SandboxAllowNet()}, "curl", "-fsS", srv.URL)
 		require.Error(t, err)
 
-		out, err = run([]SandboxOption{SandboxFuchsiaHostNet()}, "curl", "-fsS", srv.URL)
-		require.NoError(t, err, "output: %s", out)
-		assert.Equal(t, "host-net-ok", out)
+		_, err = run([]SandboxOption{SandboxAllowHTTPProxy()}, "curl", "-fsS", srv.URL)
+		require.Error(t, err)
 
 		conflictCmd := Command("true")
-		assert.Error(t, Sandbox(conflictCmd, SandboxAllowNet(), SandboxFuchsiaHostNet()))
+		assert.Error(t, Sandbox(conflictCmd, SandboxAllowNet(), SandboxAllowHTTPProxy()))
 
 		// SandboxEnv forwards explicit variables while host secrets are scrubbed.
 		t.Setenv("GEMINI_API_KEY", "secret-key")
@@ -372,4 +371,19 @@ func TestAvailableMemorySize(t *testing.T) {
 	}
 	require.NoError(t, err)
 	assert.Greater(t, avail, uint64(0))
+}
+
+func TestRunOutputLimit(t *testing.T) {
+	origLimit := maxRunOutputSize
+	maxRunOutputSize = 32
+	t.Cleanup(func() {
+		maxRunOutputSize = origLimit
+	})
+
+	cmd := Command("sh", "-c", "printf '0123456789abcdef0123456789abcdefEXTRA'")
+	out, err := Run(10*time.Second, cmd)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "0123456789abcdef0123456789abcdef")
+	assert.Contains(t, string(out), "output truncated")
+	assert.NotContains(t, string(out), "EXTRA")
 }
