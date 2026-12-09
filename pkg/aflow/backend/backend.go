@@ -157,6 +157,20 @@ func BackoffDuration(try int, baseDelay time.Duration) time.Duration {
 	return backoff
 }
 
+// TimeoutError indicates that the model did not reply in time and the request was aborted.
+// Unlike with RetryError, the same request is likely to time out again if it is repeated as is.
+type TimeoutError struct {
+	Err error
+}
+
+func (e *TimeoutError) Error() string {
+	return e.Err.Error()
+}
+
+func (e *TimeoutError) Unwrap() error {
+	return e.Err
+}
+
 // OutputTokenOverflowError indicates that the model reached its output token limit.
 type OutputTokenOverflowError struct {
 	Err error

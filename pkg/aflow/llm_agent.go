@@ -1136,7 +1136,8 @@ func (a *agentSession) generateContent(ctx *Context, cfg *backend.GenerateConfig
 }
 
 // generateContentModel sends the request to the given model, retrying on transient errors.
-// It may reduce the thinking level if the model overflows the output token limit.
+// It may reduce the thinking level if the model overflows the output token limit
+// or does not reply in time.
 func (a *agentSession) generateContentModel(ctx *Context, cfg *backend.GenerateConfig,
 	req []*backend.Message, candidate int, model string) (*backend.GenerateResponse, error) {
 	// Don't alter the original object: that may affect request caching,
@@ -1156,9 +1157,11 @@ func (a *agentSession) generateContentModel(ctx *Context, cfg *backend.GenerateC
 			ctx.sleep(delay)
 			continue
 		}
-		if isOutputTokenOverflowError(err) &&
+		_, timedOut := errors.AsType[*backend.TimeoutError](err)
+		if (isOutputTokenOverflowError(err) || timedOut) &&
 			cfg.ThinkingLevel != backend.ThinkingLevelMinimal {
-			// Reduce amount of thinking and try again (thinking tokens are counted against output).
+			// Reduce amount of thinking and try again (thinking tokens are counted against output,
+			// and a request that timed out would most likely time out again if repeated as is).
 			// For non-thinking models this is effectively just a retry,
 			// but that's fine, there is some chance that retry will succeed due to randomness,
 			// or it will just fail after few retries.
