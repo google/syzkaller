@@ -749,10 +749,12 @@ bare@email.com
 	}
 }
 
-func TestRunFuchsiaHostNet(t *testing.T) {
+func TestRunFuchsiaHTTPProxy(t *testing.T) {
 	osutil.RequireSandbox(t)
+	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = fmt.Fprint(w, "fuchsia-host-net")
+		hits.Add(1)
+		_, _ = fmt.Fprint(w, "host-loopback")
 	}))
 	defer srv.Close()
 
@@ -762,10 +764,17 @@ func TestRunFuchsiaHostNet(t *testing.T) {
 	osutil.WriteSandboxFile(t, hiddenFile, []byte("secret"))
 	require.NoError(t, osutil.SandboxChown(workDir, hiddenDir))
 
+	// runFuchsia must run in an isolated network namespace with HTTP_PROXY/HTTPS_PROXY set,
+	// hide host paths outside workDir, and allow writing inside workDir.
 	out, err := runFuchsia(workDir, "sh", "-c", fmt.Sprintf(
-		"curl -fsS %q && ! test -e %q && touch %q/ok",
-		srv.URL, hiddenFile, workDir))
+		`test -n "$HTTP_PROXY" && test -n "$HTTPS_PROXY" && ! test -e %q && touch %q/ok && printf '%%s' "$HTTP_PROXY"`,
+		hiddenFile, workDir))
 	require.NoError(t, err, "output: %s", out)
-	assert.Equal(t, "fuchsia-host-net", string(out))
+	assert.True(t, strings.HasPrefix(string(out), "http://127.0.0.1:"), "HTTP_PROXY=%q", string(out))
 	assert.FileExists(t, filepath.Join(workDir, "ok"))
+
+	// Host loopback endpoints must be rejected by the filtered HTTP proxy.
+	out, err = runFuchsia(workDir, "curl", "-fsS", srv.URL)
+	require.Error(t, err, "loopback access unexpectedly succeeded: %s", out)
+	assert.Zero(t, hits.Load())
 }

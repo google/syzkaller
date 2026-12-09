@@ -620,6 +620,9 @@ func (jp *JobProcessor) ignoreBisectCommit(commit *vcs.Commit) bool {
 
 func (jp *JobProcessor) testPatch(job *Job, mgrcfg *mgrconfig.Config) error {
 	req, resp, mgr := job.req, job.resp, job.mgr
+	if ok, reason := mgr.mgrcfg.supportsTestPatches(osutil.CheckSandbox() == nil); !ok {
+		return fmt.Errorf("patch testing is not supported on manager %v: %s", mgr.name, reason)
+	}
 	trace := new(bytes.Buffer)
 	dt := &debugtracer.GenericTracer{
 		TraceWriter: io.MultiWriter(trace, log.VerboseWriter(1)),

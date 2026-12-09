@@ -89,6 +89,15 @@ func init() {
 	})
 }
 
+func TestSupportsUntrusted(t *testing.T) {
+	for _, ok := range []string{"gce", "qemu", "cuttlefish", "test", "test-local"} {
+		assert.True(t, SupportsUntrusted(ok), ok)
+	}
+	for _, bad := range []string{"gvisor", "starnix", "bhyve", "adb", "isolated", "proxyapp:android", "vmm", "none"} {
+		assert.False(t, SupportsUntrusted(bad), bad)
+	}
+}
+
 func withTestRunOptionsDefaults() func(*RunOptions) {
 	return func(opts *RunOptions) {
 		opts.beforeContext = maxErrorLength + 100

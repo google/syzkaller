@@ -68,6 +68,7 @@ import (
 	"github.com/google/syzkaller/dashboard/dashapi"
 	"github.com/google/syzkaller/pkg/asset"
 	"github.com/google/syzkaller/pkg/asset/storage"
+	"github.com/google/syzkaller/pkg/build"
 	"github.com/google/syzkaller/pkg/config"
 	"github.com/google/syzkaller/pkg/log"
 	"github.com/google/syzkaller/pkg/mgrconfig"
@@ -75,6 +76,7 @@ import (
 	"github.com/google/syzkaller/pkg/tool"
 	"github.com/google/syzkaller/pkg/updater"
 	"github.com/google/syzkaller/pkg/vcs"
+	"github.com/google/syzkaller/vm"
 )
 
 var (
@@ -267,10 +269,12 @@ func (m *ManagerJobs) Filter(filter *ManagerJobs) *ManagerJobs {
 func main() {
 	flag.Parse()
 	// A broken sandbox is always fatal: all sandboxed commands would fail later anyway.
+	sandboxEnabled := true
 	if err := osutil.CheckSandbox(); errors.Is(err, osutil.ErrSandboxDisabled) {
 		if !*flagUnsafeNoSandbox {
 			log.Fatalf("%v, pass -unsafe-no-sandbox to run without it", err)
 		}
+		sandboxEnabled = false
 		log.Logf(0, "running builds and git commands without sandboxing: %v", err)
 	} else if err != nil {
 		log.Fatalf("sandbox check failed: %v", err)
@@ -280,6 +284,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to load config: %v", err)
 	}
+	enforceTestPatchSandboxPolicy(cfg, sandboxEnabled)
 	log.SetName(cfg.Name)
 
 	shutdownPending := make(chan struct{})
@@ -589,4 +594,45 @@ func inferBaselineConfig(kernelConfig string) string {
 		return ""
 	}
 	return candidate
+}
+
+func (mgr *ManagerConfig) supportsTestPatches(sandboxEnabled bool) (bool, string) {
+	if !sandboxEnabled {
+		return false, "host process sandboxing is disabled"
+	}
+	if mgr.managercfg == nil {
+		return false, "manager config is not initialized"
+	}
+	params := build.Params{
+		TargetOS:     mgr.managercfg.TargetOS,
+		TargetArch:   mgr.managercfg.TargetArch,
+		VMType:       mgr.managercfg.Type,
+		Compiler:     mgr.Compiler,
+		Make:         mgr.Make,
+		BuilderImage: mgr.KernelBuilderImage,
+	}
+	if !build.SupportsUntrusted(params) {
+		return false, fmt.Sprintf("builder for %v/%v/%v does not support untrusted patch testing",
+			params.TargetOS, params.TargetArch, params.VMType)
+	}
+	if !vm.SupportsUntrusted(mgr.managercfg.Type) {
+		return false, fmt.Sprintf("VM type %q does not support untrusted patch testing", mgr.managercfg.Type)
+	}
+	return true, ""
+}
+
+// enforceTestPatchSandboxPolicy disables TestPatches on managers whose host,
+// builder, or VM backend cannot isolate untrusted patch testing jobs.
+// Disabling in-memory avoids startup crash loops on existing configs while
+// ensuring unsupported managers never poll or execute patch testing jobs.
+func enforceTestPatchSandboxPolicy(cfg *Config, sandboxEnabled bool) {
+	for _, mgr := range cfg.Managers {
+		if !mgr.Jobs.TestPatches {
+			continue
+		}
+		if ok, reason := mgr.supportsTestPatches(sandboxEnabled); !ok {
+			log.Errorf("manager %v: disabling test_patches: %v", mgr.Name, reason)
+			mgr.Jobs.TestPatches = false
+		}
+	}
 }

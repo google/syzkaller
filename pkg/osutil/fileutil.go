@@ -24,9 +24,16 @@ func CopyFile(oldFile, newFile string) error {
 }
 
 func copyFile(oldf *os.File, newFile string, preserveMeta bool) error {
+	return copyFileLimited(oldf, newFile, preserveMeta, 0)
+}
+
+func copyFileLimited(oldf *os.File, newFile string, preserveMeta bool, maxBytes int64) error {
 	stat, err := regularFileStat(oldf)
 	if err != nil {
 		return err
+	}
+	if maxBytes > 0 && stat.Size() > maxBytes {
+		return fmt.Errorf("file %q exceeds maximum copy size of %d bytes", oldf.Name(), maxBytes)
 	}
 	perm := os.FileMode(DefaultFilePerm)
 	if preserveMeta {
@@ -37,7 +44,14 @@ func copyFile(oldf *os.File, newFile string, preserveMeta bool) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(newf, oldf)
+	src := io.Reader(oldf)
+	if maxBytes > 0 {
+		src = io.LimitReader(oldf, maxBytes+1)
+	}
+	n, err := io.Copy(newf, src)
+	if err == nil && maxBytes > 0 && n > maxBytes {
+		err = fmt.Errorf("file %q exceeds maximum copy size of %d bytes", oldf.Name(), maxBytes)
+	}
 	if closeErr := newf.Close(); err == nil {
 		err = closeErr
 	}

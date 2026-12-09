@@ -21,6 +21,8 @@ func TestSandboxRootFIFO(t *testing.T) {
 	// Reading must fail rather than block until there is a writer.
 	_, err := root.ReadFile(fifo)
 	require.Error(t, err)
+	_, err = ReadDirInRoot(rootDir, fifo)
+	require.ErrorIs(t, err, syscall.ENOTDIR)
 	dst := filepath.Join(t.TempDir(), "dst")
 	require.Error(t, root.CopyFileTo(fifo, dst))
 	require.Error(t, CopyFile(filepath.Join(rootDir, fifo), dst))
@@ -38,4 +40,8 @@ func TestSandboxRootWriteFileOwner(t *testing.T) {
 	root, rootDir, _ := makeSandboxRoot(t)
 	require.NoError(t, root.WriteFile("file", []byte("data")))
 	assert.True(t, IsSandboxOwned(t, filepath.Join(rootDir, "file")))
+
+	require.NoError(t, root.MkdirAll(filepath.Join("nested", "dir")))
+	assert.True(t, IsSandboxOwned(t, filepath.Join(rootDir, "nested")))
+	assert.True(t, IsSandboxOwned(t, filepath.Join(rootDir, "nested", "dir")))
 }
