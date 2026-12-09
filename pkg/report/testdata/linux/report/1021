@@ -1,0 +1,8 @@
+TITLE: 
+
+[   47.054038][ T6440] =======================================================
+[   47.054038][ T6440] WARNING: The mand qemu-system-x86_64: warning: 9p: degraded performance: a reasonable high msize should be chosen on client/guest side (chosen msize is <= 8192). See https://wiki.qemu.org/Documentation/9psetup#msize for details.
+mount option has been deprecated and
+[   47.054038][ T6440]          and is ignored by this kernel. Remove the mand
+[   47.054038][ T6440]          option from the mount to silence this warning.
+[   47.054038][ T6440] =======================================================
