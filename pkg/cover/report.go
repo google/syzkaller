@@ -20,6 +20,7 @@ import (
 type ReportGenerator struct {
 	target          *targets.Target
 	srcDir          string
+	objDir          string
 	buildDir        string
 	subsystem       []mgrconfig.Subsystem
 	rawCoverEnabled bool
@@ -48,6 +49,7 @@ func MakeReportGenerator(cfg *mgrconfig.Config, modules []*vminfo.KernelModule) 
 	rg := &ReportGenerator{
 		target:          cfg.SysTarget,
 		srcDir:          cfg.KernelSrc,
+		objDir:          cfg.KernelObj,
 		buildDir:        cfg.KernelBuildSrc,
 		subsystem:       cfg.KernelSubsystem,
 		rawCoverEnabled: cfg.RawCover,

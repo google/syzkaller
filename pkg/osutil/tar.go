@@ -9,7 +9,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -20,11 +19,17 @@ func TarGzDirectory(dir string, writer io.Writer) error {
 }
 
 func tarDirectory(dir string, writer io.Writer) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
 	tw := tar.NewWriter(writer)
 	defer tw.Close()
 
-	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || path == dir {
+	return fs.WalkDir(root.FS(), ".", func(relPath string, d fs.DirEntry, err error) error {
+		if err != nil || relPath == "." {
 			return err
 		}
 		typ := d.Type()
@@ -32,12 +37,28 @@ func tarDirectory(dir string, writer io.Writer) error {
 			// Only folders and regular files.
 			return nil
 		}
-		relPath, err := filepath.Rel(dir, path)
+		if typ.IsDir() {
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			header, err := tar.FileInfoHeader(info, "")
+			if err != nil {
+				return err
+			}
+			header.Name = relPath
+			if !strings.HasSuffix(header.Name, "/") {
+				header.Name += "/"
+			}
+			return tw.WriteHeader(header)
+		}
+		// Open regular files via os.Root with O_NONBLOCK to avoid escaping root or blocking on FIFOs.
+		f, err := root.OpenFile(relPath, openRegularFlags, 0)
 		if err != nil {
 			return err
 		}
-		relPath = filepath.ToSlash(relPath)
-		info, err := d.Info()
+		defer f.Close()
+		info, err := regularFileStat(f)
 		if err != nil {
 			return err
 		}
@@ -46,22 +67,10 @@ func tarDirectory(dir string, writer io.Writer) error {
 			return err
 		}
 		header.Name = relPath
-		if typ.IsDir() && !strings.HasSuffix(header.Name, "/") {
-			header.Name += "/"
-		}
 		if err := tw.WriteHeader(header); err != nil {
 			return err
 		}
-		if typ.IsDir() {
-			return nil
-		}
-		// Write the file content.
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(tw, f)
-		f.Close()
+		_, err = io.CopyN(tw, f, info.Size())
 		return err
 	})
 }

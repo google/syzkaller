@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/syzkaller/pkg/osutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMerger(t *testing.T) {
@@ -144,4 +145,54 @@ func TestMergerErrors(t *testing.T) {
 
 	wHang.Close()
 	merger.Wait()
+}
+
+func TestMergerLongLineFlush(t *testing.T) {
+	merger := NewOutputMerger(nil)
+	rp, wp, err := osutil.LongPipe()
+	require.NoError(t, err)
+	merger.Add("long", OutputConsole, rp)
+
+	payload := bytes.Repeat([]byte("a"), maxMergerLineLen+100)
+	go func() {
+		_, err := wp.Write(payload)
+		assert.NoError(t, err)
+		assert.NoError(t, wp.Close())
+		merger.Wait()
+	}()
+
+	var got []byte
+	for chunk := range merger.Output {
+		got = append(got, chunk.Data...)
+	}
+	assert.GreaterOrEqual(t, len(got), len(payload))
+}
+
+type countingTee struct {
+	n int64
+}
+
+func (c *countingTee) Write(p []byte) (int, error) {
+	c.n += int64(len(p))
+	return len(p), nil
+}
+
+func TestMergerFullChannelBoundedTee(t *testing.T) {
+	tee := &countingTee{}
+	merger := NewOutputMerger(tee)
+	rp, wp, err := osutil.LongPipe()
+	require.NoError(t, err)
+	merger.Add("flood", OutputConsole, rp)
+
+	line := append(bytes.Repeat([]byte("x"), 4095), '\n')
+	const numLines = 1200
+	wantBytes := int64(numLines * len(line))
+	for range numLines {
+		_, err := wp.Write(line)
+		require.NoError(t, err)
+	}
+	require.NoError(t, wp.Close())
+	merger.Wait()
+
+	assert.Equal(t, wantBytes, tee.n)
 }

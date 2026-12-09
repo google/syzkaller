@@ -7,6 +7,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,13 +16,18 @@ import (
 )
 
 func TestTarDirectory(t *testing.T) {
-	dir := t.TempDir()
+	outer := t.TempDir()
+	outsideFile := filepath.Join(outer, "outside.txt")
+	require.NoError(t, WriteFile(outsideFile, []byte("outside")))
+
+	dir := filepath.Join(outer, "root")
 	items := map[string]string{
 		"file1.txt":     "first file content",
 		"dir/file2.txt": "second file content",
 		"empty.txt":     "",
 	}
 	require.NoError(t, FillDirectory(dir, items))
+	require.NoError(t, os.Symlink(outsideFile, filepath.Join(dir, "link.txt")))
 
 	var buf bytes.Buffer
 	err := tarDirectory(dir, &buf)
