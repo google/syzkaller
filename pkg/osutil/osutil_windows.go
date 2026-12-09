@@ -8,6 +8,8 @@ import (
 	"syscall"
 )
 
+const openDirFlags = os.O_RDONLY
+
 func HandleInterrupts(shutdown chan struct{}) {
 }
 

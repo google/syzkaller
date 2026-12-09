@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/syzkaller/pkg/osutil"
+	"github.com/google/syzkaller/pkg/vcs"
 	"github.com/google/syzkaller/sys/targets"
 )
 
@@ -54,29 +55,87 @@ func (fu fuchsia) build(params Params) (ImageDetails, error) {
 		return ImageDetails{}, err
 	}
 
+	root, err := osutil.OpenSandboxRoot(params.KernelDir)
+	if err != nil {
+		return ImageDetails{}, err
+	}
+	defer root.Close()
+
 	// Add ssh keys to the zbi image so syzkaller can access the fuchsia vm.
 	_, sshKeyPub, err := genSSHKeys(params.OutputDir)
 	if err != nil {
 		return ImageDetails{}, err
 	}
 
-	sshZBI := filepath.Join(params.OutputDir, "initrd")
+	// Stage zbi/fvm outputs and public key in isolated temporary directories so the
+	// sandboxed tools never get access to OutputDir (including the private SSH key).
+	stageDir, err := os.MkdirTemp(sandboxStageTempDir(), "syz-fuchsia-stage-*")
+	if err != nil {
+		return ImageDetails{}, err
+	}
+	defer os.RemoveAll(stageDir)
+	if err := os.Chmod(stageDir, 0755); err != nil {
+		return ImageDetails{}, err
+	}
+	if err := osutil.SandboxChown(stageDir); err != nil {
+		return ImageDetails{}, err
+	}
+
+	keyDir, err := os.MkdirTemp(sandboxStageTempDir(), "syz-fuchsia-key-*")
+	if err != nil {
+		return ImageDetails{}, err
+	}
+	defer os.RemoveAll(keyDir)
+	if err := os.Chmod(keyDir, 0755); err != nil {
+		return ImageDetails{}, err
+	}
+	stagedPubKey := filepath.Join(keyDir, "key.pub")
+	if err := osutil.CopyFile(sshKeyPub, stagedPubKey); err != nil {
+		return ImageDetails{}, err
+	}
+	if err := os.Chmod(stagedPubKey, 0644); err != nil {
+		return ImageDetails{}, err
+	}
+
+	stageRoot, err := osutil.OpenSandboxRoot(stageDir)
+	if err != nil {
+		return ImageDetails{}, err
+	}
+	defer stageRoot.Close()
+
+	stageZBI := filepath.Join(stageDir, "initrd")
 	kernelZBI := filepath.Join(params.KernelDir, "out", arch, "fuchsia.zbi")
-	authorizedKeys := fmt.Sprintf("data/ssh/authorized_keys=%s", sshKeyPub)
+	authorizedKeys := fmt.Sprintf("data/ssh/authorized_keys=%s", stagedPubKey)
 
-	if _, err := osutil.RunCmd(time.Minute, params.KernelDir, "out/"+arch+"/host_x64/zbi",
-		"-o", sshZBI, kernelZBI, "--entry", authorizedKeys); err != nil {
+	if _, err := runSandboxedOffline(time.Minute, params.KernelDir,
+		[]osutil.SandboxOption{
+			osutil.SandboxMountRW(stageDir),
+			osutil.SandboxMountRO(stagedPubKey),
+		},
+		"out/"+arch+"/host_x64/zbi",
+		"-o", stageZBI, kernelZBI, "--entry", authorizedKeys); err != nil {
+		return ImageDetails{}, err
+	}
+	if err := stageRoot.CopyFileTo("initrd", filepath.Join(params.OutputDir, "initrd")); err != nil {
 		return ImageDetails{}, err
 	}
 
-	// Copy and extend the fvm.
+	// Copy and extend the fvm inside the offline sandbox.
 	fvmTool := filepath.Join("out", arch, "host_x64", "fvm")
-	fvmDst := filepath.Join(params.OutputDir, "image")
-	fvmSrc := filepath.Join(params.KernelDir, "out", arch, "obj", "build", "images", "fuchsia", "fuchsia", "fvm.blk")
-	if err := osutil.CopyFile(fvmSrc, fvmDst); err != nil {
+	fvmRelSrc := filepath.Join("out", arch, "obj", "build", "images", "fuchsia", "fuchsia", "fvm.blk")
+	stageFVM := filepath.Join(stageDir, "image")
+	if err := root.CopyFileTo(fvmRelSrc, stageFVM); err != nil {
 		return ImageDetails{}, err
 	}
-	if _, err := osutil.RunCmd(time.Minute*5, params.KernelDir, fvmTool, fvmDst, "extend", "--length", "3G"); err != nil {
+	if err := osutil.SandboxChown(stageFVM); err != nil {
+		return ImageDetails{}, err
+	}
+	if _, err := runSandboxedOffline(time.Minute*5, params.KernelDir,
+		[]osutil.SandboxOption{osutil.SandboxMountRW(stageDir)},
+		fvmTool, stageFVM, "extend", "--length", "3G"); err != nil {
+		return ImageDetails{}, err
+	}
+	if err := stageRoot.CopyFileTo("image", filepath.Join(params.OutputDir, "image")); err != nil {
 		return ImageDetails{}, err
 	}
 
@@ -84,9 +143,8 @@ func (fu fuchsia) build(params Params) (ImageDetails, error) {
 		"out/" + arch + "/kernel_" + arch + "-kasan/zircon.elf": "obj/zircon.elf",
 		"out/" + arch + "/multiboot.bin":                        "kernel",
 	} {
-		fullSrc := filepath.Join(params.KernelDir, filepath.FromSlash(src))
 		fullDst := filepath.Join(params.OutputDir, filepath.FromSlash(dst))
-		if err := osutil.CopyFile(fullSrc, fullDst); err != nil {
+		if err := root.CopyFileTo(filepath.FromSlash(src), fullDst); err != nil {
 			return ImageDetails{}, fmt.Errorf("failed to copy %v: %w", src, err)
 		}
 	}
@@ -100,6 +158,16 @@ func (fu fuchsia) clean(params Params) error {
 }
 
 func runSandboxed(timeout time.Duration, dir, command string, arg ...string) ([]byte, error) {
+	return runSandboxedOpts(timeout, dir, true, nil, command, arg...)
+}
+
+func runSandboxedOffline(timeout time.Duration, dir string, extraOpts []osutil.SandboxOption,
+	command string, arg ...string) ([]byte, error) {
+	return runSandboxedOpts(timeout, dir, false, extraOpts, command, arg...)
+}
+
+func runSandboxedOpts(timeout time.Duration, dir string, allowNet bool, extraOpts []osutil.SandboxOption,
+	command string, arg ...string) ([]byte, error) {
 	cmd := osutil.Command(command, arg...)
 	cmd.Dir = dir
 	var roPaths []string
@@ -109,8 +177,16 @@ func runSandboxed(timeout time.Duration, dir, command string, arg ...string) ([]
 	if target := targets.Get(targets.Fuchsia, targets.AMD64); target != nil {
 		roPaths = append(roPaths, target.ToolchainDirs()...)
 	}
-	if err := osutil.Sandbox(cmd, osutil.SandboxAllowNet(),
-		osutil.SandboxMountRW(dir), osutil.SandboxMountRO(roPaths...)); err != nil {
+	roPaths = append(roPaths, vcs.GitReadOnlyDirs(dir)...)
+	opts := []osutil.SandboxOption{
+		osutil.SandboxMountRW(dir),
+		osutil.SandboxMountRO(roPaths...),
+	}
+	if allowNet {
+		opts = append(opts, osutil.SandboxAllowNet())
+	}
+	opts = append(opts, extraOpts...)
+	if err := osutil.Sandbox(cmd, opts...); err != nil {
 		return nil, &InfraError{Title: err.Error()}
 	}
 	out, err := osutil.Run(timeout, cmd)
