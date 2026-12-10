@@ -279,8 +279,7 @@ func UnusedTCPPort() int {
 
 		// Continue searching for a port only if we fail with EADDRINUSE or don't have permissions to use this port.
 		// Although we exclude ports <1024 in RandomPort(), it's still possible that we can face a restricted port.
-		var opErr *net.OpError
-		if errors.As(err, &opErr) && opErr.Op == "listen" {
+		if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "listen" {
 			if syscallErr, ok := errors.AsType[*os.SyscallError](opErr.Err); ok {
 				if errors.Is(syscallErr.Err, syscall.EADDRINUSE) || errors.Is(syscallErr.Err, syscall.EACCES) {
 					continue

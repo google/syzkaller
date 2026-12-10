@@ -176,8 +176,7 @@ func aggregateTestResults(validResults []instance.EnvTestResult,
 			continue
 		}
 
-		var testErr *instance.TestError
-		if errors.As(result.Error, &testErr) && res.BootError == "" {
+		if testErr, ok := errors.AsType[*instance.TestError](result.Error); ok && res.BootError == "" {
 			res.BootError = parseTestError(testErr)
 		}
 	}

@@ -480,8 +480,7 @@ func dirIndex(root, subdir string) (bool, []string, []string, error) {
 		if os.IsNotExist(err) {
 			err = nil
 		}
-		var errno syscall.Errno
-		if errors.As(err, &errno) && errno == syscall.ENOTDIR {
+		if errno, ok := errors.AsType[syscall.Errno](err); ok && errno == syscall.ENOTDIR {
 			err = aflow.BadCallError("the path is not a directory")
 		}
 		return false, nil, nil, err
@@ -547,8 +546,7 @@ func ReadFile(srcDirs []string, file string, firstLine, lineCount int) (string, 
 			if os.IsNotExist(err) {
 				continue
 			}
-			var errno syscall.Errno
-			if errors.As(err, &errno) && errno == syscall.EISDIR {
+			if errno, ok := errors.AsType[syscall.Errno](err); ok && errno == syscall.EISDIR {
 				return "", aflow.BadCallError("the file is a directory")
 			}
 			return "", err

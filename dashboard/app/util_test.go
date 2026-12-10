@@ -161,8 +161,7 @@ func expectFailureStatus(t *testing.T, err error, code int) {
 	if err == nil {
 		t.Fatalf("expected to fail as %d, but it does not", code)
 	}
-	var httpErr *HTTPError
-	if !errors.As(err, &httpErr) || httpErr.Code != code {
+	if httpErr, ok := errors.AsType[*HTTPError](err); !ok || httpErr.Code != code {
 		t.Fatalf("expected to fail as %d, but it failed as %v", code, err)
 	}
 }
