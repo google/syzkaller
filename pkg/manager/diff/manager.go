@@ -189,18 +189,14 @@ func (dc *diffContext) Loop(ctx context.Context) error {
 
 	runner := dc.cfg.runner
 	statTimer := time.NewTicker(5 * time.Minute)
+	defer statTimer.Stop()
 loop:
 	for {
 		select {
 		case <-groupCtx.Done():
 			break loop
 		case <-statTimer.C:
-			vals := make(map[string]int)
-			for _, stat := range stat.Collect(stat.All) {
-				vals[stat.Name] = stat.V
-			}
-			data, _ := json.MarshalIndent(vals, "", "  ")
-			log.Logf(0, "STAT %s", data)
+			logStats()
 		case rep := <-dc.base.Crashes():
 			log.Logf(1, "base crash: %v", rep.Title)
 			dc.reportBaseCrash(groupCtx, rep)
@@ -244,7 +240,18 @@ loop:
 			}
 		}
 	}
-	return g.Wait()
+	err := g.Wait()
+	logStats()
+	return err
+}
+
+func logStats() {
+	vals := make(map[string]int)
+	for _, stat := range stat.Collect(stat.All) {
+		vals[stat.Name] = stat.V
+	}
+	data, _ := json.MarshalIndent(vals, "", "  ")
+	log.Logf(0, "STAT %s", data)
 }
 
 func (dc *diffContext) handleReproResult(ctx context.Context, ret reproRunnerResult, reproLoop *manager.ReproLoop) {
