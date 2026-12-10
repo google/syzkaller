@@ -274,7 +274,7 @@ func enclosingGitReadOnlyDirs(dir string) (string, []string) {
 }
 
 func (ctx *linux) getMaintainers(hash string, blame bool) Recipients {
-	diff, err := ctx.gitRepo.Run("show", "--no-ext-diff", "--no-textconv", hash)
+	diff, err := ctx.gitRepo.Run("show", "--no-ext-diff", "--no-textconv", "--end-of-options", hash, "--")
 	if err != nil {
 		return nil
 	}

@@ -283,11 +283,11 @@ func (git *gitRepo) syncOriginBranch(repo, branch string) (cloned bool, err erro
 func (git *gitRepo) setOrigin(repo string) error {
 	origin, err := git.getURL("origin")
 	if err != nil {
-		_, err = git.Run("remote", "add", "origin", repo)
+		_, err = git.Run("remote", "add", "--", "origin", repo)
 		return err
 	}
 	if !SameRepo(strings.TrimSpace(origin), repo) {
-		_, err = git.Run("remote", "set-url", "origin", repo)
+		_, err = git.Run("remote", "set-url", "--", "origin", repo)
 		return err
 	}
 	return nil
@@ -350,9 +350,9 @@ func (git *gitRepo) CheckoutBranch(repo, branch string) (*Commit, error) {
 	// This sets "origin" to be the current remote.
 	// Ignore errors as we can double add or remove the same remote and that will fail.
 	git.Run("remote", "rm", "origin")
-	git.Run("remote", "add", "origin", repo)
-	git.Run("remote", "add", repoHash, repo)
-	_, err := git.runWithNet("fetch", "--force", repoHash, branch)
+	git.Run("remote", "add", "--", "origin", repo)
+	git.Run("remote", "add", "--", repoHash, repo)
+	_, err := git.runWithNet("fetch", "--force", "--", repoHash, branch)
 	if err != nil {
 		return nil, err
 	}
@@ -388,14 +388,14 @@ func (git *gitRepo) FetchTags(repo string) error {
 	}
 	repoHash := hash.String([]byte(repo))
 	// Ignore error as we can double add the same remote and that will fail.
-	git.Run("remote", "add", repoHash, repo)
+	git.Run("remote", "add", "--", repoHash, repo)
 	_, err := git.runWithNet("fetch", "--force", "--tags", repoHash)
 	return err
 }
 
 func (git *gitRepo) fetchRemote(repo, commit string) error {
 	git.addLocalRepo(repo)
-	if commit != "" && gitFullHashRe.MatchString(commit) {
+	if gitFullHashRe.MatchString(commit) {
 		// If the commit is already present locally, we don't need to fetch it.
 		// This also makes us resilient to cases where the remote has force-pushed
 		// and the commit is no longer reachable there (but we still have it).
@@ -405,9 +405,9 @@ func (git *gitRepo) fetchRemote(repo, commit string) error {
 	}
 	repoHash := hash.String([]byte(repo))
 	// Ignore error as we can double add the same remote and that will fail.
-	git.Run("remote", "add", repoHash, repo)
+	git.Run("remote", "add", "--", repoHash, repo)
 	fetchArgs := []string{"fetch", "--force", "--tags", repoHash}
-	if commit != "" && gitFullHashRe.MatchString(commit) {
+	if gitFullHashRe.MatchString(commit) {
 		// This trick only works with full commit hashes.
 		fetchArgs = append(fetchArgs, commit)
 	}
@@ -428,6 +428,9 @@ func (git *gitRepo) fetchRemote(repo, commit string) error {
 }
 
 func (git *gitRepo) SwitchCommit(commit string) (*Commit, error) {
+	if strings.HasPrefix(commit, "-") {
+		return nil, fmt.Errorf("invalid commit %q", commit)
+	}
 	if !git.precious {
 		git.Run("reset", "--hard")
 		git.Run("clean", "-fdx")
@@ -449,7 +452,7 @@ func (git *gitRepo) clone(repo, branch string, reason error) error {
 	if err := git.initRepo(reason); err != nil {
 		return err
 	}
-	if _, err := git.Run("remote", "add", "origin", repo); err != nil {
+	if _, err := git.Run("remote", "add", "--", "origin", repo); err != nil {
 		return err
 	}
 	if _, err := git.runWithNet("fetch", "--force", "origin", branchRefspec(branch)); err != nil {
@@ -620,7 +623,7 @@ func (git *gitRepo) LatestCommits(afterCommit string, afterDate time.Time) ([]Co
 		args = append(args, "--since", afterDate.Format(time.RFC3339))
 	}
 	if afterCommit != "" {
-		args = append(args, afterCommit+"..")
+		args = append(args, "--end-of-options", afterCommit+"..", "--")
 	}
 	output, err := git.Run(args...)
 	if err != nil {
@@ -653,6 +656,9 @@ func (git *gitRepo) ExtractFixTagsFromCommits(baseCommit, emailStr string) ([]*C
 
 func (git *gitRepo) Bisect(bad, good string, dt debugtracer.DebugTracer, pred func() (BisectResult,
 	error)) ([]*Commit, error) {
+	if strings.HasPrefix(bad, "-") || strings.HasPrefix(good, "-") {
+		return nil, fmt.Errorf("invalid bisect revision")
+	}
 	git.Reset()
 	firstBad, err := git.Commit(bad)
 	if err != nil {
@@ -702,7 +708,10 @@ func (git *gitRepo) Bisect(bad, good string, dt debugtracer.DebugTracer, pred fu
 	}
 }
 
-var gitFullHashRe = regexp.MustCompile("[a-f0-9]{40}")
+var (
+	gitFullHashRe   = regexp.MustCompile("^[a-f0-9]{40}$")
+	gitBisectHashRe = regexp.MustCompile("[a-f0-9]{40}")
+)
 
 func (git *gitRepo) bisectInconclusive(output []byte) ([]*Commit, error) {
 	// For inconclusive bisection git prints the following message:
@@ -718,7 +727,7 @@ func (git *gitRepo) bisectInconclusive(output []byte) ([]*Commit, error) {
 	//
 	//	7c3850adbcccc2c6c9e7ab23a7dcbc4926ee5b96 is the first bad commit
 	var commits []*Commit
-	for _, hash := range gitFullHashRe.FindAll(output, -1) {
+	for _, hash := range gitBisectHashRe.FindAll(output, -1) {
 		com, err := git.Commit(string(hash))
 		if err != nil {
 			return nil, err
@@ -740,7 +749,7 @@ func (git *gitRepo) ReleaseTag(commit string) (string, error) {
 }
 
 func (git *gitRepo) commitReleaseTags(commit string, includeRC bool) ([]string, error) {
-	output, err := git.Run("tag", "--list", "--points-at", commit, "--merged", commit, "v*.*")
+	output, err := git.Run("tag", "--list", "--points-at="+commit, "--merged="+commit, "v*.*")
 	if err != nil {
 		return nil, err
 	}
@@ -759,7 +768,7 @@ func (git *gitRepo) previousReleaseTags(commit string, self, onlyTop, includeRC 
 			return tags, nil
 		}
 	}
-	output, err := git.Run("tag", "--no-contains", commit, "--merged", commit, "v*.*")
+	output, err := git.Run("tag", "--no-contains="+commit, "--merged="+commit, "v*.*")
 	if err != nil {
 		return nil, err
 	}
@@ -782,11 +791,11 @@ func (git *gitRepo) IsReleaseOrRC(commit string) (bool, error) {
 }
 
 func (git *gitRepo) Object(name, commit string) ([]byte, error) {
-	return git.Run("show", fmt.Sprintf("%s:%s", commit, name))
+	return git.Run("show", "--end-of-options", fmt.Sprintf("%s:%s", commit, name))
 }
 
 func (git *gitRepo) MergeBases(firstCommit, secondCommit string) ([]*Commit, error) {
-	output, err := git.Run("merge-base", firstCommit, secondCommit)
+	output, err := git.Run("merge-base", "--", firstCommit, secondCommit)
 	if err != nil {
 		return nil, err
 	}
@@ -806,7 +815,7 @@ func (git *gitRepo) MergeBases(firstCommit, secondCommit string) ([]*Commit, err
 // If object doesn't exist its exit status is 1 (not documented).
 // Otherwise, the exit status is 128 (not documented).
 func (git Git) CommitExists(commit string) (bool, error) {
-	_, err := git.Run("cat-file", "-e", commit)
+	_, err := git.Run("cat-file", "-e", "--", commit)
 	var vErr *osutil.VerboseError
 	if errors.As(err, &vErr) && vErr.ExitCode == 1 {
 		return false, nil
@@ -822,6 +831,9 @@ func (git *gitRepo) CommitExists(commit string) (bool, error) {
 }
 
 func (git *gitRepo) cherryPick(commit string) error {
+	if strings.HasPrefix(commit, "-") {
+		return fmt.Errorf("invalid commit %q", commit)
+	}
 	_, err := git.Run("cherry-pick", "--no-commit", commit)
 	return err
 }
@@ -1133,7 +1145,7 @@ func (git Git) Reset() error {
 func (git Git) Commit(hash string) (*Commit, error) {
 	const patchSeparator = "---===syzkaller-patch-separator===---"
 	output, err := git.Run("log", "--format=%H%n%s%n%ae%n%an%n%ad%n%P%n%cd%n%b"+patchSeparator,
-		"-n", "1", "-p", "--no-ext-diff", "--no-textconv", "-U0", hash)
+		"-n", "1", "-p", "--no-ext-diff", "--no-textconv", "-U0", "--end-of-options", hash, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -1161,7 +1173,7 @@ func (git Git) fetchCommits(since, base, user, domain string, greps []string, fi
 	for _, grep := range greps {
 		args = append(args, "--grep", grep)
 	}
-	args = append(args, base)
+	args = append(args, "--end-of-options", base, "--")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd, cleanup, err := git.buildCommand(func(bin string, a ...string) *exec.Cmd {
@@ -1408,7 +1420,7 @@ type branchCommit struct {
 func (git Git) BranchesThatContain(commit string, since time.Time) ([]branchCommit, error) {
 	output, err := git.Run(
 		"branch", "-a",
-		"--contains", commit,
+		"--contains="+commit,
 		`--format=%(committerdate);%(objectname);%(refname:short)`,
 	)
 	if err != nil {
@@ -1448,7 +1460,7 @@ func (git Git) verifyHash(hash string) (bool, error) {
 func (git Git) ContainedIn(parent, commit string) (bool, error) {
 	// 'git merge-base --is-ancestor' exits with 0 if commit is an ancestor of parent,
 	// 1 if it's not, and 128 on errors (e.g. if either revision can't be resolved).
-	_, err := git.Run("merge-base", "--is-ancestor", commit, parent)
+	_, err := git.Run("merge-base", "--is-ancestor", "--", commit, parent)
 	if err == nil {
 		return true, nil
 	}
@@ -1460,7 +1472,7 @@ func (git Git) ContainedIn(parent, commit string) (bool, error) {
 }
 
 func (git Git) Diff(commitA, commitB string) ([]byte, error) {
-	return git.Run("diff", "--no-ext-diff", "--no-textconv", commitA+".."+commitB)
+	return git.Run("diff", "--no-ext-diff", "--no-textconv", "--end-of-options", commitA+".."+commitB, "--")
 }
 
 // FormatGitAuthor converts an email address into an unquoted Git author format (Name <email>).

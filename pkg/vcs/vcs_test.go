@@ -150,6 +150,77 @@ func TestGitHardeningConfig(t *testing.T) {
 	require.NoFileExists(t, marker)
 }
 
+func TestGitPositionalOptionInjection(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	require.NoError(t, osutil.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[safe]\n\tdirectory = *\n")))
+
+	dir := t.TempDir()
+	repo := MakeTestRepo(t, dir)
+	c1 := repo.CommitChange("first")
+	git := newGitRepo(dir, nil, []RepoOpt{OptDontSandbox})
+
+	// gitFullHashRe must be anchored so option-like strings containing a 40-char hash don't match.
+	assert.True(t, gitFullHashRe.MatchString(c1.Hash))
+	assert.False(t, gitFullHashRe.MatchString("--upload-pack=sh "+c1.Hash))
+	assert.False(t, gitFullHashRe.MatchString(c1.Hash+"-extra"))
+
+	// bisectInconclusive must still extract hashes from multi-line git bisect output.
+	commits, err := git.bisectInconclusive([]byte(
+		"The first bad commit could be any of:\n" + c1.Hash + "\nWe cannot bisect more!\n",
+	))
+	require.NoError(t, err)
+	require.Len(t, commits, 1)
+	assert.Equal(t, c1.Hash, commits[0].Hash)
+
+	marker := filepath.Join(t.TempDir(), "injected")
+
+	// Without '--', git fetch parses --upload-pack=... as an option and executes it.
+	_, err = git.CheckoutBranch(dir, "--upload-pack=touch "+marker)
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+
+	// Without '--end-of-options', git diff parses --output=<marker>..<hash> as a flag and creates the file.
+	_, err = git.Diff("--output="+marker, c1.Hash)
+	require.Error(t, err)
+	require.NoFileExists(t, marker+".."+c1.Hash)
+
+	// Without '--end-of-options', git log parses --output=<marker> as a flag and creates the file.
+	_, err = git.Commit("--output=" + marker)
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+
+	_, err = git.SwitchCommit("--help")
+	require.ErrorContains(t, err, "invalid commit")
+
+	err = git.cherryPick("--help")
+	require.ErrorContains(t, err, "invalid commit")
+
+	_, err = git.Bisect("--help", c1.Hash, nil, nil)
+	require.ErrorContains(t, err, "invalid bisect revision")
+	_, err = git.Bisect(c1.Hash, "--help", nil, nil)
+	require.ErrorContains(t, err, "invalid bisect revision")
+
+	_, err = git.MergeBases("--help", c1.Hash)
+	require.Error(t, err)
+	assert.NotContains(t, osutil.VerboseMessage(err), "usage: git merge-base")
+	_, err = git.MergeBases(c1.Hash, "--help")
+	require.Error(t, err)
+	assert.NotContains(t, osutil.VerboseMessage(err), "usage: git merge-base")
+
+	_, err = git.ContainedIn(c1.Hash, "--help")
+	require.Error(t, err)
+	assert.NotContains(t, osutil.VerboseMessage(err), "usage: git merge-base")
+	_, err = git.ContainedIn("--help", c1.Hash)
+	require.Error(t, err)
+	assert.NotContains(t, osutil.VerboseMessage(err), "usage: git merge-base")
+
+	exists, err := git.CommitExists("--help")
+	assert.False(t, exists)
+	require.Error(t, err)
+	assert.NotContains(t, osutil.VerboseMessage(err), "usage: git cat-file")
+}
+
 func TestGitKernelOrgHTTPSRewrite(t *testing.T) {
 	const (
 		gitURL   = "git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
