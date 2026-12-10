@@ -675,6 +675,65 @@ func TestTreeOriginRepoChanged(t *testing.T) {
 	c.expectEQ(ctx.entries[1].jobsDone, 1)
 }
 
+// The config, the builds and the saved tree test results may refer to the same kernel.org tree
+// by both git:// and https:// addresses.
+func TestTreeOriginRepoSchemes(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	const (
+		ltsRepo      = `git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git`
+		upstreamRepo = `git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git`
+	)
+	repos := func(scheme string) []KernelRepo {
+		return []KernelRepo{
+			{
+				URL:             scheme + ltsRepo,
+				Branch:          `linux-6.1.y`,
+				Alias:           `lts`,
+				LabelIntroduced: `lts-only`,
+				CommitInflow: []KernelRepoLink{
+					{
+						Alias: `upstream`,
+						Merge: false,
+					},
+				},
+			},
+			{
+				URL:    scheme + upstreamRepo,
+				Branch: `master`,
+				Alias:  `upstream`,
+			},
+		}
+	}
+
+	// The config still has git:// addresses, while the manager already builds https:// ones.
+	ctx := setUpTreeTest(c, repos(`git://`))
+	ctx.uploadBug(`https://`+ltsRepo, `linux-6.1.y`, dashapi.ReproLevelC)
+	ctx.entries = []treeTestEntry{
+		{
+			alias:   `lts`,
+			results: []treeTestEntryPeriod{{fromDay: 0, result: treeTestCrash}},
+		},
+		{
+			alias:   `upstream`,
+			results: []treeTestEntryPeriod{{fromDay: 0, result: treeTestOK}},
+		},
+	}
+	ctx.jobTestDays = []int{10, 20}
+	ctx.moveToDay(10)
+	ctx.ensureLabels(`origin:lts-only`)
+	c.expectEQ(ctx.entries[0].jobsDone, 1)
+	c.expectEQ(ctx.entries[1].jobsDone, 1)
+
+	// Once the config is switched to https:// as well, the saved results remain valid.
+	ctx.updateRepos(repos(`https://`))
+	ctx.moveToDay(20)
+	ctx.ensureLabels(`origin:lts-only`)
+	c.expectEQ(ctx.entries[0].jobsDone, 1)
+	c.expectEQ(ctx.entries[1].jobsDone, 1)
+}
+
 var ltsUpstreamRepos = []KernelRepo{
 	{
 		URL:             `https://lts.repo/repo`,

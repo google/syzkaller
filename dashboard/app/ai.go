@@ -2657,7 +2657,7 @@ func hasNewerKernelBuild(ctx context.Context, crash *Crash, build *Build, bisect
 	if err != nil {
 		return false, err
 	}
-	return head.KernelRepo == build.KernelRepo && head.KernelBranch == build.KernelBranch &&
+	return vcs.SameRepo(head.KernelRepo, build.KernelRepo) && head.KernelBranch == build.KernelBranch &&
 		head.KernelCommit != build.KernelCommit && head.KernelCommit != bisected, nil
 }
 
@@ -2840,7 +2840,7 @@ func findManagerByConfig(ctx context.Context, ns string, crashBuild *Build, matc
 		}
 		// Prefer managers on the same kernel repo since repro-c applies their .config to crash.Commit.
 		sameRepo := 0
-		if build.KernelRepo == crashBuild.KernelRepo {
+		if vcs.SameRepo(build.KernelRepo, crashBuild.KernelRepo) {
 			sameRepo = 1
 		}
 		mgrPrio := nsCfg.Managers[mgr.Name].Priority

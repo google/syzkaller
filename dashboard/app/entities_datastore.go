@@ -16,6 +16,7 @@ import (
 	"github.com/google/syzkaller/dashboard/dashapi"
 	"github.com/google/syzkaller/pkg/hash"
 	"github.com/google/syzkaller/pkg/subsystem"
+	"github.com/google/syzkaller/pkg/vcs"
 	db "google.golang.org/appengine/v2/datastore"
 )
 
@@ -1227,7 +1228,7 @@ func kernelRepoInfo(ctx context.Context, build *Build) KernelRepo {
 func kernelRepoInfoRaw(ctx context.Context, ns, url, branch string) KernelRepo {
 	var info KernelRepo
 	for _, repo := range getNsConfig(ctx, ns).Repos {
-		if repo.URL == url && repo.Branch == branch {
+		if vcs.SameRepo(repo.URL, url) && repo.Branch == branch {
 			info = repo
 			break
 		}
