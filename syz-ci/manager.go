@@ -620,16 +620,14 @@ func (mgr *Manager) createTestConfig(imageDir string, info *BuildInfo) (*mgrconf
 
 // disable strace on all syz-ci jobs.
 func (mgr *Manager) jobConfig() *mgrconfig.Config {
-	mgrcfg := new(mgrconfig.Config)
-	*mgrcfg = *mgr.managercfg
+	mgrcfg := new(*mgr.managercfg)
 	mgrcfg.StraceBin = ""
 	mgrcfg.StraceBinOnTarget = false
 	return mgrcfg
 }
 
 func (mgr *Manager) writeConfig(buildTag string) (string, error) {
-	mgrcfg := new(mgrconfig.Config)
-	*mgrcfg = *mgr.managercfg
+	mgrcfg := new(*mgr.managercfg)
 
 	if mgr.dash != nil {
 		mgrcfg.DashboardClient = mgr.mgrcfg.DashboardClient

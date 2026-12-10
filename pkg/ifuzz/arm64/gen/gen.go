@@ -131,9 +131,7 @@ func JSONToInsns(jsonStr []byte) []*arm64.Insn {
 			AsUInt32:   opcode,
 		}
 		templ.Priv = isPrivateInsn(templ)
-		insn := new(arm64.Insn)
-		*insn = templ
-		ret = append(ret, insn)
+		ret = append(ret, new(templ))
 	}
 	return ret
 }

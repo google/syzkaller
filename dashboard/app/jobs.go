@@ -1662,8 +1662,7 @@ func activeManager(ctx context.Context, manager, ns string) (string, *ConfigMana
 	nsConfig := getNsConfig(ctx, ns)
 	if mgr, ok := nsConfig.Managers[manager]; ok {
 		if mgr.Decommissioned {
-			newMgr := nsConfig.Managers[mgr.DelegatedTo]
-			return mgr.DelegatedTo, &newMgr
+			return mgr.DelegatedTo, new(nsConfig.Managers[mgr.DelegatedTo])
 		}
 		return manager, &mgr
 	}
