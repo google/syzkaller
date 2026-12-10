@@ -342,8 +342,7 @@ func (ctx *Context) DeleteInstance(name, zone string, wait bool) error {
 		op, err = ctx.computeService.Instances.Delete(ctx.ProjectID, zone, name).Do()
 		return
 	})
-	var apiErr *googleapi.Error
-	if errors.As(err, &apiErr) && apiErr.Code == 404 {
+	if apiErr, ok := errors.AsType[*googleapi.Error](err); ok && apiErr.Code == 404 {
 		// Instance doesn't exist.
 		return nil
 	}
@@ -449,8 +448,7 @@ func (ctx *Context) GetImage(imageName string) (*compute.Image, error) {
 		image, err = ctx.computeService.Images.Get(ctx.ProjectID, imageName).Do()
 		return
 	})
-	var apiErr *googleapi.Error
-	if errors.As(err, &apiErr) && apiErr.Code == 404 {
+	if apiErr, ok := errors.AsType[*googleapi.Error](err); ok && apiErr.Code == 404 {
 		return nil, nil
 	}
 	if err != nil {
@@ -485,8 +483,7 @@ func (ctx *Context) DeleteImage(imageName string) error {
 		op, err = ctx.computeService.Images.Delete(ctx.ProjectID, imageName).Do()
 		return
 	})
-	var apiErr *googleapi.Error
-	if errors.As(err, &apiErr) && apiErr.Code == 404 {
+	if apiErr, ok := errors.AsType[*googleapi.Error](err); ok && apiErr.Code == 404 {
 		return nil
 	}
 	if err != nil {

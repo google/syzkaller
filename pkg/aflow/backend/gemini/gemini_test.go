@@ -241,8 +241,7 @@ func TestParseLLMErrorBackoff(t *testing.T) {
 	// Let's verify that RetryErrors are correctly parsed to backoff formats from code.
 	err0 := genai.APIError{Code: 503}
 	err := parseLLMError(err0, "model")
-	var rErr *backend.RetryError
-	if !errors.As(err, &rErr) || rErr.Delay != time.Second || !rErr.IsExponential {
+	if rErr, ok := errors.AsType[*backend.RetryError](err); !ok || rErr.Delay != time.Second || !rErr.IsExponential {
 		t.Errorf("expected RetryError with 1s exponential delay, got %v", err)
 	}
 }

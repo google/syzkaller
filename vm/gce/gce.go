@@ -364,8 +364,7 @@ func (pool *Pool) Create(_ context.Context, workdir string, index int) (vmimpl.I
 		}
 	}
 	ip, zone, err := pool.GCE.CreateInstance(instCfg)
-	var apiErr *googleapi.Error
-	if errors.As(err, &apiErr) && apiErr.Code == 409 {
+	if apiErr, ok := errors.AsType[*googleapi.Error](err); ok && apiErr.Code == 409 {
 		log.Logf(0, "deleting existing instance %v at zone %v due to conflict: %v", name, zone, err)
 		if err = pool.GCE.DeleteInstance(name, zone, true); err == nil {
 			ip, zone, err = pool.GCE.CreateInstance(instCfg)
@@ -554,8 +553,7 @@ func (inst *instance) Run(ctx context.Context, command string) (
 		Debug:   inst.debug,
 		Scale:   inst.timeouts.Scale,
 		PreemptionError: func(err error) bool {
-			var mergeError *vmimpl.MergerError
-			if errors.As(err, &mergeError) && mergeError.R == conRpipe {
+			if mergeError, ok := errors.AsType[*vmimpl.MergerError](err); ok && mergeError.R == conRpipe {
 				// Console connection must never fail. If it does, it's either
 				// instance preemption or a GCE bug. In either case, not a kernel bug.
 				log.Logf(0, "%v: gce console connection failed with %v", inst.name, mergeError.Err)

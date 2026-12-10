@@ -57,9 +57,7 @@ func Fsck(r io.Reader, fsckCmd string) ([]byte, bool, error) {
 	exitCode := 0
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		var exitError (*exec.ExitError)
-		ok := errors.As(err, &exitError)
-		if ok {
+		if exitError, ok := errors.AsType[*exec.ExitError](err); ok {
 			exitCode = exitError.ExitCode()
 		} else {
 			return nil, false, err

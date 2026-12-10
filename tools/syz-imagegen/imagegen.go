@@ -331,8 +331,7 @@ var fileSystems = []FileSystem{
 			// mkfs.ext4 -O quota -d leaves quota usage inconsistent with the populated
 			// template directory; reconcile it with e2fsck so every seed passes fsck -n.
 			if _, err := runCmd("e2fsck", "-fy", img.disk); err != nil {
-				var verboseErr *osutil.VerboseError
-				if !errors.As(err, &verboseErr) || verboseErr.ExitCode != 1 {
+				if verboseErr, ok := errors.AsType[*osutil.VerboseError](err); !ok || verboseErr.ExitCode != 1 {
 					return err
 				}
 			}

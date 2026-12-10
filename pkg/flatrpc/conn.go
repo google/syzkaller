@@ -59,8 +59,7 @@ func (s *Serv) Serve(ctx context.Context, handler func(context.Context, *Conn) e
 			break
 		}
 		if err != nil {
-			var netErr *net.OpError
-			if errors.As(err, &netErr) && !netErr.Temporary() {
+			if netErr, ok := errors.AsType[*net.OpError](err); ok && !netErr.Temporary() {
 				return fmt.Errorf("flatrpc: failed to accept: %w", err)
 			}
 			log.Logf(0, "flatrpc: failed to accept: %v", err)

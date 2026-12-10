@@ -388,8 +388,7 @@ func (git *gitRepo) fetchRemote(repo, commit string) error {
 	}
 	_, err := git.runWithNet(fetchArgs...)
 	if err != nil {
-		var verbose *osutil.VerboseError
-		if errors.As(err, &verbose) &&
+		if verbose, ok := errors.AsType[*osutil.VerboseError](err); ok &&
 			bytes.Contains(verbose.Output, []byte("error: cannot lock ref")) {
 			// It can happen that the fetched repo has tags names that conflict
 			// with the ones already present in the repository.
@@ -782,8 +781,7 @@ func (git *gitRepo) MergeBases(firstCommit, secondCommit string) ([]*Commit, err
 // Otherwise, the exit status is 128 (not documented).
 func (git Git) CommitExists(commit string) (bool, error) {
 	_, err := git.Run("cat-file", "-e", commit)
-	var vErr *osutil.VerboseError
-	if errors.As(err, &vErr) && vErr.ExitCode == 1 {
+	if vErr, ok := errors.AsType[*osutil.VerboseError](err); ok && vErr.ExitCode == 1 {
 		return false, nil
 	}
 	if err != nil {
@@ -1409,8 +1407,7 @@ func (git Git) BranchesThatContain(commit string, since time.Time) ([]branchComm
 func (git Git) verifyHash(hash string) (bool, error) {
 	_, err := git.Run("rev-parse", "--quiet", "--verify", hash)
 	if err != nil {
-		var verboseErr *osutil.VerboseError
-		if errors.As(err, &verboseErr) && verboseErr.ExitCode == 1 {
+		if verboseErr, ok := errors.AsType[*osutil.VerboseError](err); ok && verboseErr.ExitCode == 1 {
 			return false, nil
 		}
 		return false, err
@@ -1427,8 +1424,7 @@ func (git Git) ContainedIn(parent, commit string) (bool, error) {
 	if err == nil {
 		return true, nil
 	}
-	var verboseErr *osutil.VerboseError
-	if errors.As(err, &verboseErr) && verboseErr.ExitCode == 1 {
+	if verboseErr, ok := errors.AsType[*osutil.VerboseError](err); ok && verboseErr.ExitCode == 1 {
 		return false, nil
 	}
 	return false, err
