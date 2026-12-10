@@ -2270,9 +2270,10 @@ func collectChangelog(ctx context.Context, jobID, currentStage string) []dashapi
 const (
 	maxAutoReproCJobs     = 2
 	maxAutoReproCAttempts = 2
-	reproCMinAge          = 48 * time.Hour
-	reproCMaxAge          = 30 * 24 * time.Hour
-	reproCPatchAge        = 30 * 24 * time.Hour
+	// As of Dec 2026, ~88% of syzkaller-native reproducers arrive within 18 hours of the first crash.
+	reproCMinAge   = 18 * time.Hour
+	reproCMaxAge   = 30 * 24 * time.Hour
+	reproCPatchAge = 30 * 24 * time.Hour
 
 	maxAutoBisectCauseAttempts = 2
 	maxAutoBisectFixAttempts   = 2
@@ -2689,7 +2690,7 @@ func (bug *Bug) hasRecentPatchCandidate(ctx context.Context, maxAge time.Duratio
 // - Namespace must have AutoReproC enabled.
 // - Open bugs only, with no fixing commits.
 // - Must have a crash report, but no existing C reproducer.
-// - Wait at least 48h for human / syzkaller-native reproducers to arrive.
+// - Wait at least 18h for human / syzkaller-native reproducers to arrive.
 // - Last crash must be within 30 days to ensure the bug is still fresh / relevant.
 // - Skip bugs that have recent patch candidates being discussed / tested.
 func canAutoReproBug(ctx context.Context, bug *Bug) bool {

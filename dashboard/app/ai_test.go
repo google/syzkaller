@@ -1992,8 +1992,8 @@ func TestWorkflowsForBugReproC(t *testing.T) {
 			Title:     "kernel BUG at mm/page_alloc.c",
 			Status:    BugStatusOpen,
 			HasReport: true,
-			FirstTime: now.Add(-49 * time.Hour),
-			LastTime:  now.Add(-49 * time.Hour),
+			FirstTime: now.Add(-19 * time.Hour),
+			LastTime:  now.Add(-19 * time.Hour),
 		}
 	}
 	withPatch := func(age time.Duration) func(*Bug) {
@@ -2011,7 +2011,7 @@ func TestWorkflowsForBugReproC(t *testing.T) {
 		want bool
 	}{
 		{name: "eligible", want: true},
-		{name: "too young (<=48h)", mod: func(b *Bug) { b.FirstTime = now.Add(-48 * time.Hour) }},
+		{name: "too young (<=18h)", mod: func(b *Bug) { b.FirstTime = now.Add(-18 * time.Hour) }},
 		{name: "stale (>30d)", mod: func(b *Bug) { b.LastTime = now.Add(-31 * 24 * time.Hour) }},
 		{name: "has C repro", mod: func(b *Bug) { b.HasCRepro = true }},
 		{name: "no report", mod: func(b *Bug) { b.HasReport = false }},
@@ -2150,12 +2150,12 @@ func TestAutoCreateReproCJob(t *testing.T) {
 	c.aiClient.ReportCrash(crash)
 	c.aiClient.pollEmailBug()
 
-	// Initially (< 48h), pollAIWorkflow should not create a repro-c job.
+	// Initially (< 18h), pollAIWorkflow should not create a repro-c job.
 	resp := c.pollAIWorkflow(t, ai.WorkflowReproC)
 	require.Empty(t, resp.ID)
 
-	// Advance time past 48 hours so the bug becomes eligible.
-	c.advanceTime(49 * time.Hour)
+	// Advance time past 18 hours (and the daily AIJobCheck date) so the bug becomes eligible.
+	c.advanceTime(25 * time.Hour)
 
 	// Attempt 1: job is created and assigned.
 	resp1 := c.pollAIWorkflow(t, ai.WorkflowReproC)
