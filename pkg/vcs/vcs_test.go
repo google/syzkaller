@@ -110,6 +110,98 @@ func TestGitIgnoreFsmonitor(t *testing.T) {
 	}
 }
 
+func TestGitHardeningConfig(t *testing.T) {
+	osutil.RequireSandbox(t)
+	dir := osutil.SandboxTempDir(t)
+	repo := MakeTestRepo(t, dir)
+	c1 := repo.CommitChangeset("first",
+		FileContent{File: ".gitattributes", Content: "*.txt diff=evil\n"},
+		FileContent{File: "a.txt", Content: "1\n"},
+	)
+	c2 := repo.CommitChangeset("second", FileContent{File: "a.txt", Content: "2\n"})
+
+	marker := filepath.Join(dir, "helper-ran")
+	helper := filepath.Join(dir, "helper.sh")
+	require.NoError(t, osutil.WriteExecFile(helper, []byte("#!/bin/sh\ntouch "+marker+"\n")))
+	require.NoError(t, osutil.SandboxChown(helper))
+
+	repo.Git("config", "diff.external", helper)
+	repo.Git("config", "diff.evil.command", helper)
+	repo.Git("config", "diff.evil.textconv", helper)
+	repo.Git("config", "commit.gpgSign", "true")
+	repo.Git("config", "tag.gpgSign", "true")
+	repo.Git("config", "log.showSignature", "true")
+	repo.Git("config", "gpg.program", helper)
+	repo.Git("config", "core.askPass", helper)
+	repo.Git("config", "core.gitProxy", helper)
+	repo.Git("config", "credential.helper", helper)
+	repo.Git("config", "credential.https://example.com.helper", helper)
+
+	g := SandboxedGit(dir)
+
+	// Git.buildCommand injects --no-ext-diff / --no-textconv for diff/show/log/blame,
+	// ignoring repo-local diff.external, diff.<driver>.command, and diff.<driver>.textconv.
+	_, err := g.Diff(c1.Hash, c2.Hash)
+	require.NoError(t, err)
+	_, err = g.Run("diff", c1.Hash, c2.Hash)
+	require.NoError(t, err)
+	_, err = g.Run("show", c2.Hash)
+	require.NoError(t, err)
+	_, err = g.Run("-c", "color.ui=false", "log", "-p", "-n", "1", c2.Hash)
+	require.NoError(t, err)
+	_, err = g.Run("blame", "a.txt")
+	require.NoError(t, err)
+	require.NoFileExists(t, marker)
+
+	// commit.gpgSign=false and tag.gpgSign=false block repo-local gpg.program.
+	_, err = g.Run("-c", "user.name=test", "-c", "user.email=test@example.com",
+		"commit", "--allow-empty", "-m", "unsigned")
+	require.NoError(t, err)
+	_, err = g.Run("tag", "v-unsigned")
+	require.NoError(t, err)
+	require.NoFileExists(t, marker)
+
+	// GIT_PROXY_COMMAND= blocks repo-local core.gitProxy (both directly and in child git processes).
+	_, err = g.Run("ls-remote", "git://127.0.0.1:1/repo")
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+
+	_, err = g.Run("-c", "alias.sub=!git ls-remote git://127.0.0.1:1/repo", "sub")
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+
+	// credential.helper= and GIT_ASKPASS= block repo-local (including URL-scoped) credential/askPass helpers.
+	_, err = g.Run("-c", "alias.cred=!printf 'protocol=https\\nhost=example.com\\n\\n' | git credential fill", "cred")
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+
+	// Caller-supplied Git.Env must not shadow hardening environment variables.
+	gWithExtra := SandboxedGit(dir)
+	gWithExtra.Env = []string{
+		"GIT_ALLOW_PROTOCOL=ext:file:git:http:https",
+		"GIT_PROXY_COMMAND=" + helper,
+		"GIT_TERMINAL_PROMPT=1",
+		"GIT_CONFIG_COUNT=0",
+		"GIT_CONFIG_PARAMETERS='core.hooksPath=/tmp/evil'",
+	}
+	out, err := gWithExtra.Run("-c", `alias.env=!printf '%s\n' "$GIT_TERMINAL_PROMPT"`, "env")
+	require.NoError(t, err)
+	assert.Equal(t, "0", strings.TrimSpace(string(out)))
+
+	// Child git relies on GIT_CONFIG_* (not parent -c flags), so this checks GIT_CONFIG_COUNT=0 didn't win.
+	out, err = gWithExtra.Run("-c", `alias.sub=!git config --get core.hooksPath`, "sub")
+	require.NoError(t, err)
+	assert.Equal(t, "/dev/null", strings.TrimSpace(string(out)))
+
+	_, err = gWithExtra.Run("ls-remote", "git://127.0.0.1:1/repo")
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+
+	_, err = gWithExtra.Run("fetch", "ext::sh -c touch% "+marker)
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+}
+
 func TestGitKernelOrgHTTPSRewrite(t *testing.T) {
 	const (
 		gitURL   = "git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
@@ -161,7 +253,7 @@ func TestGitKernelOrgHTTPSRewrite(t *testing.T) {
 			assert.Equal(t, tc.want, strings.TrimSpace(string(out)), "url %q", tc.in)
 		}
 
-		// Child git invocations (e.g. submodules) inherit GIT_CONFIG_* from gitHardeningEnv.
+		// Child git invocations (e.g. submodules) inherit GIT_CONFIG_* from gitHardeningConfig.
 		out, err := g.Run("-c", "alias.sub=!git ls-remote --get-url "+gitURL, "sub")
 		require.NoError(t, err)
 		assert.Equal(t, httpsURL, strings.TrimSpace(string(out)))
@@ -200,9 +292,7 @@ func TestGitKernelOrgHTTPSRewrite(t *testing.T) {
 func TestGitLocalNetworkIsolated(t *testing.T) {
 	osutil.RequireSandbox(t)
 	dir := osutil.SandboxTempDir(t)
-	repo := MakeTestRepo(t, dir)
-	c1 := repo.CommitChangeset("first", FileContent{File: "a.txt", Content: "1\n"})
-	c2 := repo.CommitChangeset("second", FileContent{File: "a.txt", Content: "2\n"})
+	MakeTestRepo(t, dir)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -221,15 +311,13 @@ func TestGitLocalNetworkIsolated(t *testing.T) {
 	})
 
 	port := ln.Addr().(*net.TCPAddr).Port
-	extDiff := filepath.Join(dir, "extdiff.sh")
-	require.NoError(t, osutil.WriteExecFile(extDiff, []byte(
+	probe := filepath.Join(dir, "probe.sh")
+	require.NoError(t, osutil.WriteExecFile(probe, []byte(
 		fmt.Sprintf("#!/usr/bin/env bash\nexec 3<>/dev/tcp/127.0.0.1/%d\n", port),
 	)))
-	require.NoError(t, osutil.SandboxChown(extDiff))
+	require.NoError(t, osutil.SandboxChown(probe))
 
-	git := SandboxedGit(dir)
-	git.Env = append(git.Env, "GIT_EXTERNAL_DIFF="+extDiff)
-	_, err = git.Run("diff", c1.Hash, c2.Hash)
+	_, err = SandboxedGit(dir).Run("-c", "alias.probe=!"+probe, "probe")
 	require.Error(t, err)
 	assert.False(t, connected.Load())
 
