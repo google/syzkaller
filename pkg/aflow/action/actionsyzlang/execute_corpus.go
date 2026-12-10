@@ -500,9 +500,7 @@ func extractBatchCoverage(batch []completedProg, sysTarget *targets.Target,
 	// Sort program hashes deterministically for reproducible index outputs.
 	result := make(map[uint64][]string, len(pcToHashes))
 	for pc, hashSet := range pcToHashes {
-		hashes := slices.Collect(maps.Keys(hashSet))
-		slices.Sort(hashes)
-		result[pc] = hashes
+		result[pc] = slices.Sorted(maps.Keys(hashSet))
 	}
 	return result
 }

@@ -42,9 +42,7 @@ func (d CorpusData) ProgramsForSyscall(query string) []string {
 			}
 		}
 	}
-	hashes := slices.Collect(maps.Keys(matchedHashes))
-	slices.Sort(hashes)
-	return hashes
+	return slices.Sorted(maps.Keys(matchedHashes))
 }
 
 // ReadPrograms loads programs matching requested hashes from bucket files in dir.
