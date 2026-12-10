@@ -2023,10 +2023,13 @@ func bugJobCreate(ctx context.Context, workflow string, typ ai.WorkflowType, bug
 		// The crash is remembered in the bisection result of the bug (see BugAIBisect.CrashID).
 		args["CrashID"] = crashKey.IntID()
 	}
-	if typ == ai.WorkflowBisectCause || typ == ai.WorkflowBisectFix || typ == ai.WorkflowPatching {
+	if typ == ai.WorkflowBisectCause || typ == ai.WorkflowBisectFix ||
+		typ == ai.WorkflowPatching || typ == ai.WorkflowReproC {
 		if bug.AIRootCause.Text != 0 {
 			args["RootCauseAnalysisID"] = bug.AIRootCause.Text
-			args["RootCauseCommit"] = bug.AIRootCause.KernelCommit
+			if typ != ai.WorkflowReproC {
+				args["RootCauseCommit"] = bug.AIRootCause.KernelCommit
+			}
 		}
 	}
 	if typ == ai.WorkflowPatching && len(bug.AIBisectCause.Commits) != 0 {
