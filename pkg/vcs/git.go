@@ -74,30 +74,57 @@ func SameRepo(repo1, repo2 string) bool {
 	return CanonicalRepoURL(repo1) == CanonicalRepoURL(repo2)
 }
 
-// Prevent repo/submodule configs from executing hooks or fsmonitor helpers,
-// prevent git from detaching background maintenance processes (which can be
-// killed on PID-namespace/container exit and leave stale locks), and upgrade
-// cleartext git://git.kernel.org/ URLs (including cached remotes and
+// Prevent repo/submodule configs from executing hooks, fsmonitor, or GPG
+// helpers, prevent git from detaching background maintenance processes (which
+// can be killed on PID-namespace/container exit and leave stale locks), and
+// upgrade cleartext git://git.kernel.org/ URLs (including cached remotes and
 // submodules) to HTTPS.
-var gitHardeningEnv = []string{
-	"GIT_CONFIG_COUNT=5",
-	"GIT_CONFIG_KEY_0=core.hooksPath",
-	"GIT_CONFIG_VALUE_0=/dev/null",
-	"GIT_CONFIG_KEY_1=core.fsmonitor",
-	"GIT_CONFIG_VALUE_1=false",
-	"GIT_CONFIG_KEY_2=gc.autoDetach",
-	"GIT_CONFIG_VALUE_2=false",
-	"GIT_CONFIG_KEY_3=maintenance.autoDetach",
-	"GIT_CONFIG_VALUE_3=false",
-	"GIT_CONFIG_KEY_4=url." + kernelOrgHTTPSPrefix + ".insteadOf",
-	"GIT_CONFIG_VALUE_4=" + kernelOrgGitPrefix,
+var gitHardeningConfig = [][2]string{
+	{"core.hooksPath", "/dev/null"},
+	{"core.fsmonitor", "false"},
+	{"commit.gpgSign", "false"},
+	{"tag.gpgSign", "false"},
+	{"push.gpgSign", "false"},
+	{"log.showSignature", "false"},
+	{"gc.autoDetach", "false"},
+	{"maintenance.autoDetach", "false"},
+	{"url." + kernelOrgHTTPSPrefix + ".insteadOf", kernelOrgGitPrefix},
+}
+
+func gitConfigEnv(entries [][2]string) []string {
+	env := make([]string, 0, 1+2*len(entries))
+	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(entries)))
+	for i, e := range entries {
+		env = append(env,
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, e[0]),
+			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, e[1]),
+		)
+	}
+	return env
 }
 
 // sandboxedGitEnv restricts allowed transport protocols (e.g. to forbid ext::).
 // ssh and sso can't work inside the sandbox (there is no direct network access),
 // so they are only allowed for unsandboxed git.
+// Setting GIT_PROXY_COMMAND= blocks repo-local core.gitProxy (which uses first-match-wins
+// semantics, so -c/GIT_CONFIG_* alone cannot override .git/config); bwrap overrides
+// GIT_PROXY_COMMAND with its proxy script when SandboxAllowNet is enabled.
+// GIT_ASKPASS= and GIT_TERMINAL_PROMPT=0 disable core.askPass, SSH_ASKPASS, and
+// interactive prompts, and credential.helper= clears any repo-local credential
+// helpers (sandboxed auth cookies are staged via http.cookiefile).
 func sandboxedGitEnv(extra ...string) []string {
-	return slices.Concat([]string{"GIT_ALLOW_PROTOCOL=file:git:http:https"}, gitHardeningEnv, extra)
+	cfg := append(slices.Clone(gitHardeningConfig), [2]string{"credential.helper", ""})
+	return slices.Concat(
+		extra,
+		[]string{
+			"GIT_ALLOW_PROTOCOL=file:git:http:https",
+			"GIT_PROXY_COMMAND=",
+			"GIT_ASKPASS=",
+			"GIT_TERMINAL_PROMPT=0",
+			"GIT_CONFIG_PARAMETERS=",
+		},
+		gitConfigEnv(cfg),
+	)
 }
 
 func unsandboxedGitEnv(extra ...string) []string {
@@ -114,7 +141,15 @@ func unsandboxedGitEnv(extra ...string) []string {
 			strings.HasPrefix(e, "GIT_OBJECT_DIRECTORY") ||
 			strings.HasPrefix(e, "GIT_CONFIG_")
 	})
-	return slices.Concat(env, []string{"GIT_ALLOW_PROTOCOL=file:git:http:https:ssh:sso"}, gitHardeningEnv, extra)
+	return slices.Concat(
+		env,
+		extra,
+		[]string{
+			"GIT_ALLOW_PROTOCOL=file:git:http:https:ssh:sso",
+			"GIT_CONFIG_PARAMETERS=",
+		},
+		gitConfigEnv(gitHardeningConfig),
+	)
 }
 
 // addLocalRepo makes a local repository used as a remote (in tests and local/self-hosted
@@ -1062,14 +1097,52 @@ func (git Git) runTimeout(timeout time.Duration, isolateNet bool, args ...string
 	return osutil.Run(timeout, cmd)
 }
 
+func gitSubcommandIndex(args []string) int {
+	skipNext := false
+	for i, arg := range args {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		if arg == "--" {
+			return -1
+		}
+		if !strings.HasPrefix(arg, "-") {
+			return i
+		}
+		switch arg {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source":
+			skipNext = true
+		}
+	}
+	return -1
+}
+
+// hardenGitArgs injects flags right after the git subcommand to disable
+// repo-local external diff and textconv drivers (which cannot be cleared via
+// fixed -c config keys because driver names are arbitrary in .gitattributes).
+func hardenGitArgs(args []string) []string {
+	idx := gitSubcommandIndex(args)
+	if idx < 0 {
+		return args
+	}
+	var extra []string
+	switch args[idx] {
+	case "diff", "show", "log":
+		extra = []string{"--no-ext-diff", "--no-textconv"}
+	case "blame":
+		extra = []string{"--no-textconv"}
+	default:
+		return args
+	}
+	return slices.Concat(args[:idx+1], extra, args[idx+1:])
+}
+
 func (git Git) buildCommand(makeCmd func(string, ...string) *exec.Cmd, isolateNet bool,
 	args ...string) (*exec.Cmd, func(), error) {
-	prefix := []string{
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false",
-		"-c", "gc.autoDetach=false",
-		"-c", "maintenance.autoDetach=false",
-		"-c", "url." + kernelOrgHTTPSPrefix + ".insteadOf=" + kernelOrgGitPrefix,
+	prefix := make([]string, 0, 2*len(gitHardeningConfig)+2)
+	for _, e := range gitHardeningConfig {
+		prefix = append(prefix, "-c", e[0]+"="+e[1])
 	}
 	var extraRO []string
 	var cleanup func()
@@ -1085,7 +1158,7 @@ func (git Git) buildCommand(makeCmd func(string, ...string) *exec.Cmd, isolateNe
 			extraRO = append(extraRO, cookieFile)
 		}
 	}
-	cmd := makeCmd("git", slices.Concat(prefix, args)...)
+	cmd := makeCmd("git", slices.Concat(prefix, hardenGitArgs(args))...)
 	cmd.Dir = git.Dir
 	if !git.Sandbox {
 		if cleanup != nil {
