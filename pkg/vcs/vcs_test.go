@@ -144,7 +144,7 @@ func TestGitKernelOrgHTTPSRewrite(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		assert.Equal(t, tc.want, rewriteKernelOrgURL(tc.in), "input %q", tc.in)
+		assert.Equal(t, tc.want, CanonicalRepoURL(tc.in), "input %q", tc.in)
 	}
 
 	checkRewrite := func(t *testing.T, g Git) {
@@ -152,8 +152,8 @@ func TestGitKernelOrgHTTPSRewrite(t *testing.T) {
 		origin, err := g.getURL("origin")
 		require.NoError(t, err)
 		assert.Equal(t, httpsURL, strings.TrimSpace(origin))
-		assert.Equal(t, rewriteKernelOrgURL(gitURL), strings.TrimSpace(origin))
-		assert.Equal(t, rewriteKernelOrgURL(httpsURL), strings.TrimSpace(origin))
+		assert.Equal(t, CanonicalRepoURL(gitURL), strings.TrimSpace(origin))
+		assert.Equal(t, CanonicalRepoURL(httpsURL), strings.TrimSpace(origin))
 
 		for _, tc := range cases[:4] {
 			out, err := g.Run("ls-remote", "--get-url", tc.in)
@@ -444,6 +444,33 @@ func TestCanonicalizeCommit(t *testing.T) {
 		if got != want {
 			t.Errorf("input %q: got %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestSameRepo(t *testing.T) {
+	const (
+		gitURL   = "git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
+		httpsURL = "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
+	)
+	tests := []struct {
+		repo1 string
+		repo2 string
+		same  bool
+	}{
+		{gitURL, gitURL, true},
+		{httpsURL, httpsURL, true},
+		{gitURL, httpsURL, true},
+		{httpsURL, gitURL, true},
+		{"", "", true},
+		{gitURL, "", false},
+		{gitURL, "https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git", false},
+		{gitURL, "https://git.kernel.org.evil.com/pub/scm/linux/kernel/git/torvalds/linux.git", false},
+		// Only git.kernel.org addresses are known to be interchangeable.
+		{"git://git.kernel.dk/linux-block", "https://git.kernel.dk/linux-block", false},
+		{"git://github.com/google/syzkaller", "https://github.com/google/syzkaller", false},
+	}
+	for _, test := range tests {
+		assert.Equal(t, test.same, SameRepo(test.repo1, test.repo2), "%q vs %q", test.repo1, test.repo2)
 	}
 }
 

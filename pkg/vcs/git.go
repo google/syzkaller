@@ -55,11 +55,21 @@ const (
 	kernelOrgHTTPSPrefix = "https://git.kernel.org/"
 )
 
-func rewriteKernelOrgURL(repo string) string {
+// CanonicalRepoURL returns the canonical address of the repository.
+// The same repository may be known under several addresses: git://git.kernel.org/ addresses were
+// replaced with https://git.kernel.org/ ones, but the old ones are still present in the stored data.
+// Use it when a repository address is used as a key, and SameRepo to compare addresses.
+func CanonicalRepoURL(repo string) string {
 	if rest, ok := strings.CutPrefix(repo, kernelOrgGitPrefix); ok {
 		return kernelOrgHTTPSPrefix + rest
 	}
 	return repo
+}
+
+// SameRepo says if the two addresses refer to the same repository.
+// Repository addresses must not be compared as strings, see CanonicalRepoURL.
+func SameRepo(repo1, repo2 string) bool {
+	return CanonicalRepoURL(repo1) == CanonicalRepoURL(repo2)
 }
 
 // Prevent repo/submodule configs from executing hooks or fsmonitor helpers,
@@ -251,7 +261,7 @@ func (git *gitRepo) setOrigin(repo string) error {
 		_, err = git.Run("remote", "add", "origin", repo)
 		return err
 	}
-	if strings.TrimSpace(origin) != rewriteKernelOrgURL(repo) {
+	if !SameRepo(strings.TrimSpace(origin), repo) {
 		_, err = git.Run("remote", "set-url", "origin", repo)
 		return err
 	}
