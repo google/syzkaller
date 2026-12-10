@@ -110,6 +110,46 @@ func TestGitIgnoreFsmonitor(t *testing.T) {
 	}
 }
 
+func TestGitHardeningConfig(t *testing.T) {
+	osutil.RequireSandbox(t)
+	dir := osutil.SandboxTempDir(t)
+	repo := MakeTestRepo(t, dir)
+	c1 := repo.CommitChangeset("first", FileContent{File: "a.txt", Content: "1\n"})
+	c2 := repo.CommitChangeset("second", FileContent{File: "a.txt", Content: "2\n"})
+
+	marker := filepath.Join(dir, "helper-ran")
+	helper := filepath.Join(dir, "helper.sh")
+	require.NoError(t, osutil.WriteExecFile(helper, []byte("#!/bin/sh\ntouch "+marker+"\n")))
+	require.NoError(t, osutil.SandboxChown(helper))
+
+	repo.Git("config", "diff.external", helper)
+	repo.Git("config", "core.askPass", helper)
+	repo.Git("config", "core.gitProxy", helper)
+	repo.Git("config", "credential.helper", helper)
+	repo.Git("config", "credential.https://example.com.helper", helper)
+
+	g := SandboxedGit(dir)
+
+	// Git.Diff passes --no-ext-diff, ignoring repo-local diff.external.
+	_, err := g.Diff(c1.Hash, c2.Hash)
+	require.NoError(t, err)
+	require.NoFileExists(t, marker)
+
+	// GIT_PROXY_COMMAND= blocks repo-local core.gitProxy (both directly and in child git processes).
+	_, err = g.Run("ls-remote", "git://127.0.0.1:1/repo")
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+
+	_, err = g.Run("-c", "alias.sub=!git ls-remote git://127.0.0.1:1/repo", "sub")
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+
+	// credential.helper= and GIT_ASKPASS= block repo-local (including URL-scoped) credential/askPass helpers.
+	_, err = g.Run("-c", "alias.cred=!printf 'protocol=https\\nhost=example.com\\n\\n' | git credential fill", "cred")
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+}
+
 func TestGitKernelOrgHTTPSRewrite(t *testing.T) {
 	const (
 		gitURL   = "git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"

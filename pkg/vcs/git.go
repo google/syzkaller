@@ -77,25 +77,45 @@ func SameRepo(repo1, repo2 string) bool {
 // killed on PID-namespace/container exit and leave stale locks), and upgrade
 // cleartext git://git.kernel.org/ URLs (including cached remotes and
 // submodules) to HTTPS.
-var gitHardeningEnv = []string{
-	"GIT_CONFIG_COUNT=5",
-	"GIT_CONFIG_KEY_0=core.hooksPath",
-	"GIT_CONFIG_VALUE_0=/dev/null",
-	"GIT_CONFIG_KEY_1=core.fsmonitor",
-	"GIT_CONFIG_VALUE_1=false",
-	"GIT_CONFIG_KEY_2=gc.autoDetach",
-	"GIT_CONFIG_VALUE_2=false",
-	"GIT_CONFIG_KEY_3=maintenance.autoDetach",
-	"GIT_CONFIG_VALUE_3=false",
-	"GIT_CONFIG_KEY_4=url." + kernelOrgHTTPSPrefix + ".insteadOf",
-	"GIT_CONFIG_VALUE_4=" + kernelOrgGitPrefix,
+var gitHardeningConfig = [][2]string{
+	{"core.hooksPath", "/dev/null"},
+	{"core.fsmonitor", "false"},
+	{"gc.autoDetach", "false"},
+	{"maintenance.autoDetach", "false"},
+	{"url." + kernelOrgHTTPSPrefix + ".insteadOf", kernelOrgGitPrefix},
+}
+
+func gitConfigEnv(entries [][2]string) []string {
+	env := make([]string, 0, 1+2*len(entries))
+	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(entries)))
+	for i, e := range entries {
+		env = append(env,
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, e[0]),
+			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, e[1]),
+		)
+	}
+	return env
 }
 
 // sandboxedGitEnv restricts allowed transport protocols (e.g. to forbid ext::).
 // ssh and sso can't work inside the sandbox (there is no direct network access),
 // so they are only allowed for unsandboxed git.
+// Setting GIT_PROXY_COMMAND= blocks repo-local core.gitProxy (which uses first-match-wins
+// semantics, so -c/GIT_CONFIG_* alone cannot override .git/config); bwrap overrides
+// GIT_PROXY_COMMAND with its proxy script when SandboxAllowNet is enabled.
+// GIT_ASKPASS= disables both core.askPass and SSH_ASKPASS, and credential.helper= clears
+// any repo-local credential helpers (sandboxed auth cookies are staged via http.cookiefile).
 func sandboxedGitEnv(extra ...string) []string {
-	return slices.Concat([]string{"GIT_ALLOW_PROTOCOL=file:git:http:https"}, gitHardeningEnv, extra)
+	cfg := append(slices.Clone(gitHardeningConfig), [2]string{"credential.helper", ""})
+	return slices.Concat(
+		[]string{
+			"GIT_ALLOW_PROTOCOL=file:git:http:https",
+			"GIT_PROXY_COMMAND=",
+			"GIT_ASKPASS=",
+		},
+		gitConfigEnv(cfg),
+		extra,
+	)
 }
 
 func unsandboxedGitEnv(extra ...string) []string {
@@ -112,7 +132,12 @@ func unsandboxedGitEnv(extra ...string) []string {
 			strings.HasPrefix(e, "GIT_OBJECT_DIRECTORY") ||
 			strings.HasPrefix(e, "GIT_CONFIG_")
 	})
-	return slices.Concat(env, []string{"GIT_ALLOW_PROTOCOL=file:git:http:https:ssh:sso"}, gitHardeningEnv, extra)
+	return slices.Concat(
+		env,
+		[]string{"GIT_ALLOW_PROTOCOL=file:git:http:https:ssh:sso"},
+		gitConfigEnv(gitHardeningConfig),
+		extra,
+	)
 }
 
 // addLocalRepo makes a local repository used as a remote (in tests and local/self-hosted
@@ -1108,7 +1133,7 @@ func (git Git) Reset() error {
 func (git Git) Commit(hash string) (*Commit, error) {
 	const patchSeparator = "---===syzkaller-patch-separator===---"
 	output, err := git.Run("log", "--format=%H%n%s%n%ae%n%an%n%ad%n%P%n%cd%n%b"+patchSeparator,
-		"-n", "1", "-p", "-U0", hash)
+		"-n", "1", "-p", "--no-ext-diff", "--no-textconv", "-U0", hash)
 	if err != nil {
 		return nil, err
 	}
@@ -1435,7 +1460,7 @@ func (git Git) ContainedIn(parent, commit string) (bool, error) {
 }
 
 func (git Git) Diff(commitA, commitB string) ([]byte, error) {
-	return git.Run("diff", commitA+".."+commitB)
+	return git.Run("diff", "--no-ext-diff", "--no-textconv", commitA+".."+commitB)
 }
 
 // FormatGitAuthor converts an email address into an unquoted Git author format (Name <email>).
