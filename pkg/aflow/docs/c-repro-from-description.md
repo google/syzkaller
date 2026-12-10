@@ -16,11 +16,12 @@ The workflow is registered as `repro-c` and consists of a preprocessing phase fo
 - `Type`: VM type (e.g., "qemu" or "gce").
 - `VM`: JSON raw message for VM configuration.
 - `Syzkaller`: Path to syzkaller directory.
+- `RootCauseAnalysis` (optional): Prior root cause analysis from another workflow on the same bug.
 
 ### Preprocessing
 1.  **Kernel Setup**: The workflow starts by checking out the kernel source (`kernel.Checkout`) and building it (`kernel.Build`).
 2.  **Index Preparation**: Prepares the codesearch index (`codesearcher.PrepareIndex`).
-3.  **Initial Research**: The `initial-researcher` agent analyzes the bug description and generates an initial reproduction strategy (`InitialReproStrategy`). It has access to codesearch and grep tools, as well as the toolkit query tool.
+3.  **Initial Research**: The `initial-researcher` agent analyzes the bug description (building on `RootCauseAnalysis` if provided) and produces both a verified root cause analysis (`BugExplanation`) and an initial reproduction strategy (`InitialReproStrategy`). `BugExplanation` is passed to `strategy-refiner` and `repro-oracle` across loop iterations so they do not have to re-research the bug from scratch. It has access to codesearch and grep tools, as well as the toolkit query tool.
 
 ### Iterative Loop
 The workflow enters a `DoWhile` loop with a maximum of 10 iterations. The loop condition is controlled by `ContinueSignal`.
