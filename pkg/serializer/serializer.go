@@ -149,8 +149,7 @@ func (w *writer) doStruct(v reflect.Value, sliceElem bool) {
 		}
 	}
 	needComma := false
-	for i := range v.NumField() {
-		f := v.Field(i)
+	for sf, f := range v.Fields() {
 		if fieldNames && (isDefaultValue(f) || !f.CanSet()) {
 			continue
 		}
@@ -158,7 +157,7 @@ func (w *writer) doStruct(v reflect.Value, sliceElem bool) {
 			w.byte(',')
 		}
 		if fieldNames {
-			w.string(v.Type().Field(i).Name)
+			w.string(sf.Name)
 			w.byte(':')
 		}
 		w.do(f, false)

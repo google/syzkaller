@@ -622,11 +622,7 @@ func (p *Prog) sanitize(fix bool) error {
 // ForeachProp executes f for each property.
 // TODO: This method might be more generic - it can be applied to any struct.
 func (props *CallProps) ForeachProp(f func(fieldName, key string, value reflect.Value)) {
-	valueObj := reflect.ValueOf(props).Elem()
-	typeObj := valueObj.Type()
-	for i := range valueObj.NumField() {
-		fieldValue := valueObj.Field(i)
-		fieldType := typeObj.Field(i)
+	for fieldType, fieldValue := range reflect.ValueOf(props).Elem().Fields() {
 		f(fieldType.Name, fieldType.Tag.Get("key"), fieldValue)
 	}
 }
