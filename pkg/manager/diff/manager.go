@@ -162,7 +162,10 @@ const (
 
 func (dc *diffContext) Loop(ctx context.Context) error {
 	g, groupCtx := errgroup.WithContext(ctx)
-	reproLoop := manager.NewReproLoop(dc, dc.new.Pool().Total()-dc.new.Config().FuzzingVMs, false)
+	var reproLoop *manager.ReproLoop
+	if dc.reproduce() {
+		reproLoop = manager.NewReproLoop(dc, dc.new.Pool().Total()-dc.new.Config().FuzzingVMs, false)
+	}
 	if dc.http != nil {
 		dc.http.ReproLoop = reproLoop
 		g.Go(func() error {
@@ -170,18 +173,22 @@ func (dc *diffContext) Loop(ctx context.Context) error {
 		})
 	}
 
-	g.Go(func() error {
-		select {
-		case <-groupCtx.Done():
+	if reproLoop != nil {
+		g.Go(func() error {
+			select {
+			case <-groupCtx.Done():
+				return nil
+			case <-dc.waitCorpusTriage(groupCtx, corpusTriageToRepro):
+			case <-dc.cfg.TriageDeadline():
+				log.Logf(0, "timed out waiting for corpus triage")
+			}
+			log.Logf(0, "starting bug reproductions")
+			reproLoop.Loop(groupCtx)
 			return nil
-		case <-dc.waitCorpusTriage(groupCtx, corpusTriageToRepro):
-		case <-dc.cfg.TriageDeadline():
-			log.Logf(0, "timed out waiting for coprus triage")
-		}
-		log.Logf(0, "starting bug reproductions")
-		reproLoop.Loop(groupCtx)
-		return nil
-	})
+		})
+	} else {
+		log.Logf(0, "bug reproduction is disabled")
+	}
 
 	g.Go(func() error { return dc.monitorPatchedCoverage(groupCtx) })
 	g.Go(func() error { return dc.base.Loop(groupCtx) })
@@ -398,6 +405,12 @@ func (dc *diffContext) monitorPatchedCoverage(ctx context.Context) error {
 // TODO: instead of this limit, consider expotentially growing delays between reproduction attempts.
 const maxReproAttempts = 6
 
+// reproduce returns whether the patched kernel crashes are to be reproduced.
+// If not, the crashes are still recorded, but they are not verified on the base kernel.
+func (dc *diffContext) reproduce() bool {
+	return dc.new.Config().Reproduce
+}
+
 func needReproForTitle(title string) bool {
 	if strings.Contains(title, "no output") ||
 		strings.Contains(title, "lost connection") ||
@@ -421,6 +434,9 @@ func (dc *diffContext) shouldIgnore(crash *manager.Crash) bool {
 // only consult the in-memory state. The expensive checks are done in shouldIgnore()
 // once, at the moment the crash is first seen.
 func (dc *diffContext) NeedRepro(crash *manager.Crash) bool {
+	if !dc.reproduce() {
+		return false
+	}
 	if crash.FullRepro {
 		return true
 	}
