@@ -154,7 +154,17 @@ func getKaslrOffset(modules []*vminfo.KernelModule, pcBase uint64) uint64 {
 
 // FixModules adjusts module PCs.
 // When CONFIG_RANDOMIZE_BASE=y, pc from kcov already removed kaslr_offset.
+// If the target OS doesn't report runtime modules, fall back to the core kernel
+// module from localModules (loadable modules lack runtime load addresses).
 func FixModules(localModules, modules []*vminfo.KernelModule, pcBase uint64) []*vminfo.KernelModule {
+	if len(modules) == 0 {
+		for _, mod := range localModules {
+			if mod.Name == "" {
+				return []*vminfo.KernelModule{new(*mod)}
+			}
+		}
+		return nil
+	}
 	kaslrOffset := getKaslrOffset(modules, pcBase)
 	var modules1 []*vminfo.KernelModule
 	for _, mod := range modules {
