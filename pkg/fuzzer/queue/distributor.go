@@ -96,8 +96,7 @@ func (dist *Distributor) noteActive(vm int) {
 		dist.mu.Lock()
 		active = dist.active.Load()
 		if active == nil || len(*active) <= vm {
-			tmp := make([]atomic.Uint64, vm+10)
-			active = &tmp
+			active = new(make([]atomic.Uint64, vm+10))
 			dist.active.Store(active)
 		}
 		dist.mu.Unlock()

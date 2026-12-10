@@ -187,8 +187,7 @@ func GetEx(OS, arch string, clang bool) *Target {
 		return target
 	}
 	target.initOther.Do(func() {
-		other := new(Target)
-		*other = *target
+		other := new(*target)
 		other.CFlags = slices.Clone(target.CFlags)
 		other.setCompiler(clang)
 		other.lazyInit()

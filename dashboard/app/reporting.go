@@ -398,8 +398,7 @@ func (bug *Bug) managerConfig(ctx context.Context) *ConfigManager {
 	if len(bug.HappenedOn) != 1 {
 		return nil
 	}
-	mgr := getNsConfig(ctx, bug.Namespace).Managers[bug.HappenedOn[0]]
-	return &mgr
+	return new(getNsConfig(ctx, bug.Namespace).Managers[bug.HappenedOn[0]])
 }
 
 func (bug *Bug) manuallyUpstreamed(name string) bool {

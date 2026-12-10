@@ -37,8 +37,7 @@ func testNeedRepro1(t *testing.T, crashCtor func(c *Ctx) *dashapi.Crash, newBug 
 	needRepro, _ = c.client.NeedRepro(cid)
 	c.expectEQ(needRepro, true)
 
-	crash2 := new(dashapi.Crash)
-	*crash2 = *crash1
+	crash2 := new(*crash1)
 	crash2.ReproOpts = []byte("opts")
 	crash2.ReproSyz = []byte("repro syz")
 	resp, _ = c.client.ReportCrash(crash2)

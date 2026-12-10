@@ -1155,8 +1155,7 @@ func TestManagerFailedBuild(t *testing.T) {
 	checkManagerBuild(c, build, nil, nil)
 
 	// Upload failed kernel build.
-	failedBuild := new(dashapi.Build)
-	*failedBuild = *build
+	failedBuild := new(*build)
 	failedBuild.ID = "id2"
 	failedBuild.KernelCommit = "kern2"
 	failedBuild.KernelCommitTitle = "failed build 1"
@@ -1192,8 +1191,7 @@ func TestManagerFailedBuild(t *testing.T) {
 	}))
 	checkManagerBuild(c, build, failedBuild, nil)
 
-	failedBuild2 := new(dashapi.Build)
-	*failedBuild2 = *failedBuild
+	failedBuild2 := new(*failedBuild)
 	failedBuild2.ID = "id5"
 	failedBuild2.KernelCommit = ""
 	failedBuild2.KernelCommitTitle = "failed build 5"

@@ -168,13 +168,12 @@ func TestConvertFromMap(t *testing.T) {
 		}{A: 1, B: "foo"},
 	}, "", "")
 
-	val5 := uint(5)
 	testConvertFromMap(t, false, map[string]any{
 		"P": 5.0,
 	}, struct {
 		P *uint
 	}{
-		P: &val5,
+		P: new(uint(5)),
 	}, "", "")
 
 	testConvertFromMap(t, true, map[string]any{

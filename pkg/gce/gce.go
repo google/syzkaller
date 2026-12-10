@@ -206,9 +206,6 @@ func (ctx *Context) newZoneList(computeZoneList *compute.ZoneList) (zl zoneList)
 
 func (ctx *Context) CreateInstance(cfg *InstanceConfig) (ip, zone string, err error) {
 	prefix := "https://www.googleapis.com/compute/v1/projects/" + ctx.ProjectID
-	sshkeyAttr := "syzkaller:" + cfg.SSHKey
-	oneAttr := "1"
-	falseAttr := false
 	instance := &compute.Instance{
 		Name:        cfg.Name,
 		Description: "syzkaller worker",
@@ -228,11 +225,11 @@ func (ctx *Context) CreateInstance(cfg *InstanceConfig) (ip, zone string, err er
 			Items: []*compute.MetadataItems{
 				{
 					Key:   "ssh-keys",
-					Value: &sshkeyAttr,
+					Value: new("syzkaller:" + cfg.SSHKey),
 				},
 				{
 					Key:   "serial-port-enable",
-					Value: &oneAttr,
+					Value: new("1"),
 				},
 			},
 		},
@@ -244,7 +241,7 @@ func (ctx *Context) CreateInstance(cfg *InstanceConfig) (ip, zone string, err er
 			},
 		},
 		Scheduling: &compute.Scheduling{
-			AutomaticRestart:  &falseAttr,
+			AutomaticRestart:  new(false),
 			Preemptible:       cfg.Preemptible,
 			OnHostMaintenance: "TERMINATE",
 		},

@@ -129,8 +129,7 @@ func (cf *ConfigFile) Clone() *ConfigFile {
 		comments: cf.comments,
 	}
 	for _, cfg := range cf.Configs {
-		cfg1 := new(Config)
-		*cfg1 = *cfg
+		cfg1 := new(*cfg)
 		cf1.Configs = append(cf1.Configs, cfg1)
 		cf1.Map[cfg1.Name] = cfg1
 	}
