@@ -328,3 +328,105 @@ func TestBisectMissingManagerKernelDir(t *testing.T) {
 	}, nil))
 	require.DirExists(t, filepath.Join(jobRepoDir, ".git"))
 }
+
+func TestJobProcessRejectsInvalidRepoAndBranch(t *testing.T) {
+	tmp := t.TempDir()
+	image := filepath.Join(tmp, "image")
+	require.NoError(t, osutil.WriteFile(image, nil))
+
+	cfg := &Config{SyzkallerRepo: "https://github.com/google/syzkaller"}
+	mgr, err := createManager(filepath.Join(tmp, "manager"), cfg, &ManagerConfig{
+		Name:      "test",
+		Repo:      "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+		Branch:    "master",
+		Userspace: image,
+		managercfg: &mgrconfig.Config{
+			Name:    "test",
+			Type:    targets.GVisor,
+			VM:      []byte("{}"),
+			Derived: mgrconfig.Derived{TargetOS: targets.Linux, TargetArch: targets.AMD64, TargetVMArch: targets.AMD64},
+		},
+	}, false)
+	require.NoError(t, err)
+
+	jp := &JobProcessor{
+		JobManager: &JobManager{cfg: cfg},
+		baseDir:    filepath.Join(tmp, "jobs"),
+	}
+	// Sentinel inside the job repo dir must survive rejected jobs (initJobRepo runs after validation).
+	sentinel := filepath.Join(jp.baseDir, targets.Linux, "kernel", "sentinel")
+	require.NoError(t, osutil.MkdirAll(filepath.Dir(sentinel)))
+	require.NoError(t, osutil.WriteFile(sentinel, []byte("keep")))
+
+	const validRepo = "https://github.com/torvalds/linux.git"
+	tests := []struct {
+		name      string
+		mutate    func(*dashapi.JobPollResp)
+		wantError string
+	}{
+		{
+			name:      "local-file-repo",
+			mutate:    func(r *dashapi.JobPollResp) { r.KernelRepo = "file:///tmp/evil" },
+			wantError: "kernel repository is invalid",
+		},
+		{
+			name:      "option-like-repo",
+			mutate:    func(r *dashapi.JobPollResp) { r.KernelRepo = "--upload-pack=sh" },
+			wantError: "kernel repository is invalid",
+		},
+		{
+			name:      "option-like-branch",
+			mutate:    func(r *dashapi.JobPollResp) { r.KernelBranch = "--upload-pack=sh" },
+			wantError: "kernel branch is invalid",
+		},
+		{
+			name: "invalid-merge-base-repo",
+			mutate: func(r *dashapi.JobPollResp) {
+				r.MergeBaseRepo = "file:///tmp/evil"
+				r.MergeBaseBranch = "master"
+			},
+			wantError: "merge base repository is invalid",
+		},
+		{
+			name: "empty-merge-base-branch",
+			mutate: func(r *dashapi.JobPollResp) {
+				r.MergeBaseRepo = validRepo
+				r.MergeBaseBranch = ""
+			},
+			wantError: "merge base branch is invalid",
+		},
+		{
+			name: "option-like-merge-base-branch",
+			mutate: func(r *dashapi.JobPollResp) {
+				r.MergeBaseRepo = validRepo
+				r.MergeBaseBranch = "-bad-branch"
+			},
+			wantError: "merge base branch is invalid",
+		},
+		{
+			name: "bisect-invalid-repo",
+			mutate: func(r *dashapi.JobPollResp) {
+				r.Type = dashapi.JobBisectFix
+				r.KernelRepo = "file:///tmp/evil"
+			},
+			wantError: "kernel repository is invalid",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := dashapi.JobPollResp{
+				ID:              "job-" + tc.name,
+				Type:            dashapi.JobTestPatch,
+				KernelRepo:      validRepo,
+				KernelBranch:    "master",
+				KernelConfig:    []byte("CONFIG_FOO=y\n"),
+				SyzkallerCommit: "0123456789abcdef0123456789abcdef01234567",
+			}
+			tc.mutate(&req)
+			resp := jp.process(&Job{mgr: mgr, req: &req})
+			require.Equal(t, tc.wantError, string(resp.Error))
+			assert.FileExists(t, sentinel)
+		})
+	}
+}
