@@ -162,9 +162,7 @@ func (p *Provider) Client(ctx context.Context) (backend.Client, error) {
 }
 
 func (p *Provider) Models(ctx context.Context) ([]string, error) {
-	models := slices.Collect(maps.Keys(p.models))
-	slices.Sort(models)
-	return models, nil
+	return slices.Sorted(maps.Keys(p.models)), nil
 }
 
 func (p *Provider) ResolveModels(category backend.ModelCategory) []string {
@@ -196,9 +194,7 @@ func (c *client) GenerateContent(ctx context.Context, model string, cfg *backend
 	history []*backend.Message) (*backend.GenerateResponse, error) {
 	info := c.p.models[model]
 	if info == nil {
-		models := slices.Collect(maps.Keys(c.p.models))
-		slices.Sort(models)
-		return nil, fmt.Errorf("model %q does not exist (models: %v)", model, models)
+		return nil, fmt.Errorf("model %q does not exist (models: %v)", model, slices.Sorted(maps.Keys(c.p.models)))
 	}
 
 	genaiCfg := &genai.GenerateContentConfig{}

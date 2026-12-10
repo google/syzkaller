@@ -664,8 +664,7 @@ func processInboxEmail(ctx context.Context, msg *email.Email, inbox *PerInboxCon
 	for _, email := range msg.Cc {
 		delete(needForwardTo, email)
 	}
-	missing := slices.Collect(maps.Keys(needForwardTo))
-	slices.Sort(missing)
+	missing := slices.Sorted(maps.Keys(needForwardTo))
 	if len(missing) == 0 {
 		// Everything's OK.
 		log.Infof(ctx, "email %q has all necessary lists in Cc", msg.MessageID)

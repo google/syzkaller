@@ -3115,9 +3115,7 @@ func extractExecutedModels(trajectory []*aidb.TrajectorySpan) []string {
 			models[span.Model] = true
 		}
 	}
-	res := slices.Collect(maps.Keys(models))
-	slices.Sort(res)
-	return res
+	return slices.Sorted(maps.Keys(models))
 }
 
 // handleAITestReproCJob launches a C reproducer test job for a given AI job.

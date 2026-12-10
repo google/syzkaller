@@ -258,9 +258,7 @@ func (sp seriesProcessor) Process(raw []byte) ([]byte, error) {
 }
 
 func (sp seriesProcessor) Emails() []string {
-	list := slices.Collect(maps.Keys(sp))
-	slices.Sort(list)
-	return list
+	return slices.Sorted(maps.Keys(sp))
 }
 
 func logSeries(series *lore.Series) {

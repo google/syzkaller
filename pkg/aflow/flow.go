@@ -95,8 +95,7 @@ func registerOne[Inputs, Outputs any](all map[string]*Flow, flow *Flow) error {
 	if err := ctx.finalize(); err != nil {
 		return fmt.Errorf("flow %v: %w", flow.Name, err)
 	}
-	flow.Models = slices.Collect(maps.Keys(ctx.models))
-	slices.Sort(flow.Models)
+	flow.Models = slices.Sorted(maps.Keys(ctx.models))
 	all[flow.Name] = flow
 	return nil
 }
