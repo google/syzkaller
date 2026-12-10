@@ -121,18 +121,15 @@ func readInputs(cfg *mgrconfig.Config, db *db.DB, output chan *input) error {
 	procs := runtime.GOMAXPROCS(0)
 	inputs := make(chan *input, procs)
 	var wg sync.WaitGroup
-	wg.Add(procs)
-
 	defer wg.Wait()
 	defer close(inputs)
 	for range procs {
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for inp := range inputs {
 				inp.Prog, inp.Err = ParseSeed(cfg.Target, inp.Data)
 				output <- inp
 			}
-		}()
+		})
 	}
 
 	for key, rec := range db.Records {

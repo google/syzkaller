@@ -140,13 +140,9 @@ func (mgr *kFuzzTestManager) Run(ctx context.Context) {
 	executor := executor.NewKFuzzTestExecutor(ctx, mgr.config.NumThreads, mgr.config.Cooldown)
 
 	// Display logs periodically.
-	display := func() {
-		defer wg.Done()
+	wg.Go(func() {
 		mgr.displayLoop(ctx)
-	}
-
-	wg.Add(1)
-	go display()
+	})
 
 FuzzLoop:
 	for {

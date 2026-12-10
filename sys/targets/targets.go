@@ -1019,11 +1019,9 @@ func (target *Target) lazyInit() {
 		}
 		res := new(bool)
 		flags[flag] = res
-		wg.Add(1)
-		go func(flag string) {
-			defer wg.Done()
+		wg.Go(func() {
 			*res = checkFlagSupported(target, commonCFlags, flag)
-		}(flag)
+		})
 	}
 	wg.Wait()
 	newCFlags := []string{}

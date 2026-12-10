@@ -362,8 +362,7 @@ func main() {
 		}
 	})
 
-	wg.Add(1)
-	go deprecateAssets(ctx, cfg, &wg)
+	wg.Go(func() { deprecateAssets(ctx, cfg) })
 
 	select {
 	case <-shutdownPending:
@@ -381,8 +380,7 @@ func main() {
 	}
 }
 
-func deprecateAssets(ctx context.Context, cfg *Config, wg *sync.WaitGroup) {
-	defer wg.Done()
+func deprecateAssets(ctx context.Context, cfg *Config) {
 	if cfg.DashboardAddr == "" || cfg.AssetStorage.IsEmpty() ||
 		!cfg.AssetStorage.DoDeprecation {
 		return
