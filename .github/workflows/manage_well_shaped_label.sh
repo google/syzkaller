@@ -81,6 +81,9 @@ echo "${prs}" | jq -c '.[]' | while read -r row; do
     else
       echo "PR #${number} does not have label '${LABEL_NAME}'. No action needed."
     fi
+  elif [ "${mergeable}" = "UNKNOWN" ]; then
+    # GitHub computes mergeability lazily: the first request after a push to master returns UNKNOWN.
+    echo "PR #${number} ('${title}'): mergeability is not known yet. No action needed."
   else
     echo "PR #${number} ('${title}') is ready (no conflicts, no failing checks)."
     if [ "${has_label}" -eq 0 ]; then
