@@ -989,8 +989,9 @@ func loadAllBackports(ctx context.Context, loadCrashes bool) ([]*rawBackport, er
 	for _, info := range list {
 		job := info.job
 		jobCommit := job.Commits[0]
-		to := &uiRepo{URL: job.MergeBaseRepo, Branch: job.MergeBaseBranch}
-		from := &uiRepo{URL: job.KernelRepo, Branch: job.KernelBranch}
+		// The same repository may be known under several addresses, see vcs.CanonicalRepoURL.
+		to := &uiRepo{URL: vcs.CanonicalRepoURL(job.MergeBaseRepo), Branch: job.MergeBaseBranch}
+		from := &uiRepo{URL: vcs.CanonicalRepoURL(job.KernelRepo), Branch: job.KernelBranch}
 		commit := &uiCommit{
 			Hash:       jobCommit.Hash,
 			Title:      jobCommit.Title,
@@ -1033,7 +1034,7 @@ func namespacesForRepo(ctx context.Context, url, branch string) []string {
 			if repo.NoPoll {
 				continue
 			}
-			if repo.URL == url && repo.Branch == branch {
+			if vcs.SameRepo(repo.URL, url) && repo.Branch == branch {
 				has = true
 				break
 			}
@@ -2464,8 +2465,9 @@ func loadRepos(ctx context.Context, ns string) ([]*uiRepo, error) {
 		if build == nil {
 			continue
 		}
+		// Managers may refer to the same repository by different addresses, see vcs.CanonicalRepoURL.
 		repo := &uiRepo{
-			URL:    build.KernelRepo,
+			URL:    vcs.CanonicalRepoURL(build.KernelRepo),
 			Branch: build.KernelBranch,
 		}
 		hash := repo.String()
@@ -2476,10 +2478,7 @@ func loadRepos(ctx context.Context, ns string) ([]*uiRepo, error) {
 		ret = append(ret, repo)
 	}
 	slices.SortFunc(ret, func(a, b *uiRepo) int {
-		if a.URL != b.URL {
-			return cmp.Compare(a.URL, b.URL)
-		}
-		return cmp.Compare(a.Branch, b.Branch)
+		return cmp.Or(cmp.Compare(a.URL, b.URL), cmp.Compare(a.Branch, b.Branch))
 	})
 	return ret, nil
 }

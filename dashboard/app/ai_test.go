@@ -3062,6 +3062,53 @@ func TestAIBisectFixRebasedTree(t *testing.T) {
 	assert.Equal(t, true, resp.Args["KernelRebased"])
 }
 
+// The config and the builds uploaded before/after managers were switched from git:// to https://
+// refer to the same kernel.org tree by different addresses.
+func TestAIBisectFixRepoSchemes(t *testing.T) {
+	const (
+		gitRepo   = "git://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git"
+		httpsRepo = "https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git"
+	)
+	tests := []struct {
+		name       string
+		configRepo string
+		crashRepo  string
+		headRepo   string
+	}{
+		{name: "old-crash", configRepo: gitRepo, crashRepo: gitRepo, headRepo: httpsRepo},
+		{name: "new-crash", configRepo: gitRepo, crashRepo: httpsRepo, headRepo: httpsRepo},
+		{name: "new-config", configRepo: httpsRepo, crashRepo: gitRepo, headRepo: httpsRepo},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c := NewSpannerCtx(t)
+			defer c.Close()
+
+			c.setKernelRepos("ains", []KernelRepo{{
+				URL:     test.configRepo,
+				Branch:  "master",
+				Alias:   "linux-next",
+				Rebased: true,
+			}})
+			build := testBuild(1)
+			build.KernelRepo, build.KernelBranch = test.crashRepo, "master"
+			require.NoError(t, c.aiClient.UploadBuild(build))
+			_, err := c.aiClient.ReportCrash(testCrash(build, 1))
+			require.NoError(t, err)
+			c.aiClient.pollEmailExtID()
+			head := testBuild(2)
+			head.Manager, head.KernelRepo, head.KernelBranch = build.Manager, test.headRepo, "master"
+			require.NoError(t, c.aiClient.UploadBuild(head))
+			c.advanceTime(31 * 24 * time.Hour)
+
+			resp := c.pollAIWorkflow(t, ai.WorkflowBisectFix)
+			require.NotEmpty(t, resp.ID)
+			assert.Equal(t, head.KernelCommit, resp.Args["KernelCommit"])
+			assert.Equal(t, true, resp.Args["KernelRebased"])
+		})
+	}
+}
+
 func TestAIBisectFixObsoleting(t *testing.T) {
 	c := NewSpannerCtx(t)
 	defer c.Close()

@@ -144,7 +144,7 @@ func addTestJob(ctx context.Context, args *testJobArgs) (*Job, *db.Key, error) {
 	}
 	manager, mgrConfig := activeManager(ctx, targetMgr, args.bug.Namespace)
 	if mgrConfig != nil && mgrConfig.RestrictedTestingRepo != "" &&
-		args.repo != mgrConfig.RestrictedTestingRepo {
+		!vcs.SameRepo(args.repo, mgrConfig.RestrictedTestingRepo) {
 		return nil, nil, &BadTestRequestError{mgrConfig.RestrictedTestingReason}
 	}
 	patchID, reproCID, configRef, err := saveTestJobPayloads(ctx, args.bug.Namespace, args)
@@ -1018,7 +1018,7 @@ func isRetestReproJob(job *Job, build *Build) bool {
 	return (job.Type == JobTestPatch || job.Type == JobBisectFix) &&
 		job.Patch == 0 &&
 		job.CandidateReproC == 0 &&
-		job.KernelRepo == build.KernelRepo &&
+		vcs.SameRepo(job.KernelRepo, build.KernelRepo) &&
 		job.KernelBranch == build.KernelBranch
 }
 

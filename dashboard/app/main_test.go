@@ -622,3 +622,25 @@ func TestDupCrashesInList(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(reply), `>1 (+2)</td>`)
 }
+
+// A kernel.org tree must be listed once even if managers refer to it by different (git:// and https://) addresses.
+func TestReposPageRepoSchemes(t *testing.T) {
+	c := NewCtx(t)
+	defer c.Close()
+
+	const (
+		gitRepo   = "git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
+		httpsRepo = "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"
+	)
+	build1 := testBuild(1)
+	build1.KernelRepo, build1.KernelBranch = gitRepo, "master"
+	require.NoError(t, c.client.UploadBuild(build1))
+	build2 := testBuild(2)
+	build2.KernelRepo, build2.KernelBranch = httpsRepo, "master"
+	require.NoError(t, c.client.UploadBuild(build2))
+
+	page, err := c.AuthGET(AccessAdmin, "/test1/repos")
+	require.NoError(t, err)
+	assert.Equal(t, 1, bytes.Count(page, []byte("<td>"+httpsRepo+"</td>")))
+	assert.NotContains(t, string(page), gitRepo)
+}

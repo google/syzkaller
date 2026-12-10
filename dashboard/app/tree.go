@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/syzkaller/dashboard/dashapi"
+	"github.com/google/syzkaller/pkg/vcs"
 	"golang.org/x/sync/errgroup"
 	db "google.golang.org/appengine/v2/datastore"
 	"google.golang.org/appengine/v2/log"
@@ -525,7 +526,7 @@ func (bug *Bug) findResult(ctx context.Context,
 func (bug *Bug) matchingTreeTests(repo KernelRepo, runOn runReproOn) []int {
 	ret := []int{}
 	for i, item := range bug.TreeTests.List {
-		if item.Repo != repo.URL {
+		if !vcs.SameRepo(item.Repo, repo.URL) {
 			continue
 		}
 		ok := true
@@ -535,7 +536,7 @@ func (bug *Bug) matchingTreeTests(repo KernelRepo, runOn runReproOn) []int {
 			ok = item.Branch == repo.Branch
 		case runOnMergeBase:
 			ok = item.Branch == repo.Branch &&
-				item.MergeBaseRepo == v.Repo &&
+				vcs.SameRepo(item.MergeBaseRepo, v.Repo) &&
 				item.MergeBaseBranch == v.Branch
 		}
 		if ok {
@@ -619,7 +620,7 @@ func (ctx *bugTreeContext) isCrashRelevant(crash *Crash) (bool, *Build, error) {
 	}
 	// It does happen that we sometimes update the tested tree.
 	// It's not frequent at all, but it will make all results very confusing.
-	return build.KernelRepo == mgrBuild.KernelRepo &&
+	return vcs.SameRepo(build.KernelRepo, mgrBuild.KernelRepo) &&
 		build.KernelBranch == mgrBuild.KernelBranch, build, nil
 }
 
@@ -819,10 +820,10 @@ func (list *lazyJobList) lastMatch(job *Job) (*Job, error) {
 	for _, item := range list.jobs.all() {
 		otherJob := item.job
 		same := otherJob.Manager == job.Manager &&
-			otherJob.KernelRepo == job.KernelRepo &&
+			vcs.SameRepo(otherJob.KernelRepo, job.KernelRepo) &&
 			otherJob.KernelBranch == job.KernelBranch &&
 			otherJob.CrashID == job.CrashID &&
-			otherJob.MergeBaseRepo == job.MergeBaseRepo &&
+			vcs.SameRepo(otherJob.MergeBaseRepo, job.MergeBaseRepo) &&
 			otherJob.MergeBaseBranch == job.MergeBaseBranch
 		if !same {
 			continue
@@ -894,7 +895,7 @@ func makeRepoGraph(repos []KernelRepo) (*repoGraph, error) {
 
 func (g *repoGraph) nodeByRepo(url, branch string) *repoNode {
 	for _, node := range g.nodes {
-		if node.repo.URL == url && node.repo.Branch == branch {
+		if vcs.SameRepo(node.repo.URL, url) && node.repo.Branch == branch {
 			return node
 		}
 	}
