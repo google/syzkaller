@@ -36,7 +36,7 @@ type result struct {
 
 // Diff runs a git diff command in the specified repository.
 func Diff(repo string, args ...string) (string, error) {
-	gitDiffArgs := append([]string{"diff"}, args...)
+	gitDiffArgs := append([]string{"diff", "--no-ext-diff", "--no-textconv"}, args...)
 	output, err := vcs.SandboxedGit(repo).RunTimeout(time.Minute, gitDiffArgs...)
 	if err != nil {
 		return "", err

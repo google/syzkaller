@@ -110,6 +110,117 @@ func TestGitIgnoreFsmonitor(t *testing.T) {
 	}
 }
 
+func TestGitHardeningConfig(t *testing.T) {
+	osutil.RequireSandbox(t)
+	dir := osutil.SandboxTempDir(t)
+	repo := MakeTestRepo(t, dir)
+	c1 := repo.CommitChangeset("first", FileContent{File: "a.txt", Content: "1\n"})
+	c2 := repo.CommitChangeset("second", FileContent{File: "a.txt", Content: "2\n"})
+
+	marker := filepath.Join(dir, "helper-ran")
+	helper := filepath.Join(dir, "helper.sh")
+	require.NoError(t, osutil.WriteExecFile(helper, []byte("#!/bin/sh\ntouch "+marker+"\n")))
+	require.NoError(t, osutil.SandboxChown(helper))
+
+	repo.Git("config", "diff.external", helper)
+	repo.Git("config", "core.askPass", helper)
+	repo.Git("config", "core.gitProxy", helper)
+	repo.Git("config", "credential.helper", helper)
+	repo.Git("config", "credential.https://example.com.helper", helper)
+
+	g := SandboxedGit(dir)
+
+	// Git.Diff passes --no-ext-diff, ignoring repo-local diff.external.
+	_, err := g.Diff(c1.Hash, c2.Hash)
+	require.NoError(t, err)
+	require.NoFileExists(t, marker)
+
+	// GIT_PROXY_COMMAND= blocks repo-local core.gitProxy (both directly and in child git processes).
+	_, err = g.Run("ls-remote", "git://127.0.0.1:1/repo")
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+
+	_, err = g.Run("-c", "alias.sub=!git ls-remote git://127.0.0.1:1/repo", "sub")
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+
+	// credential.helper= and GIT_ASKPASS= block repo-local (including URL-scoped) credential/askPass helpers.
+	_, err = g.Run("-c", "alias.cred=!printf 'protocol=https\\nhost=example.com\\n\\n' | git credential fill", "cred")
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+}
+
+func TestGitPositionalOptionInjection(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	require.NoError(t, osutil.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[safe]\n\tdirectory = *\n")))
+
+	dir := t.TempDir()
+	repo := MakeTestRepo(t, dir)
+	c1 := repo.CommitChange("first")
+	git := newGitRepo(dir, nil, []RepoOpt{OptDontSandbox})
+
+	// gitFullHashRe must be anchored so option-like strings containing a 40-char hash don't match.
+	assert.True(t, gitFullHashRe.MatchString(c1.Hash))
+	assert.False(t, gitFullHashRe.MatchString("--upload-pack=sh "+c1.Hash))
+	assert.False(t, gitFullHashRe.MatchString(c1.Hash+"-extra"))
+
+	// bisectInconclusive must still extract hashes from multi-line git bisect output.
+	commits, err := git.bisectInconclusive([]byte(
+		"The first bad commit could be any of:\n" + c1.Hash + "\nWe cannot bisect more!\n",
+	))
+	require.NoError(t, err)
+	require.Len(t, commits, 1)
+	assert.Equal(t, c1.Hash, commits[0].Hash)
+
+	marker := filepath.Join(t.TempDir(), "injected")
+
+	// Without '--', git fetch parses --upload-pack=... as an option and executes it.
+	_, err = git.CheckoutBranch(dir, "--upload-pack=touch "+marker)
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+
+	// Without '--end-of-options', git diff parses --output=<marker>..<hash> as a flag and creates the file.
+	_, err = git.Diff("--output="+marker, c1.Hash)
+	require.Error(t, err)
+	require.NoFileExists(t, marker+".."+c1.Hash)
+
+	// Without '--end-of-options', git log parses --output=<marker> as a flag and creates the file.
+	_, err = git.Commit("--output=" + marker)
+	require.Error(t, err)
+	require.NoFileExists(t, marker)
+
+	_, err = git.SwitchCommit("--help")
+	require.ErrorContains(t, err, "invalid commit")
+
+	err = git.cherryPick("--help")
+	require.ErrorContains(t, err, "invalid commit")
+
+	_, err = git.Bisect("--help", c1.Hash, nil, nil)
+	require.ErrorContains(t, err, "invalid bisect revision")
+	_, err = git.Bisect(c1.Hash, "--help", nil, nil)
+	require.ErrorContains(t, err, "invalid bisect revision")
+
+	_, err = git.MergeBases("--help", c1.Hash)
+	require.Error(t, err)
+	assert.NotContains(t, osutil.VerboseMessage(err), "usage: git merge-base")
+	_, err = git.MergeBases(c1.Hash, "--help")
+	require.Error(t, err)
+	assert.NotContains(t, osutil.VerboseMessage(err), "usage: git merge-base")
+
+	_, err = git.ContainedIn(c1.Hash, "--help")
+	require.Error(t, err)
+	assert.NotContains(t, osutil.VerboseMessage(err), "usage: git merge-base")
+	_, err = git.ContainedIn("--help", c1.Hash)
+	require.Error(t, err)
+	assert.NotContains(t, osutil.VerboseMessage(err), "usage: git merge-base")
+
+	exists, err := git.CommitExists("--help")
+	assert.False(t, exists)
+	require.Error(t, err)
+	assert.NotContains(t, osutil.VerboseMessage(err), "usage: git cat-file")
+}
+
 func TestGitKernelOrgHTTPSRewrite(t *testing.T) {
 	const (
 		gitURL   = "git://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"

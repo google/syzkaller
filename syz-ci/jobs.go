@@ -391,11 +391,6 @@ func (jp *JobProcessor) process(job *Job) *dashapi.JobDoneReq {
 		},
 	}
 	job.resp = resp
-	if err := jp.initJobRepo(mgr, repoDir); err != nil {
-		jp.Errorf("failed to init job repo: %v", osutil.VerboseMessage(err))
-		job.resp.Error = []byte(err.Error())
-		return job.resp
-	}
 	resp.Build.KernelRepo = req.KernelRepo
 	resp.Build.KernelBranch = req.KernelBranch
 	resp.Build.KernelConfig = req.KernelConfig
@@ -417,12 +412,17 @@ func (jp *JobProcessor) process(job *Job) *dashapi.JobDoneReq {
 		req.KernelRepo = mgr.mgrcfg.Repo
 		req.KernelBranch = mgr.mgrcfg.Branch
 	}
+	validJobRepo := func(repo string) bool {
+		return vcs.CheckRemoteRepoAddress(repo) || (mgr.mgrcfg.Repo != "" && vcs.SameRepo(repo, mgr.mgrcfg.Repo))
+	}
 	required := []struct {
 		name string
 		ok   bool
 	}{
-		{"kernel repository", req.KernelRepo != "" || req.Type != dashapi.JobTestPatch},
-		{"kernel branch", req.KernelBranch != "" || req.Type != dashapi.JobTestPatch},
+		{"kernel repository", (req.KernelRepo == "" && req.Type != dashapi.JobTestPatch) || validJobRepo(req.KernelRepo)},
+		{"kernel branch", (req.KernelBranch == "" && req.Type != dashapi.JobTestPatch) || isValidJobBranch(req.KernelBranch)},
+		{"merge base repository", req.MergeBaseRepo == "" || validJobRepo(req.MergeBaseRepo)},
+		{"merge base branch", req.MergeBaseRepo == "" || isValidJobBranch(req.MergeBaseBranch)},
 		{"kernel config", len(req.KernelConfig) != 0},
 		{"syzkaller commit", req.SyzkallerCommit != ""},
 		// We either want a normal repro (with options and syz repro text)
@@ -443,6 +443,11 @@ func (jp *JobProcessor) process(job *Job) *dashapi.JobDoneReq {
 	if typ := mgr.managercfg.Type; !vm.AllowsOvercommit(typ) {
 		job.resp.Error = []byte(fmt.Sprintf("testing is not yet supported for %v machine type.", typ))
 		jp.Errorf("%s", job.resp.Error)
+		return job.resp
+	}
+	if err := jp.initJobRepo(mgr, repoDir); err != nil {
+		jp.Errorf("failed to init job repo: %v", osutil.VerboseMessage(err))
+		job.resp.Error = []byte(err.Error())
 		return job.resp
 	}
 
@@ -825,6 +830,10 @@ func (jp *JobProcessor) checkoutJobCommit(job *Job, repo vcs.Repo) (*vcs.Commit,
 		}
 	}
 	return kernelCommit, nil
+}
+
+func isValidJobBranch(branch string) bool {
+	return vcs.CheckBranch(branch) || vcs.CheckCommitHash(branch)
 }
 
 func checkoutKernelOrCommit(repo vcs.Repo, url, branch string) (*vcs.Commit, error) {
