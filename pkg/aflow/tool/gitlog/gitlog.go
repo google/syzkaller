@@ -109,7 +109,7 @@ func gitLog(ctx *aflow.Context, state state, args logArgs) (logResult, error) {
 	}
 
 	if args.CodeRegexp != "" {
-		gitArgs = append(gitArgs, "-G", args.CodeRegexp)
+		gitArgs = append(gitArgs, "-G"+args.CodeRegexp)
 	}
 	if args.SymbolName != "" {
 		if args.SourcePath == "" {
@@ -120,7 +120,7 @@ func gitLog(ctx *aflow.Context, state state, args logArgs) (logResult, error) {
 	if len(args.MessageRegexps) != 0 {
 		gitArgs = append(gitArgs, "--regexp-ignore-case", "--all-match")
 		for _, re := range args.MessageRegexps {
-			gitArgs = append(gitArgs, "--grep", re)
+			gitArgs = append(gitArgs, "--grep="+re)
 		}
 	}
 

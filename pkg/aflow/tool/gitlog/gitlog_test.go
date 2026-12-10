@@ -394,6 +394,19 @@ void foo() {
 		logResult{},
 		"invalid Since parameter format, must be like '3 years', '1 month', '5 days'",
 		aflow.TestWorkdir(tmpDir))
+
+	// Option-like CodeRegexp and MessageRegexps must be treated as patterns, not git options.
+	aflow.TestTool(t, ToolLog,
+		state{KernelSrc: repoDir},
+		logArgs{CodeRegexp: "--help"},
+		logResult{Output: ""},
+		"", aflow.TestWorkdir(tmpDir))
+
+	aflow.TestTool(t, ToolLog,
+		state{KernelSrc: repoDir},
+		logArgs{MessageRegexps: []string{"--help"}},
+		logResult{Output: ""},
+		"", aflow.TestWorkdir(tmpDir))
 }
 
 func TestGitSandbox(t *testing.T) {
