@@ -51,15 +51,13 @@ func NewKFuzzTestExecutor(ctx context.Context, numWorkers int, cooldown uint32) 
 		cooldown: time.Duration(cooldown) * time.Second,
 	}
 
-	kfe.wg.Add(numWorkers)
 	for i := range numWorkers {
-		go kfe.workerLoop(i)
+		kfe.wg.Go(func() { kfe.workerLoop(i) })
 	}
 	return kfe
 }
 
 func (kfe *KFuzzTestExecutor) workerLoop(tid int) {
-	defer kfe.wg.Done()
 	kcovSt, err := kcov.EnableTracingForCurrentGoroutine()
 	if err != nil {
 		log.Logf(1, "failed to enable kcov for thread_%d", tid)

@@ -130,13 +130,10 @@ func main() {
 			return cmp.Compare(a.Target.Arch, b.Target.Arch)
 		})
 		var wg sync.WaitGroup
-		wg.Add(len(jobs))
-
 		for _, job := range jobs {
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				processJob(job, descriptions, constFile)
-			}()
+			})
 		}
 		wg.Wait()
 

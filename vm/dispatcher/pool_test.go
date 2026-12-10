@@ -250,12 +250,10 @@ func TestPoolCancelRun(t *testing.T) {
 		},
 	)
 	var wg sync.WaitGroup
-	wg.Add(1)
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
+	wg.Go(func() {
 		mgr.Loop(ctx)
-		wg.Done()
-	}()
+	})
 
 	mgr.ReserveForRun(2)
 

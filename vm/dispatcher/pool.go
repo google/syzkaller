@@ -102,14 +102,12 @@ func (p *Pool[T]) waitUnpaused() {
 
 func (p *Pool[T]) Loop(ctx context.Context) {
 	var wg sync.WaitGroup
-	wg.Add(len(p.instances))
 	for _, inst := range p.instances {
-		go func() {
+		wg.Go(func() {
 			for ctx.Err() == nil {
 				p.runInstance(ctx, inst)
 			}
-			wg.Done()
-		}()
+		})
 	}
 	wg.Wait()
 }
