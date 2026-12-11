@@ -174,14 +174,16 @@ func (w *execContext) serializeKFuzzTestCall(c *Call) error {
 	if bufferArg.Res == nil {
 		return fmt.Errorf("buffer was nil")
 	}
-	blobAddress := w.target.PhysicalAddr(bufferArg) - w.target.DataOffset
+	if len(finalBlob) > 0 {
+		blobAddress := w.target.PhysicalAddr(bufferArg) - w.target.DataOffset
 
-	// Write the entire marshalled blob as a raw byte array.
-	w.write(execInstrCopyin)
-	w.write(blobAddress)
-	w.write(execArgData)
-	w.write(uint64(len(finalBlob)))
-	w.buf = append(w.buf, finalBlob...)
+		// Write the entire marshalled blob as a raw byte array.
+		w.write(execInstrCopyin)
+		w.write(blobAddress)
+		w.write(execArgData)
+		w.write(uint64(len(finalBlob)))
+		w.buf = append(w.buf, finalBlob...)
+	}
 
 	// Update the value of the length arg which should now match the length of
 	// the byte array that we created. Previously, it contained the bytesize
