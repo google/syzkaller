@@ -4,6 +4,7 @@
 package vcs
 
 import (
+	"encoding/base64"
 	"fmt"
 	"reflect"
 	"slices"
@@ -747,6 +748,11 @@ index %s..123456 100644
 }
 
 func TestFormatGitAuthor(t *testing.T) {
+	// mail.ParseAddress decodes RFC 2047 encoded words, so the display name of an address
+	// that comes from an email header may contain arbitrary bytes.
+	encodedName := func(name string) string {
+		return "=?utf-8?B?" + base64.StdEncoding.EncodeToString([]byte(name)) + "?="
+	}
 	tests := []struct {
 		addr string
 		want string
@@ -774,6 +780,21 @@ func TestFormatGitAuthor(t *testing.T) {
 		{
 			addr: "not an email",
 			want: "not an email",
+		},
+		{
+			// A non-ASCII name is still representable on one line.
+			addr: encodedName("Ünïcödé Nâme") + " <user@email.com>",
+			want: "Ünïcödé Nâme <user@email.com>",
+		},
+		{
+			// A newline in the name must not add a line to the trailer block.
+			addr: encodedName("Name\nAcked-by: maintainer@kernel.org") + " <user@email.com>",
+			want: "user@email.com",
+		},
+		{
+			// Angle brackets in the name must not add a second address.
+			addr: encodedName("Name <maintainer@kernel.org>") + " <user@email.com>",
+			want: "user@email.com",
 		},
 	}
 	for _, tc := range tests {
