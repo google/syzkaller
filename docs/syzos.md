@@ -109,6 +109,7 @@ SYZOS exposes specific APIs to fuzz privileged x86 instructions:
 * **`SYZOS_API_WRMSR` / `SYZOS_API_RDMSR`:** Reads/Writes Model Specific Registers.
 * **`SYZOS_API_WR_CRN` / `SYZOS_API_WR_DRN`:** Writes to Control Registers and Debug Registers.
 * **`SYZOS_API_IN_DX` / `SYZOS_API_OUT_DX`:** Executes I/O port operations.
+* **`SYZOS_API_HYPERCALL`:** Executes L1 hypercalls (`vmcall` / `vmmcall`) with guest register and payload buffers.
 
 #### Nested Virtualization (NV) Engine
 SYZOS acts as a lightweight L1 hypervisor to fuzz L2 guests, abstracting the architectural differences between Intel VMX and AMD SVM. It provides a uniform API for the VM lifecycle while offering architecture-specific commands for state mutation.
@@ -123,8 +124,8 @@ The following primitives control the nested guest's existence and execution flow
 * **`SYZOS_API_NESTED_VMRESUME`:** Resumes execution of the L2 guest after it has exited back to L1.
 
 ##### State Mutation (Architecture Specific)
-To stress the host's handling of invalid or edge-case states, SYZOS allows direct mutation of the hardware control structures. This is done by applying the "set/unset/flip" mask logic: `new_val = (old_val & ~unset_mask) | set_mask ^ flip_mask`.
-The SYZOS commands are **`SYZOS_API_NESTED_INTEL_VMWRITE_MASK`** (mutates the VMCS fields on Intel) and **`SYZOS_API_NESTED_AMD_VMCB_WRITE_MASK`** (VMCB on AMD). On Intel VMX, **`SYZOS_API_NESTED_INTEL_POST_INTR`** configures nested APICv / posted-interrupt VMCS controls and triggers L1 posted-interrupt delivery, and **`SYZOS_API_NESTED_INTEL_INJECT_EVENT`** injects VM-entry events and configures L2 interruptibility state. On AMD SVM, **`SYZOS_API_NESTED_AMD_VIRT_INTR`** configures nested virtual interrupts (`V_IRQ`, `V_INTR_MASKING`, `vGIF`, `vNMI`) and triggers L1 self-IPI/NMI delivery.
+To stress the host's handling of invalid or edge-case states, SYZOS allows direct mutation of the hardware control structures. This is done by applying the "set/unset/flip" mask logic: `new_val = ((old_val & ~unset_mask) | set_mask) ^ flip_mask`.
+The SYZOS commands are **`SYZOS_API_NESTED_INTEL_VMWRITE_MASK`** (mutates the VMCS fields on Intel), **`SYZOS_API_NESTED_INTEL_EVMCS_WRITE_MASK`** (mutates Hyper-V eVMCS/VP-assist fields when enabled via **`SYZOS_API_NESTED_INTEL_EVMCS_ENABLE`**), and **`SYZOS_API_NESTED_AMD_VMCB_WRITE_MASK`** / **`SYZOS_API_NESTED_AMD_SET_INTERCEPT`** (VMCB and intercept vectors on AMD). On Intel VMX, **`SYZOS_API_NESTED_INTEL_POST_INTR`** configures nested APICv / posted-interrupt VMCS controls and triggers L1 posted-interrupt delivery, and **`SYZOS_API_NESTED_INTEL_INJECT_EVENT`** injects VM-entry events and configures L2 interruptibility state. On AMD SVM, **`SYZOS_API_NESTED_AMD_INJECT_EVENT`** injects VM-entry events via `EVENTINJ`, and **`SYZOS_API_NESTED_AMD_VIRT_INTR`** configures nested virtual interrupts (`V_IRQ`, `V_INTR_MASKING`, `vGIF`, `vNMI`) and triggers L1 self-IPI/NMI delivery.
 
 ---
 

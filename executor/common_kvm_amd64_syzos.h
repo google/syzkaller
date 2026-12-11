@@ -114,6 +114,27 @@ typedef enum {
 	NESTED_INTEL_INJECT_BLOCK_NMI = 1 << 6,
 } nested_intel_inject_flags;
 
+// Architectural CPUID, APIC, RFLAGS, and VMCS/VMCB event-injection constants.
+#define X86_CPUID_1_ECX_VMX (1U << 5)
+#define X86_CPUID_1_ECX_X2APIC (1U << 21)
+#define X86_CPUID_EXT_SVM (1U << 2)
+#define X86_CPUID_SVM_FEATURES 0x8000000a
+#define X86_CPUID_SVM_EDX_VGIF (1U << 16)
+#define X86_CPUID_SVM_EDX_VNMI (1U << 25)
+#define X86_APIC_SVR_SW_ENABLE (1ULL << 8)
+#define X86_APIC_SVR_SPURIOUS_VEC 0xffULL
+#define X86_RFLAGS_IF (1ULL << 9)
+#define X86_PI_DESC_SIZE 64
+#define VMX_INTR_INFO_ERRCODE (1U << 11)
+#define VMX_INTR_INFO_VALID (1U << 31)
+#define VMX_INTR_STATE_BLOCK_STI (1ULL << 0)
+#define VMX_INTR_STATE_BLOCK_MOV_SS (1ULL << 1)
+#define VMX_INTR_STATE_BLOCK_NMI (1ULL << 3)
+#define SVM_EVENTINJ_FLAG_VALID (1ULL << 0)
+#define SVM_EVENTINJ_FLAG_ERRCODE (1ULL << 1)
+#define SVM_EVENTINJ_EV (1ULL << 11)
+#define SVM_EVENTINJ_V (1ULL << 31)
+
 // Non-VMCS Hyper-V fields mutated by SYZOS_API_NESTED_INTEL_EVMCS_WRITE_MASK.
 typedef enum {
 	NESTED_EVMCS_FIELD_REVISION_ID = 0,
@@ -1636,6 +1657,20 @@ GUEST_CODE static noinline void vmcb_write64(uint64 vmcb, uint16 offset, uint64 
 	*((volatile uint64*)(vmcb + offset)) = val;
 }
 
+GUEST_CODE static noinline void vmcb_update_bits32(uint64 vmcb, uint16 offset,
+						   uint32 set_bits, uint32 clear_bits)
+{
+	uint32 val = vmcb_read32(vmcb, offset);
+	val = (val & ~clear_bits) | set_bits;
+	vmcb_write32(vmcb, offset, val);
+}
+
+GUEST_CODE static inline uint64 guest_apply_mask(uint64 val, uint64 set_mask,
+						 uint64 unset_mask, uint64 flip_mask)
+{
+	return ((val & ~unset_mask) | set_mask) ^ flip_mask;
+}
+
 GUEST_CODE static noinline uint64 vmcb_read64(volatile uint8* vmcb, uint16 offset)
 {
 	return *((volatile uint64*)(vmcb + offset));
@@ -1684,7 +1719,7 @@ GUEST_CODE static noinline void
 nested_enable_vmx_intel(uint64 cpu_id)
 {
 	// Without VMX (CPUID.1:ECX[5]) setting CR4.VMXE causes a #GP.
-	if (!(cpuid_ecx(1) & (1 << 5)))
+	if (!(cpuid_ecx(1) & X86_CPUID_1_ECX_VMX))
 		return;
 
 	uint64 vmxon_addr = X86_SYZOS_ADDR_VM_ARCH_SPECIFIC(cpu_id);
@@ -1718,7 +1753,7 @@ GUEST_CODE static noinline void
 nested_enable_svm_amd(uint64 cpu_id)
 {
 	// Without SVM (CPUID.80000001h:ECX[2]) setting EFER.SVME causes a #GP.
-	if (!(cpuid_ecx(0x80000001) & (1 << 2)))
+	if (!(cpuid_ecx(0x80000001) & X86_CPUID_EXT_SVM))
 		return;
 
 	// Get the Host Save Area (HSAVE) physical address for this CPU.
@@ -1942,6 +1977,12 @@ GUEST_CODE static noinline void setup_l2_page_tables(cpu_vendor_id vendor, uint6
 	}
 }
 
+GUEST_CODE static noinline void nested_vmwrite_zero_if_exists(uint64 field)
+{
+	if (vmcs_field_exists(field))
+		vmwrite(field, 0);
+}
+
 GUEST_CODE static noinline void init_vmcs_control_fields(uint64 cpu_id, uint64 vm_id)
 {
 	// Read and write Pin-Based controls from TRUE MSR.
@@ -1996,24 +2037,15 @@ GUEST_CODE static noinline void init_vmcs_control_fields(uint64 cpu_id, uint64 v
 
 	// Initialize the fields we do not use: the SDM requires all fields to be
 	// initialized with VMWRITE. Skip the ones that do not exist on this CPU.
-	if (vmcs_field_exists(VMCS_VIRTUAL_PROCESSOR_ID))
-		vmwrite(VMCS_VIRTUAL_PROCESSOR_ID, 0);
-	if (vmcs_field_exists(VMCS_POSTED_INTR_NV))
-		vmwrite(VMCS_POSTED_INTR_NV, 0);
-	if (vmcs_field_exists(VMCS_APIC_ACCESS_ADDR))
-		vmwrite(VMCS_APIC_ACCESS_ADDR, 0);
-	if (vmcs_field_exists(VMCS_VIRTUAL_APIC_PAGE_ADDR))
-		vmwrite(VMCS_VIRTUAL_APIC_PAGE_ADDR, 0);
-	if (vmcs_field_exists(VMCS_POSTED_INTR_DESC_ADDR))
-		vmwrite(VMCS_POSTED_INTR_DESC_ADDR, 0);
-	if (vmcs_field_exists(VMCS_VM_FUNCTION_CONTROL))
-		vmwrite(VMCS_VM_FUNCTION_CONTROL, 0);
-	if (vmcs_field_exists(VMCS_EPTP_LIST_ADDRESS))
-		vmwrite(VMCS_EPTP_LIST_ADDRESS, 0);
-	if (vmcs_field_exists(VMCS_XSS_EXIT_BITMAP))
-		vmwrite(VMCS_XSS_EXIT_BITMAP, 0);
-	if (vmcs_field_exists(VMCS_ENCLS_EXITING_BITMAP))
-		vmwrite(VMCS_ENCLS_EXITING_BITMAP, 0);
+	nested_vmwrite_zero_if_exists(VMCS_VIRTUAL_PROCESSOR_ID);
+	nested_vmwrite_zero_if_exists(VMCS_POSTED_INTR_NV);
+	nested_vmwrite_zero_if_exists(VMCS_APIC_ACCESS_ADDR);
+	nested_vmwrite_zero_if_exists(VMCS_VIRTUAL_APIC_PAGE_ADDR);
+	nested_vmwrite_zero_if_exists(VMCS_POSTED_INTR_DESC_ADDR);
+	nested_vmwrite_zero_if_exists(VMCS_VM_FUNCTION_CONTROL);
+	nested_vmwrite_zero_if_exists(VMCS_EPTP_LIST_ADDRESS);
+	nested_vmwrite_zero_if_exists(VMCS_XSS_EXIT_BITMAP);
+	nested_vmwrite_zero_if_exists(VMCS_ENCLS_EXITING_BITMAP);
 	vmwrite(VMCS_PAGE_FAULT_ERROR_CODE_MASK, 0);
 	vmwrite(VMCS_PAGE_FAULT_ERROR_CODE_MATCH, -1);
 	vmwrite(VMCS_CR3_TARGET_COUNT, 0);
@@ -2023,8 +2055,7 @@ GUEST_CODE static noinline void init_vmcs_control_fields(uint64 cpu_id, uint64 v
 	vmwrite(VMCS_VM_ENTRY_INTR_INFO_FIELD, 0);
 	vmwrite(VMCS_VM_ENTRY_EXCEPTION_ERROR_CODE, 0);
 	vmwrite(VMCS_VM_ENTRY_INSTRUCTION_LEN, 0);
-	if (vmcs_field_exists(VMCS_TPR_THRESHOLD))
-		vmwrite(VMCS_TPR_THRESHOLD, 0);
+	nested_vmwrite_zero_if_exists(VMCS_TPR_THRESHOLD);
 }
 
 // Common L2 exit reasons for Intel and AMD.
@@ -3000,6 +3031,24 @@ GUEST_CODE static noinline void enable_eptp_switching(uint64 cpu_id, uint64 vm_i
 	}
 }
 
+// Install and zero a default SYZOS backing page for an optional VMCS pointer
+// field when the field exists and is currently zero. Returns the active GPA
+// (existing non-zero value or default_gpa), or 0 if the field does not exist.
+GUEST_CODE static noinline uint64 nested_init_vmcs_ptr_if_zero(uint64 cpu_id, uint64 vm_id,
+							       uint64 field, uint64 default_gpa,
+							       int zero_size)
+{
+	if (!nested_vmcs_field_exists(cpu_id, vm_id, field))
+		return 0;
+	uint64 addr = nested_vmread(cpu_id, vm_id, field);
+	if (addr == 0) {
+		guest_memset((void*)default_gpa, 0, zero_size);
+		nested_vmwrite(cpu_id, vm_id, field, default_gpa);
+		addr = default_gpa;
+	}
+	return addr;
+}
+
 // Enable the VMCS control bits required for nested APICv / posted interrupts,
 // masked against the CPU's allowed-1 VMX capability MSRs, and install a zeroed
 // default virtual-APIC page when none is set. Returns secondary procbased allowed-1.
@@ -3010,12 +3059,8 @@ GUEST_CODE static noinline uint32 nested_enable_apicv_pi_controls_intel(uint64 c
 	uint32 proc2_allowed = (uint32)(rdmsr(X86_MSR_IA32_VMX_PROCBASED_CTLS2) >> 32);
 	uint32 exit_allowed = (uint32)(rdmsr(X86_MSR_IA32_VMX_TRUE_EXIT_CTLS) >> 32);
 
-	if (nested_vmcs_field_exists(cpu_id, vm_id, VMCS_VIRTUAL_APIC_PAGE_ADDR) &&
-	    nested_vmread(cpu_id, vm_id, VMCS_VIRTUAL_APIC_PAGE_ADDR) == 0) {
-		uint64 default_vapic = X86_SYZOS_ADDR_VAPIC(cpu_id, vm_id);
-		guest_memset((void*)default_vapic, 0, KVM_PAGE_SIZE);
-		nested_vmwrite(cpu_id, vm_id, VMCS_VIRTUAL_APIC_PAGE_ADDR, default_vapic);
-	}
+	nested_init_vmcs_ptr_if_zero(cpu_id, vm_id, VMCS_VIRTUAL_APIC_PAGE_ADDR,
+				     X86_SYZOS_ADDR_VAPIC(cpu_id, vm_id), KVM_PAGE_SIZE);
 	if (proc_allowed & CPU_BASED_TPR_SHADOW)
 		nested_vmcs_set_bits(cpu_id, vm_id, VMCS_CPU_BASED_VM_EXEC_CONTROL, CPU_BASED_TPR_SHADOW);
 	uint32 pin_bits = (PIN_BASED_POSTED_INTR | PIN_BASED_EXT_INTR_MASK) & pin_allowed;
@@ -3093,14 +3138,10 @@ nested_set_state_pages_amd(uint64 cpu_id, uint64 vm_id, uint64 page_type, uint64
 	volatile uint64 type = page_type;
 	if (type == NESTED_PAGE_MSRPM) {
 		vmcb_write64(vmcb_addr, VMCB_CTRL_MSRPM_BASE_PA, addr);
-		uint32 vec3 = vmcb_read32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3);
-		vec3 |= VMCB_INTERCEPT_MSR_PROT;
-		vmcb_write32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3, vec3);
+		vmcb_update_bits32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3, VMCB_INTERCEPT_MSR_PROT, 0);
 	} else if (type == NESTED_PAGE_IOPM) {
 		vmcb_write64(vmcb_addr, VMCB_CTRL_IOPM_BASE_PA, addr);
-		uint32 vec3 = vmcb_read32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3);
-		vec3 |= VMCB_INTERCEPT_IOIO_PROT;
-		vmcb_write32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3, vec3);
+		vmcb_update_bits32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3, VMCB_INTERCEPT_IOIO_PROT, 0);
 	}
 }
 
@@ -3196,8 +3237,7 @@ guest_handle_nested_intel_vmwrite_mask(struct api_call_5* cmd, uint64 cpu_id)
 	if (!nested_vmcs_field_exists(cpu_id, vm_id, field))
 		return;
 	uint64 current_value = nested_vmread(cpu_id, vm_id, field);
-	uint64 new_value = (current_value & ~unset_mask) | set_mask;
-	new_value ^= flip_mask;
+	uint64 new_value = guest_apply_mask(current_value, set_mask, unset_mask, flip_mask);
 	(void)nested_vmwrite_noassert(cpu_id, vm_id, field, new_value);
 }
 
@@ -3483,7 +3523,7 @@ guest_handle_nested_intel_evmcs_write_mask(struct api_call_5* cmd, uint64 cpu_id
 
 	uint64 cur = (width == 1) ? *(volatile uint8*)addr : (width == 8) ? *(volatile uint64*)addr
 									  : *(volatile uint32*)addr;
-	uint64 val = ((cur & ~cmd->args[3]) | cmd->args[2]) ^ cmd->args[4];
+	uint64 val = guest_apply_mask(cur, cmd->args[2], cmd->args[3], cmd->args[4]);
 	if (width == 1)
 		*(volatile uint8*)addr = (uint8)val;
 	else if (width == 8)
@@ -3512,11 +3552,28 @@ GUEST_CODE static noinline void enable_l1_x2apic_and_cli(void)
 	}
 	// Software-enable the LAPIC (SVR bit 8) with spurious vector 0xff.
 	uint64 svr = rdmsr(X86_MSR_X2APIC_SVR);
-	if (!(svr & 0x100))
-		wrmsr(X86_MSR_X2APIC_SVR, svr | 0x100 | 0xff);
+	if (!(svr & X86_APIC_SVR_SW_ENABLE))
+		wrmsr(X86_MSR_X2APIC_SVR, svr | X86_APIC_SVR_SW_ENABLE | X86_APIC_SVR_SPURIOUS_VEC);
 	// L1 starts with RFLAGS.IF=1; clear IF so a self-IPI remains pending in L1 LAPIC IRR
 	// across VMLAUNCH/VMRUN for nested event evaluation while running L2.
 	asm volatile("cli" ::: "memory");
+}
+
+// Transition L1 to x2APIC with IF=0 and deliver a self-IPI and/or self-NMI
+// when an in-kernel irqchip and x2APIC are available.
+GUEST_CODE static noinline void guest_send_l1_x2apic_event(bool send_ipi, uint64 vector, bool send_nmi)
+{
+	bool do_ipi = send_ipi && vector >= 0x10;
+	if (!do_ipi && !send_nmi)
+		return;
+	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
+	if (!globals->has_irqchip || !(cpuid_ecx(1) & X86_CPUID_1_ECX_X2APIC))
+		return;
+	enable_l1_x2apic_and_cli();
+	if (do_ipi)
+		wrmsr(X86_MSR_X2APIC_SELF_IPI, vector);
+	if (send_nmi)
+		wrmsr(X86_MSR_X2APIC_ICR, X86_APIC_ICR_SELF_NMI);
 }
 
 // Configure Intel nested APICv / posted-interrupt state for an L2 VM, post a vector
@@ -3537,15 +3594,8 @@ guest_handle_nested_intel_post_intr(struct api_call_4* cmd, uint64 cpu_id)
 	uint32 proc2_allowed = nested_enable_apicv_pi_controls_intel(cpu_id, vm_id);
 
 	uint64 default_pi = X86_SYZOS_ADDR_PI_DESC(cpu_id, vm_id);
-	uint64 pi_addr = 0;
-	if (nested_vmcs_field_exists(cpu_id, vm_id, VMCS_POSTED_INTR_DESC_ADDR)) {
-		pi_addr = nested_vmread(cpu_id, vm_id, VMCS_POSTED_INTR_DESC_ADDR);
-		if (pi_addr == 0) {
-			guest_memset((void*)default_pi, 0, 64);
-			nested_vmwrite(cpu_id, vm_id, VMCS_POSTED_INTR_DESC_ADDR, default_pi);
-			pi_addr = default_pi;
-		}
-	}
+	uint64 pi_addr = nested_init_vmcs_ptr_if_zero(cpu_id, vm_id, VMCS_POSTED_INTR_DESC_ADDR,
+						      default_pi, X86_PI_DESC_SIZE);
 	if (nested_vmcs_field_exists(cpu_id, vm_id, VMCS_POSTED_INTR_NV))
 		nested_vmwrite(cpu_id, vm_id, VMCS_POSTED_INTR_NV, nv);
 
@@ -3557,12 +3607,8 @@ guest_handle_nested_intel_post_intr(struct api_call_4* cmd, uint64 cpu_id)
 			nested_vmcs_set_bits(cpu_id, vm_id, VMCS_SECONDARY_VM_EXEC_CONTROL, x2_bits);
 	}
 	if (flags & NESTED_PI_FLAG_APIC_ACCESS) {
-		if (nested_vmcs_field_exists(cpu_id, vm_id, VMCS_APIC_ACCESS_ADDR) &&
-		    nested_vmread(cpu_id, vm_id, VMCS_APIC_ACCESS_ADDR) == 0) {
-			uint64 apic_acc = X86_SYZOS_ADDR_APIC_ACCESS(cpu_id);
-			guest_memset((void*)apic_acc, 0, KVM_PAGE_SIZE);
-			nested_vmwrite(cpu_id, vm_id, VMCS_APIC_ACCESS_ADDR, apic_acc);
-		}
+		nested_init_vmcs_ptr_if_zero(cpu_id, vm_id, VMCS_APIC_ACCESS_ADDR,
+					     X86_SYZOS_ADDR_APIC_ACCESS(cpu_id), KVM_PAGE_SIZE);
 		if (proc2_allowed & SECONDARY_EXEC_VIRTUALIZE_APIC_ACCESSES)
 			nested_vmcs_set_bits(cpu_id, vm_id, VMCS_SECONDARY_VM_EXEC_CONTROL,
 					     SECONDARY_EXEC_VIRTUALIZE_APIC_ACCESSES);
@@ -3576,13 +3622,7 @@ guest_handle_nested_intel_post_intr(struct api_call_4* cmd, uint64 cpu_id)
 			pi_words[4] |= 1ULL;
 	}
 
-	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
-	uint64 self_vec = nv & 0xff;
-	if ((flags & NESTED_PI_FLAG_SEND_SELF_IPI) && globals->has_irqchip &&
-	    (cpuid_ecx(1) & (1U << 21)) && self_vec >= 0x10) {
-		enable_l1_x2apic_and_cli();
-		wrmsr(X86_MSR_X2APIC_SELF_IPI, self_vec);
-	}
+	guest_send_l1_x2apic_event((flags & NESTED_PI_FLAG_SEND_SELF_IPI) != 0, nv & 0xff, false);
 }
 
 // Inject a VM-entry event (interrupt, NMI, exception, or MTF) into an Intel L2 VM
@@ -3601,9 +3641,9 @@ guest_handle_nested_intel_inject_event(struct api_call_nested_intel_inject_event
 	// bit 11 = deliver error code, bit 31 = valid.
 	uint32 intr_info = ((uint32)(cmd->vector & 0xff)) | (((uint32)(cmd->type & 0x7)) << 8);
 	if (cmd->flags & NESTED_INTEL_INJECT_ERRCODE)
-		intr_info |= (1U << 11);
+		intr_info |= VMX_INTR_INFO_ERRCODE;
 	if (cmd->flags & NESTED_INTEL_INJECT_VALID)
-		intr_info |= (1U << 31);
+		intr_info |= VMX_INTR_INFO_VALID;
 
 	nested_vmwrite(cpu_id, vm_id, VMCS_VM_ENTRY_INTR_INFO_FIELD, intr_info);
 	nested_vmwrite(cpu_id, vm_id, VMCS_VM_ENTRY_EXCEPTION_ERROR_CODE, (uint32)cmd->error_code);
@@ -3613,17 +3653,17 @@ guest_handle_nested_intel_inject_event(struct api_call_nested_intel_inject_event
 		nested_vmcs_set_bits(cpu_id, vm_id, VMCS_EXCEPTION_BITMAP, 1ULL << cmd->vector);
 
 	if (cmd->flags & NESTED_INTEL_INJECT_SET_IF)
-		nested_vmcs_set_bits(cpu_id, vm_id, VMCS_GUEST_RFLAGS, 1ULL << 9);
+		nested_vmcs_set_bits(cpu_id, vm_id, VMCS_GUEST_RFLAGS, X86_RFLAGS_IF);
 
 	// Apply interruptibility blocking flags (bit 0 = STI, bit 1 = MOV SS, bit 3 = NMI)
 	// while preserving any bits already set via VMWRITE_MASK.
 	uint64 intr_state = 0;
 	if (cmd->flags & NESTED_INTEL_INJECT_BLOCK_STI)
-		intr_state |= 1ULL << 0;
+		intr_state |= VMX_INTR_STATE_BLOCK_STI;
 	if (cmd->flags & NESTED_INTEL_INJECT_BLOCK_MOV_SS)
-		intr_state |= 1ULL << 1;
+		intr_state |= VMX_INTR_STATE_BLOCK_MOV_SS;
 	if (cmd->flags & NESTED_INTEL_INJECT_BLOCK_NMI)
-		intr_state |= 1ULL << 3;
+		intr_state |= VMX_INTR_STATE_BLOCK_NMI;
 	if (intr_state)
 		nested_vmcs_set_bits(cpu_id, vm_id, VMCS_GUEST_INTERRUPTIBILITY_INFO, intr_state);
 }
@@ -3647,8 +3687,7 @@ guest_handle_nested_amd_vmcb_write_mask(struct api_call_5* cmd, uint64 cpu_id)
 		return;
 
 	uint64 current_value = vmcb_read64((volatile uint8*)vmcb_addr, offset);
-	uint64 new_value = (current_value & ~unset_mask) | set_mask;
-	new_value ^= flip_mask;
+	uint64 new_value = guest_apply_mask(current_value, set_mask, unset_mask, flip_mask);
 	vmcb_write64(vmcb_addr, offset, new_value);
 }
 
@@ -3699,12 +3738,11 @@ guest_handle_nested_amd_inject_event(struct api_call_5* cmd, uint64 cpu_id)
 
 	// Flags bit 0: Valid (V)
 	// Flags bit 1: Error Code Valid (EV)
-	uint64 event_inj = vector;
-	event_inj |= (type << 8);
-	if (flags & 2)
-		event_inj |= (1ULL << 11); // EV bit
-	if (flags & 1)
-		event_inj |= (1ULL << 31); // V bit
+	uint64 event_inj = vector | (type << 8);
+	if (flags & SVM_EVENTINJ_FLAG_ERRCODE)
+		event_inj |= SVM_EVENTINJ_EV;
+	if (flags & SVM_EVENTINJ_FLAG_VALID)
+		event_inj |= SVM_EVENTINJ_V;
 	event_inj |= (error_code << 32);
 
 	// EVENTINJ is at VMCB offset 0xa8, the error code (EVENTINJ_ERR) is in the upper 32 bits.
@@ -3722,7 +3760,7 @@ guest_handle_nested_amd_set_intercept(struct api_call_4* cmd, uint64 cpu_id)
 		return;
 	uint64 vmcb_addr = X86_SYZOS_ADDR_VMCS_VMCB(cpu_id, vm_id);
 	uint64 offset = cmd->args[1];
-	uint64 bit_mask = cmd->args[2];
+	uint32 bit_mask = (uint32)cmd->args[2];
 	uint64 action = cmd->args[3]; // 1 = Set, 0 = Clear
 
 	// Only the intercept vectors can be changed: do not let the fuzzer write to the rest of the
@@ -3730,15 +3768,11 @@ guest_handle_nested_amd_set_intercept(struct api_call_4* cmd, uint64 cpu_id)
 	if (offset > VMCB_CTRL_INTERCEPT_VEC5)
 		return;
 
-	// Read 32-bit intercept field (Offsets 0x00 - 0x14 are all 32-bit vectors).
-	uint32 current = vmcb_read32(vmcb_addr, (uint16)offset);
-
+	// Offsets 0x00 - 0x14 are all 32-bit intercept vectors.
 	if (action == 1)
-		current |= (uint32)bit_mask;
+		vmcb_update_bits32(vmcb_addr, (uint16)offset, bit_mask, 0);
 	else
-		current &= ~((uint32)bit_mask);
-
-	vmcb_write32(vmcb_addr, (uint16)offset, current);
+		vmcb_update_bits32(vmcb_addr, (uint16)offset, 0, bit_mask);
 }
 
 GUEST_CODE static noinline void
@@ -3786,8 +3820,8 @@ guest_handle_nested_amd_virt_intr(struct api_call_5* cmd, uint64 cpu_id)
 
 	// CPUID.8000000A:EDX advertises SVM features (bit 16 = VGIF, bit 25 = VNMI).
 	uint32 svm_edx = 0;
-	if (cpuid_eax(0x80000000) >= 0x8000000a)
-		svm_edx = cpuid_edx(0x8000000a);
+	if (cpuid_eax(0x80000000) >= X86_CPUID_SVM_FEATURES)
+		svm_edx = cpuid_edx(X86_CPUID_SVM_FEATURES);
 
 	uint64 vmcb_addr = X86_SYZOS_ADDR_VMCS_VMCB(cpu_id, vm_id);
 	uint32 int_ctl = vmcb_read32(vmcb_addr, VMCB_CTRL_INT_CTL);
@@ -3802,18 +3836,19 @@ guest_handle_nested_amd_virt_intr(struct api_call_5* cmd, uint64 cpu_id)
 		int_ctl |= VMCB_INT_CTL_V_INTR_MASKING;
 
 	// Mask vGIF and vNMI bits against CPUID SVM capability flags.
-	if (svm_edx & (1U << 16)) {
+	if (svm_edx & X86_CPUID_SVM_EDX_VGIF) {
 		if (flags & NESTED_AMD_VINTR_VGIF_ENABLE)
 			int_ctl |= VMCB_INT_CTL_V_GIF_ENABLE;
 		if (flags & NESTED_AMD_VINTR_VGIF_SET)
 			int_ctl |= VMCB_INT_CTL_V_GIF;
 	}
-	if (svm_edx & (1U << 25)) {
+	uint32 vec3_set = 0;
+	uint32 vec3_clear = 0;
+	if (svm_edx & X86_CPUID_SVM_EDX_VNMI) {
 		if (flags & NESTED_AMD_VINTR_VNMI_ENABLE) {
 			int_ctl |= VMCB_INT_CTL_V_NMI_ENABLE;
 			// KVM nested_vmcb_check_controls() rejects V_NMI_ENABLE without INTERCEPT_NMI.
-			uint32 vec3 = vmcb_read32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3);
-			vmcb_write32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3, vec3 | VMCB_INTERCEPT_NMI);
+			vec3_set |= VMCB_INTERCEPT_NMI;
 		}
 		if (flags & NESTED_AMD_VINTR_VNMI_PENDING)
 			int_ctl |= VMCB_INT_CTL_V_NMI_PENDING;
@@ -3822,24 +3857,15 @@ guest_handle_nested_amd_virt_intr(struct api_call_5* cmd, uint64 cpu_id)
 	vmcb_write32(vmcb_addr, VMCB_CTRL_INT_CTL, int_ctl);
 	vmcb_write32(vmcb_addr, VMCB_CTRL_INT_VECTOR, (uint32)vector);
 
-	if (flags & (NESTED_AMD_VINTR_INTERCEPT_VINTR | NESTED_AMD_VINTR_CLEAR_INTERCEPT_INTR)) {
-		uint32 vec3 = vmcb_read32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3);
-		if (flags & NESTED_AMD_VINTR_INTERCEPT_VINTR)
-			vec3 |= VMCB_INTERCEPT_VINTR;
-		if (flags & NESTED_AMD_VINTR_CLEAR_INTERCEPT_INTR)
-			vec3 &= ~VMCB_INTERCEPT_INTR;
-		vmcb_write32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3, vec3);
-	}
+	if (flags & NESTED_AMD_VINTR_INTERCEPT_VINTR)
+		vec3_set |= VMCB_INTERCEPT_VINTR;
+	if (flags & NESTED_AMD_VINTR_CLEAR_INTERCEPT_INTR)
+		vec3_clear |= VMCB_INTERCEPT_INTR;
+	if (vec3_set || vec3_clear)
+		vmcb_update_bits32(vmcb_addr, VMCB_CTRL_INTERCEPT_VEC3, vec3_set, vec3_clear);
 
-	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
-	if ((flags & (NESTED_AMD_VINTR_SEND_SELF_IPI | NESTED_AMD_VINTR_SEND_SELF_NMI)) &&
-	    globals->has_irqchip && (cpuid_ecx(1) & (1U << 21))) {
-		enable_l1_x2apic_and_cli();
-		if ((flags & NESTED_AMD_VINTR_SEND_SELF_IPI) && vector >= 0x10)
-			wrmsr(X86_MSR_X2APIC_SELF_IPI, vector);
-		if (flags & NESTED_AMD_VINTR_SEND_SELF_NMI)
-			wrmsr(X86_MSR_X2APIC_ICR, X86_APIC_ICR_SELF_NMI);
-	}
+	guest_send_l1_x2apic_event((flags & NESTED_AMD_VINTR_SEND_SELF_IPI) != 0, vector,
+				   (flags & NESTED_AMD_VINTR_SEND_SELF_NMI) != 0);
 }
 
 #endif // EXECUTOR_COMMON_KVM_AMD64_SYZOS_H
