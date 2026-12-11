@@ -1,0 +1,32 @@
+#
+# requires: arch=amd64 vendor=intel nested -threaded
+#
+r0 = openat$kvm(0, &AUTO='/dev/kvm\x00', 0x0, 0x0)
+r1 = ioctl$KVM_CREATE_VM(r0, AUTO, 0x0)
+r2 = syz_kvm_setup_syzos_vm$x86(r1, &(0x7f0000c00000/0x400000)=nil)
+
+# Exercise IA32_FEAT_CTL (0x3a) and emulated VMX capability MSRs (0x480..0x491) in
+# vmx_set_msr() and vmx_get_msr():
+# - Host reads VMX capability MSRs and IA32_FEAT_CTL, sets FEAT_CTL=0x5 (locked +
+#   VMX outside SMX), then clears FEAT_CTL=0x0 before guest entry.
+# - L1 enables nested VMX (locking IA32_FEAT_CTL=0x5 and executing VMXON), launches
+#   a minimal L2 HLT guest, and yields uexit(0xface).
+# - Host clears IA32_FEAT_CTL=0x0 while vmxon=true to exercise vmx_leave_nested().
+#
+r3 = syz_kvm_add_vcpu$x86(r2, &AUTO={0x0, &AUTO=[@rdmsr={AUTO, AUTO, {0x3a}}, @rdmsr={AUTO, AUTO, {0x480}}, @enable_nested={AUTO, AUTO, 0x0}, @nested_create_vm={AUTO, AUTO, 0x0}, @nested_load_code={AUTO, AUTO, {0x0, "f4"}}, @nested_vmlaunch={AUTO, AUTO, 0x0}, @uexit={AUTO, AUTO, 0xface}], AUTO})
+r4 = ioctl$KVM_GET_VCPU_MMAP_SIZE(r0, AUTO)
+r5 = mmap$KVM_VCPU(&(0x7f0000009000/0x1000)=nil, r4, 0x3, 0x1, r3, 0x0)
+
+ioctl$KVM_GET_MSRS_cpu(r3, AUTO, &AUTO={0x8, 0x0, [{0x3a, 0x0, 0x0}, {0x480, 0x0, 0x0}, {0x481, 0x0, 0x0}, {0x482, 0x0, 0x0}, {0x485, 0x0, 0x0}, {0x48b, 0x0, 0x0}, {0x48c, 0x0, 0x0}, {0x491, 0x0, 0x0}]})
+ioctl$KVM_SET_MSRS(r3, AUTO, &AUTO={0x2, 0x0, [{0x3a, 0x0, 0x5}, {0x3a, 0x0, 0x0}]})
+
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r3, r5, 0xe2e20001)
+
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r3, r5, 0xface)
+
+ioctl$KVM_SET_MSRS(r3, AUTO, &AUTO={0x1, 0x0, [{0x3a, 0x0, 0x0}]})
+
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r3, r5, 0xffffffffffffffff)
