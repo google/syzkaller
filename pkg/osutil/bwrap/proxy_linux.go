@@ -322,10 +322,17 @@ type idleWriter struct {
 }
 
 func (w idleWriter) Write(b []byte) (int, error) {
-	_ = w.dst.SetWriteDeadline(time.Now().Add(w.idle))
+	deadline := time.Now().Add(w.idle)
+	_ = w.dst.SetWriteDeadline(deadline)
+	if len(b) > 0 {
+		// Data was just read from src; refresh read deadlines before dst.Write blocks so the
+		// opposite direction's Read cannot time out while this write is in progress.
+		_ = w.dst.SetReadDeadline(deadline)
+		_ = w.src.SetReadDeadline(deadline)
+	}
 	n, err := w.dst.Write(b)
-	if n > 0 {
-		deadline := time.Now().Add(w.idle)
+	if n > 0 && err == nil {
+		deadline = time.Now().Add(w.idle)
 		_ = w.dst.SetReadDeadline(deadline)
 		_ = w.src.SetReadDeadline(deadline)
 	}
