@@ -40,6 +40,10 @@ type ReproCInputs struct {
 	VM        json.RawMessage
 	Syzkaller string
 	StraceBin string
+
+	// Optional prior root cause analysis from another workflow on the same bug.
+	// If present, initial-researcher verifies and builds on it instead of analyzing from scratch.
+	RootCauseAnalysis string `json:",omitempty"`
 }
 
 type FormatCArgs struct {
@@ -198,6 +202,11 @@ type OracleResult struct {
 	// is strictly enforced by validateOracleOutputs.
 	ProbePassed   bool   `jsonschema:"True if the executed program was a minimal capability probe and all checks succeeded, false otherwise."`
 	TerminalError string `jsonschema:"If a terminal environmental or hardware blocker is encountered (e.g., missing /dev/kvm or other required hardware, missing critical kernel modules/files, or sandbox restrictions that cannot be bypassed by C code edits), specify a descriptive error message explaining the missing dependency. Do NOT set this based on git commits mentioning bug titles or fixes. Otherwise, leave this empty."`
+}
+
+type InitialResearchResult struct {
+	BugExplanation       string `jsonschema:"Concise technical root cause analysis of the bug"`
+	InitialReproStrategy string `jsonschema:"Concrete step-by-step minimal C reproduction strategy"`
 }
 
 type GeneratorResult struct {
@@ -399,7 +408,7 @@ func init() {
 				&aflow.LLMAgent{
 					Name:                "initial-researcher",
 					Model:               aflow.CoreModel,
-					Reply:               "InitialReproStrategy",
+					Outputs:             aflow.LLMOutputs[InitialResearchResult](),
 					MaxIterations:       100,
 					AllowPartialResults: true,
 					Instruction:         initialResearcherInstruction,
@@ -483,6 +492,19 @@ const initialResearcherInstruction = `You are a security researcher with deep Li
 Your goal is to analyze a Linux kernel bug description and propose a strategy to reproduce it
 with a minimal, standalone C program for the strictly defensive purpose of verifying a bugfix.
 
+Report your findings using set-results with two fields:
+- BugExplanation: a concise technical root cause analysis of the bug against the checked-out source tree
+  (exact violated invariant, involved functions, structs, locks, lifecycles, and trigger conditions).
+  This is passed to downstream agents to avoid re-researching the root cause on later attempts.
+- InitialReproStrategy: concrete, actionable steps to trigger the bug from a minimal standalone C program
+  (required setup, syscalls, on-disk/netlink structures, concurrency or timing requirements).
+{{if .RootCauseAnalysis}}
+A previous root cause analysis of this bug is provided.
+Do NOT re-analyze the bug from scratch if this analysis is already accurate. Instead, use it as
+your starting point: verify its key claims against the checked-out source tree and the bug description,
+update any drifted line numbers or code details, correct anything inaccurate, record the verified
+analysis in BugExplanation, and focus on designing InitialReproStrategy.
+{{end}}
 === TOOL SELECTION GUIDELINES ===
 - When looking up C function or struct definitions, prefer {{.toolCodesearchDefinitionSource}}
   and {{.toolCodesearchStructLayout}} first.
@@ -500,13 +522,20 @@ with a minimal, standalone C program for the strictly defensive purpose of verif
   validation logic (e.g., fill_super and UAPI on-disk headers) and specify how to construct a minimal
   raw image directly in C.`
 
-const initialResearcherPrompt = `Bug Description: {{.BugDescription}}`
+const initialResearcherPrompt = `Bug Description: {{.BugDescription}}
+{{if .RootCauseAnalysis}}
+A previous root cause analysis of this bug concluded:
+
+{{.RootCauseAnalysis}}
+{{end}}`
 
 const refinerInstruction = `You are an expert in Linux kernel debugging.
 Refine the reproduction strategy based on feedback from previous attempts.
 Analyze the technical diagnosis provided in the oracle feedback and translate it into concrete,
 step-by-step instructions for the repro-generator on how to modify the code structure, alignments,
-offsets, or parameters of the candidate program.
+offsets, or parameters of the candidate program.{{if .BugExplanation}}
+Use the provided Root Cause Analysis as your technical reference instead of re-researching the bug
+from scratch, unless execution evidence contradicts it.{{end}}
 
 === TOOL SELECTION GUIDELINES ===
 - Prefer {{.toolCodesearchDefinitionSource}} and {{.toolCodesearchStructLayout}} first for symbol lookups.
@@ -522,6 +551,10 @@ offsets, or parameters of the candidate program.
 - If you are stuck, try a different approach or proceed to generate a candidate reproducer.`
 
 const refinerPrompt = `Bug Description: {{.BugDescription}}
+{{if .BugExplanation}}
+Root Cause Analysis:
+{{.BugExplanation}}
+{{end}}
 Current Strategy: {{.CurrentReproStrategy}}
 Feedback: {{.OracleFeedback}}`
 
@@ -640,7 +673,10 @@ Set 'TerminalError' to a descriptive error message ONLY if:
   re-recommend an approach that already failed or hung in a previous attempt.
 - Use the code access tools to verify kernel behavior, ioctl numbers, struct layouts and constants before
   recommending them. Never quote such values from memory. Keep tool use focused: you only need to diagnose
-  this execution, not to re-research the whole bug.
+  this execution, not to re-research the whole bug.{{if .BugExplanation}}
+- Use the provided Root Cause Analysis to evaluate crash equivalence ('TitleMatches') and diagnose failed
+  reproduction attempts instead of re-researching the bug from scratch, while trusting actual execution
+  evidence if it contradicts the initial analysis.{{end}}
 - If you are asked to wrap up before finishing your analysis, set 'TitleMatches' only if the crash titles
   match exactly, never set 'TerminalError', and describe the unverified parts in 'Feedback'.
 
@@ -683,6 +719,10 @@ warning/error message appears in the console log), you MUST:
 {{end}}`
 
 const oraclePrompt = `Bug Description: {{.BugDescription}}
+{{if .BugExplanation}}
+Root Cause Analysis:
+{{.BugExplanation}}
+{{end}}
 IsProbe: {{.IsProbe}}
 Reproduced: {{.CandidateReproduced}}
 {{if .CurrentCandidateReproC}}
