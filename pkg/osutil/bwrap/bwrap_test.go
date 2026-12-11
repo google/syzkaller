@@ -21,8 +21,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -657,6 +659,126 @@ func TestProxyGitDaemon(t *testing.T) {
 }
 
 func TestProxyLifecycle(t *testing.T) {
+	startPipeConn := func(t *testing.T, idleTimeout time.Duration, remoteFn func(net.Conn)) (net.Conn, func()) {
+		t.Helper()
+		var wg sync.WaitGroup
+		p := &proxy{
+			idleTimeout: idleTimeout,
+			dial: func(ctx context.Context, hostPort string) (net.Conn, error) {
+				local, remote := net.Pipe()
+				wg.Go(func() {
+					defer remote.Close()
+					remoteFn(remote)
+				})
+				return local, nil
+			},
+		}
+		client, server := net.Pipe()
+		wg.Go(func() {
+			p.handleConn(t.Context(), server)
+		})
+		_, err := client.Write([]byte("CONNECT 8.8.8.8:9418\n"))
+		require.NoError(t, err)
+		synctest.Wait()
+		return client, wg.Wait
+	}
+
+	// 1. Client closing its side must immediately close the upstream connection.
+	t.Run("client close", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			client, wait := startPipeConn(t, time.Second, func(remote net.Conn) {
+				_, _ = io.Copy(io.Discard, remote)
+			})
+			require.NoError(t, client.Close())
+			wait()
+			assert.Zero(t, time.Since(start))
+		})
+	})
+
+	// 2. Completely idle connections must close once idleTimeout elapses.
+	t.Run("idle timeout", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const idleTimeout = time.Second
+			start := time.Now()
+			client, wait := startPipeConn(t, idleTimeout, func(remote net.Conn) {
+				_, _ = io.Copy(io.Discard, remote)
+			})
+			defer client.Close()
+			got, err := io.ReadAll(client)
+			require.NoError(t, err)
+			assert.Empty(t, got)
+			wait()
+			assert.Equal(t, idleTimeout, time.Since(start))
+		})
+	})
+
+	// 3. Active unidirectional streaming past idleTimeout must not be aborted.
+	t.Run("unidirectional streaming", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client, wait := startPipeConn(t, time.Second, func(remote net.Conn) {
+				for range 6 {
+					time.Sleep(400 * time.Millisecond)
+					if _, err := remote.Write([]byte("x")); err != nil {
+						return
+					}
+				}
+			})
+			defer client.Close()
+			got, err := io.ReadAll(client)
+			require.NoError(t, err)
+			assert.Equal(t, "xxxxxx", string(got))
+			wait()
+		})
+	})
+
+	// 4. Slow consumer writes must refresh read deadlines both before dst.Write blocks
+	// (preventing opposite-direction timeout mid-write) and after dst.Write completes.
+	t.Run("slow consumer write", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			client, wait := startPipeConn(t, time.Second, func(remote net.Conn) {
+				time.Sleep(600 * time.Millisecond)
+				if _, err := remote.Write([]byte("x")); err != nil {
+					return
+				}
+				// Send a second byte at 1.8s (> 0.6s+1s pre-write deadline, < 1.2s+1s post-write).
+				time.Sleep(1200 * time.Millisecond)
+				_, _ = remote.Write([]byte("y"))
+			})
+			defer client.Close()
+			// Read "x" at 1.2s (> idleTimeout from start, < idleTimeout since upstream sent "x").
+			time.Sleep(1200 * time.Millisecond)
+			got, err := io.ReadAll(client)
+			require.NoError(t, err)
+			assert.Equal(t, "xy", string(got))
+			wait()
+		})
+	})
+
+	// 5. Stalled consumer write must still time out after idleTimeout even while the
+	// opposite direction remains active.
+	t.Run("stalled consumer write", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			client, wait := startPipeConn(t, time.Second, func(remote net.Conn) {
+				time.Sleep(600 * time.Millisecond)
+				_, _ = remote.Write([]byte("x"))
+				// Drain client -> remote keepalives until the proxy closes local on write timeout.
+				_, _ = io.Copy(io.Discard, remote)
+			})
+			defer client.Close()
+			// Keep client -> remote active past 1.6s (pushing read deadlines to 2.1s) so only
+			// dst.Write's write deadline (set at 0.6s -> expires at 1.6s) can tear down handleConn.
+			time.Sleep(1100 * time.Millisecond)
+			_, err := client.Write([]byte("k"))
+			require.NoError(t, err)
+			wait()
+			assert.Equal(t, 1600*time.Millisecond, time.Since(start))
+		})
+	})
+
+	// 6. Concurrency is capped at maxConcurrentConns; queued connections proceed once a
+	// slot frees up, and Close cancels all active connections and removes git-proxy.sh.
 	accepted := make(chan struct{}, maxConcurrentConns+4)
 	remoteClosed := make(chan struct{}, maxConcurrentConns+4)
 	dial := func(ctx context.Context, hostPort string) (net.Conn, error) {
@@ -669,67 +791,6 @@ func TestProxyLifecycle(t *testing.T) {
 		}()
 		return local, nil
 	}
-	hp := &proxy{idleTimeout: 60 * time.Millisecond, dial: dial}
-
-	// 1. Client closing its side must immediately close the upstream connection.
-	c1, s1 := net.Pipe()
-	go hp.handleConn(t.Context(), s1)
-	_, err := c1.Write([]byte("CONNECT 8.8.8.8:9418\n"))
-	require.NoError(t, err)
-	require.NoError(t, c1.Close())
-	select {
-	case <-remoteClosed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("upstream connection was not closed after client disconnected")
-	}
-
-	// 2. Completely idle connections must close once idleTimeout elapses.
-	cIdle, sIdle := net.Pipe()
-	defer cIdle.Close()
-	go hp.handleConn(t.Context(), sIdle)
-	_, err = cIdle.Write([]byte("CONNECT 8.8.8.8:9418\n"))
-	require.NoError(t, err)
-	select {
-	case <-remoteClosed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("idle connection was not closed after idleTimeout")
-	}
-	_, err = io.ReadAll(cIdle)
-	require.NoError(t, err)
-
-	// 3. Active unidirectional streaming past idleTimeout must not be aborted.
-	streamProxy := &proxy{
-		idleTimeout: 60 * time.Millisecond,
-		dial: func(ctx context.Context, hostPort string) (net.Conn, error) {
-			local, remote := net.Pipe()
-			go func() {
-				defer remote.Close()
-				for range 6 {
-					time.Sleep(25 * time.Millisecond)
-					if _, err := remote.Write([]byte("x")); err != nil {
-						return
-					}
-				}
-			}()
-			return local, nil
-		},
-	}
-	cStream, sStream := net.Pipe()
-	defer cStream.Close()
-	go streamProxy.handleConn(t.Context(), sStream)
-	_, err = cStream.Write([]byte("CONNECT 8.8.8.8:9418\n"))
-	require.NoError(t, err)
-	got, err := io.ReadAll(cStream)
-	require.NoError(t, err)
-	assert.Equal(t, "xxxxxx", string(got))
-
-	// Drain accepted token from sub-tests 1 and 2 before testing the concurrency limit.
-	for len(accepted) > 0 {
-		<-accepted
-	}
-
-	// 4. Concurrency is capped at maxConcurrentConns; queued connections proceed once a
-	// slot frees up, and Close cancels all active connections and removes git-proxy.sh.
 	p, err := newProxy(t.TempDir(), dial)
 	require.NoError(t, err)
 	defer p.Close()
@@ -761,7 +822,7 @@ func TestProxyLifecycle(t *testing.T) {
 	<-remoteClosed
 	select {
 	case <-accepted:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("queued connection did not proceed after slot freed")
 	}
 
