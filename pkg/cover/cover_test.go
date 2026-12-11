@@ -5,10 +5,13 @@ package cover
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/google/syzkaller/pkg/cover/backend"
+	"github.com/google/syzkaller/pkg/osutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -111,4 +114,52 @@ func TestPerLineCoverage(t *testing.T) {
 	}
 	got := perLineCoverage(covered, uncovered)
 	require.Equal(t, want, got)
+}
+
+func TestParseFileInRoots(t *testing.T) {
+	outer := t.TempDir()
+	outsideFile := filepath.Join(outer, "outside.c")
+	require.NoError(t, osutil.WriteFile(outsideFile, []byte("outside\n")))
+
+	srcDir := filepath.Join(outer, "src")
+	require.NoError(t, osutil.MkdirAll(srcDir))
+	inTree := filepath.Join(srcDir, "foo.c")
+	require.NoError(t, osutil.WriteFile(inTree, []byte("line1\nline2\n")))
+	require.NoError(t, os.Symlink(outsideFile, filepath.Join(srcDir, "escape.c")))
+
+	roots := openSourceRoots(srcDir)
+	defer roots.close()
+
+	lines, err := roots.parseFile(inTree)
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{[]byte("line1"), []byte("line2")}, lines)
+
+	_, err = roots.parseFile(outsideFile)
+	require.Error(t, err)
+
+	_, err = roots.parseFile(filepath.Join(srcDir, "escape.c"))
+	require.Error(t, err)
+
+	// Out-of-tree generated source under objDir is readable through ReportGenerator.
+	objDir := filepath.Join(outer, "obj")
+	require.NoError(t, osutil.MkdirAll(objDir))
+	genFile := filepath.Join(objDir, "generated.c")
+	require.NoError(t, osutil.WriteFile(genFile, []byte("gen1\n")))
+	rg := &ReportGenerator{srcDir: srcDir, objDir: objDir, buildDir: srcDir}
+	rgRoots := rg.openSourceRoots()
+	defer rgRoots.close()
+	lines, err = rgRoots.parseFile(genFile)
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{[]byte("gen1")}, lines)
+
+	// Relative root directories match absolute file paths.
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	if relSrcDir, err := filepath.Rel(wd, srcDir); err == nil {
+		relRoots := openSourceRoots(relSrcDir)
+		defer relRoots.close()
+		lines, err = relRoots.parseFile(inTree)
+		require.NoError(t, err)
+		require.Equal(t, [][]byte{[]byte("line1"), []byte("line2")}, lines)
+	}
 }

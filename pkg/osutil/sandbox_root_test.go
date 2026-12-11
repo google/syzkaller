@@ -4,8 +4,11 @@
 package osutil
 
 import (
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -85,4 +88,94 @@ func TestSandboxRootWriteFile(t *testing.T) {
 	entries, err := os.ReadDir(rootDir)
 	require.NoError(t, err)
 	assert.Len(t, entries, len(files)+1)
+}
+
+func TestSandboxRootWriteFileRejectsIntermediateSymlinks(t *testing.T) {
+	root, rootDir, _ := makeSandboxRoot(t)
+	protectedDir := filepath.Join(rootDir, "protected")
+	require.NoError(t, MkdirAll(protectedDir))
+	require.NoError(t, os.Symlink("protected", filepath.Join(rootDir, "alias")))
+
+	err := root.WriteFile(filepath.Join("alias", "target.txt"), []byte("data"))
+	require.Error(t, err)
+	assert.ErrorIs(t, err, syscall.ELOOP)
+	assert.NotErrorIs(t, err, fs.ErrNotExist)
+	assert.NoFileExists(t, filepath.Join(protectedDir, "target.txt"))
+
+	// Missing intermediate directory must still return fs.ErrNotExist.
+	err = root.WriteFile(filepath.Join("missing", "target.txt"), []byte("data"))
+	require.ErrorIs(t, err, fs.ErrNotExist)
+
+	// Regular intermediate directories must succeed.
+	realDir := filepath.Join(rootDir, "real", "nested")
+	require.NoError(t, MkdirAll(realDir))
+	require.NoError(t, root.WriteFile(filepath.Join("real", "nested", "ok.txt"), []byte("ok")))
+	data, err := os.ReadFile(filepath.Join(realDir, "ok.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("ok"), data)
+}
+
+func TestSandboxRootMkdirAll(t *testing.T) {
+	root, rootDir, _ := makeSandboxRoot(t)
+	protectedDir := filepath.Join(rootDir, "protected")
+	require.NoError(t, MkdirAll(protectedDir))
+	require.NoError(t, os.Symlink("protected", filepath.Join(rootDir, "alias")))
+
+	require.NoError(t, root.MkdirAll(filepath.Join("a", "b", "c")))
+	info, err := os.Lstat(filepath.Join(rootDir, "a", "b", "c"))
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+
+	// Calling MkdirAll on an existing directory is idempotent.
+	require.NoError(t, root.MkdirAll(filepath.Join("a", "b", "c")))
+
+	// Symlink components inside or escaping the root must be rejected.
+	for _, p := range []string{"alias", filepath.Join("alias", "sub"), "escapedir", filepath.Join("escapedir", "sub")} {
+		err := root.MkdirAll(p)
+		require.Error(t, err, p)
+		assert.ErrorIs(t, err, syscall.ELOOP, p)
+	}
+	assert.NoDirExists(t, filepath.Join(protectedDir, "sub"))
+}
+
+func TestSandboxRootOpen(t *testing.T) {
+	root, rootDir, _ := makeSandboxRoot(t)
+	require.NoError(t, WriteFile(filepath.Join(rootDir, "ok.txt"), []byte("hello")))
+
+	f, err := root.Open("ok.txt")
+	require.NoError(t, err)
+	data, err := io.ReadAll(f)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	assert.Equal(t, []byte("hello"), data)
+
+	for _, p := range []string{"../secret.txt", "escape.txt", "escapedir/secret.txt", "."} {
+		_, err := root.Open(p)
+		require.Error(t, err, p)
+	}
+}
+
+func TestSandboxRootSizeLimits(t *testing.T) {
+	root, rootDir, _ := makeSandboxRoot(t)
+	require.NoError(t, WriteFile(filepath.Join(rootDir, "small.txt"), []byte("12345")))
+	require.NoError(t, WriteFile(filepath.Join(rootDir, "large.txt"), []byte("1234567890")))
+
+	origRead, origCopy := maxSandboxReadSize, maxSandboxCopySize
+	maxSandboxReadSize, maxSandboxCopySize = 6, 6
+	t.Cleanup(func() {
+		maxSandboxReadSize, maxSandboxCopySize = origRead, origCopy
+	})
+
+	data, err := root.ReadFile("small.txt")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("12345"), data)
+
+	_, err = root.ReadFile("large.txt")
+	require.Error(t, err)
+
+	dst := filepath.Join(t.TempDir(), "dst")
+	require.NoError(t, root.CopyFileTo("small.txt", dst))
+	require.NoError(t, os.Remove(dst))
+	require.Error(t, root.CopyFileTo("large.txt", dst))
+	assert.NoFileExists(t, dst)
 }

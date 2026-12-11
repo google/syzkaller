@@ -15,7 +15,6 @@ import (
 	"html/template"
 	"io"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/google/syzkaller/pkg/cover/backend"
 	"github.com/google/syzkaller/pkg/mgrconfig"
+	"github.com/google/syzkaller/pkg/osutil"
 )
 
 type HandlerParams struct {
@@ -44,6 +44,8 @@ func (rg *ReportGenerator) DoHTML(w io.Writer, params HandlerParams) error {
 		RawCover: rg.rawCoverEnabled,
 	}
 	haveProgs := len(progs) > 1 || progs[0].Data != ""
+	srcRoots := rg.openSourceRoots()
+	defer srcRoots.close()
 	fileOpenErr := fmt.Errorf("failed to open/locate any source file")
 	for fname, file := range files {
 		pos := d.Root
@@ -88,7 +90,7 @@ func (rg *ReportGenerator) DoHTML(w io.Writer, params HandlerParams) error {
 		}
 		addFunctionCoverage(file, d)
 		contents := ""
-		lines, err := parseFile(file.filename)
+		lines, err := srcRoots.parseFile(file.filename)
 		if err == nil {
 			contents = fileContents(file, lines, haveProgs)
 			fileOpenErr = nil
@@ -135,9 +137,11 @@ func (rg *ReportGenerator) DoLineJSON(w io.Writer, params HandlerParams) error {
 	if err != nil {
 		return err
 	}
+	srcRoots := rg.openSourceRoots()
+	defer srcRoots.close()
 	var entries []lineCoverExport
 	for _, file := range files {
-		lines, err := parseFile(file.filename)
+		lines, err := srcRoots.parseFile(file.filename)
 		if err != nil {
 			// Ignore and continue onto the next file.
 			continue
@@ -436,9 +440,11 @@ func (rg *ReportGenerator) convertToStats(progs []Prog) ([]fileStats, error) {
 		return nil, err
 	}
 
+	srcRoots := rg.openSourceRoots()
+	defer srcRoots.close()
 	var data []fileStats
 	for fname, file := range files {
-		lines, err := parseFile(file.filename)
+		lines, err := srcRoots.parseFile(file.filename)
 		if err != nil {
 			fmt.Printf("failed to open/locate %s\n", file.filename)
 			continue
@@ -938,11 +944,78 @@ func Percent[T int | int64](covered, total T) T {
 	return T(f)
 }
 
-func parseFile(fn string) ([][]byte, error) {
-	data, err := os.ReadFile(fn)
-	if err != nil {
-		return nil, err
+type sourceRoot struct {
+	dir  string
+	root *osutil.SandboxRoot
+}
+
+type sourceRoots []sourceRoot
+
+func (rg *ReportGenerator) openSourceRoots() sourceRoots {
+	return openSourceRoots(rg.srcDir, rg.objDir, rg.buildDir)
+}
+
+func openSourceRoots(dirs ...string) sourceRoots {
+	var roots sourceRoots
+	seen := make(map[string]bool)
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			continue
+		}
+		clean := filepath.Clean(abs)
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		root, err := osutil.OpenSandboxRoot(clean)
+		if err != nil {
+			continue
+		}
+		roots = append(roots, sourceRoot{dir: clean, root: root})
 	}
+	return roots
+}
+
+func (sr sourceRoots) close() {
+	for _, r := range sr {
+		r.root.Close()
+	}
+}
+
+func (sr sourceRoots) parseFile(fn string) ([][]byte, error) {
+	if fn == "" {
+		return nil, fmt.Errorf("empty source file path")
+	}
+	if len(sr) == 0 {
+		return nil, fmt.Errorf("no source root available for %q", fn)
+	}
+	cleanFn, err := filepath.Abs(fn)
+	if err != nil {
+		cleanFn = filepath.Clean(fn)
+	}
+	var lastErr error
+	for _, r := range sr {
+		rel, err := filepath.Rel(r.dir, cleanFn)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		data, err := r.root.ReadFile(rel)
+		if err == nil {
+			return splitLines(data), nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("source file %q is outside configured source directories", fn)
+}
+
+func splitLines(data []byte) [][]byte {
 	var lines [][]byte
 	for {
 		idx := bytes.IndexByte(data, '\n')
@@ -955,7 +1028,7 @@ func parseFile(fn string) ([][]byte, error) {
 	if len(data) != 0 {
 		lines = append(lines, data)
 	}
-	return lines, nil
+	return lines
 }
 
 type templateData struct {

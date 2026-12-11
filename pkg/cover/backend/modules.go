@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"debug/elf"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -97,6 +98,19 @@ func locateModules(dirs []string) (map[string]string, error) {
 	return paths, nil
 }
 
+const maxModinfoSectionSize = 4 << 20 // 4 MiB
+
+func readBoundedSection(section *elf.Section, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(section.Open(), limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("section %v exceeds maximum size of %d bytes", section.Name, limit)
+	}
+	return data, nil
+}
+
 func getModuleName(path string) (string, error) {
 	file, err := elf.Open(path)
 	if err != nil {
@@ -107,7 +121,7 @@ func getModuleName(path string) (string, error) {
 	if section == nil {
 		return "", fmt.Errorf("no .modinfo section")
 	}
-	data, err := section.Data()
+	data, err := readBoundedSection(section, maxModinfoSectionSize)
 	if err != nil {
 		return "", fmt.Errorf("failed to read .modinfo: %w", err)
 	}
@@ -118,7 +132,7 @@ func getModuleName(path string) (string, error) {
 	if section == nil {
 		return "", fmt.Errorf("no .gnu.linkonce.this_module section")
 	}
-	data, err = section.Data()
+	data, err = readBoundedSection(section, maxModinfoSectionSize)
 	if err != nil {
 		return "", fmt.Errorf("failed to read .gnu.linkonce.this_module: %w", err)
 	}
