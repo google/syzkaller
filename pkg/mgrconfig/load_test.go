@@ -158,6 +158,43 @@ func TestCompleteHTTPPublicURL(t *testing.T) {
 	}
 }
 
+func TestCompleteHubAddr(t *testing.T) {
+	tests := []struct {
+		name    string
+		addr    string
+		wantErr bool
+	}{
+		{name: "https", addr: "https://hub.example.com"},
+		{name: "http-port", addr: "http://127.0.0.1:50001"},
+		{name: "legacy-host-port", addr: "127.0.0.1:50001", wantErr: true},
+		{name: "ftp", addr: "ftp://hub.example.com", wantErr: true},
+		{name: "credentials", addr: "https://user:pass@hub.example.com", wantErr: true},
+		{name: "query", addr: "https://hub.example.com?foo=bar", wantErr: true},
+		{name: "fragment", addr: "https://hub.example.com#frag", wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			data := []byte(fmt.Sprintf(`{
+				"target": "linux/amd64",
+				"type": "none",
+				"workdir": "/tmp",
+				"syzkaller": "testdata/syzkaller",
+				"reproduce": false,
+				"name": "mgr",
+				"hub_client": "mgr",
+				"hub_addr": %q
+			}`, test.addr))
+			_, err := LoadData(data)
+			if test.wantErr {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), "hub_addr")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestCompleteReproduceOnlyIdempotent(t *testing.T) {
 	cfg, err := LoadPartialData([]byte(`{
 		"target": "linux/amd64",
