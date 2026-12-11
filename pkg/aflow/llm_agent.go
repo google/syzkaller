@@ -79,7 +79,7 @@ type agentSession struct {
 	*LLMAgent
 	// Track recent tool calls for loop detection.
 	toolHistory []toolCallRecord
-	// Track consecutive BadCallError failures per tool name.
+	// Track consecutive turns with only failing BadCallError calls per tool name.
 	toolErrorCounts map[string]int
 	// req stores the active conversation history slice in this execution.
 	req []llmMessage
@@ -995,6 +995,7 @@ func (a *agentSession) callTools(ctx *Context, tools map[string]Tool, calls []*b
 		return nil
 	}
 	var warnings, responses []backend.Part
+	toolSucceeded := make(map[string]bool)
 	for _, call := range calls {
 		span := &trajectory.Span{
 			Type: trajectory.SpanTool,
@@ -1036,20 +1037,12 @@ func (a *agentSession) callTools(ctx *Context, tools map[string]Tool, calls []*b
 					call.Name, toolErr, call.Args)
 			}
 		}
-		var warn string
 		if isDuplicateErr(toolErr) {
-			warn = toolErr.Error()
-		} else if executed && !a.isOutputsTool(tool) {
-			var err error
-			warn, err = a.recordAndCheckToolError(call.Name, toolErr)
-			if err != nil {
-				return err
-			}
-		}
-		if warn != "" {
 			warnings = append(warnings, backend.Part{
-				Text: fmt.Sprintf("SYSTEM WARNING for tool %q: %s", call.Name, warn),
+				Text: fmt.Sprintf("SYSTEM WARNING for tool %q: %s", call.Name, toolErr),
 			})
+		} else if executed && !a.isOutputsTool(tool) {
+			toolSucceeded[call.Name] = toolSucceeded[call.Name] || toolErr == nil
 		}
 		responses = append(responses, backend.Part{
 			FunctionResponse: &backend.FunctionResponse{
@@ -1063,6 +1056,17 @@ func (a *agentSession) callTools(ctx *Context, tools map[string]Tool, calls []*b
 				a.answerNowLeft = max(a.answerNowLeft, 1)
 			}
 			a.outputs = span.Results
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(toolSucceeded)) {
+		warn, err := a.recordAndCheckToolError(name, !toolSucceeded[name])
+		if err != nil {
+			return err
+		}
+		if warn != "" {
+			warnings = append(warnings, backend.Part{
+				Text: fmt.Sprintf("SYSTEM WARNING for tool %q: %s", name, warn),
+			})
 		}
 	}
 	// All warning text parts must precede function responses;
@@ -1369,8 +1373,8 @@ func (a *agentSession) recordAndCheckDuplicate(call *backend.FunctionCall) error
 	return nil
 }
 
-func (a *agentSession) recordAndCheckToolError(toolName string, toolErr error) (string, error) {
-	if toolErr == nil {
+func (a *agentSession) recordAndCheckToolError(toolName string, failed bool) (string, error) {
+	if !failed {
 		delete(a.toolErrorCounts, toolName)
 		return "", nil
 	}
@@ -1380,24 +1384,27 @@ func (a *agentSession) recordAndCheckToolError(toolName string, toolErr error) (
 	a.toolErrorCounts[toolName]++
 	errs := a.toolErrorCounts[toolName]
 	if errs >= hardLoopDetectionLimit {
-		if a.allowPartialResults() && !a.answerNow {
+		if a.allowPartialResults() {
+			if a.answerNow {
+				return "", nil
+			}
 			a.answerNow = true
 			a.answerNowLeft = answerNowIterations
-			return fmt.Sprintf("Tool %q has failed %d consecutive times. %s",
+			return fmt.Sprintf("Tool %q has failed for %d consecutive turns. %s",
 				toolName, errs, strings.TrimSpace(a.answerNowMessage())), nil
 		}
-		return "", fmt.Errorf("agent got stuck in a loop making %d consecutive failing calls to tool %q",
-			errs, toolName)
+		return "", fmt.Errorf("agent got stuck in a loop making failing calls to tool %q for %d consecutive turns",
+			toolName, errs)
 	}
 	if errs == hardLoopDetectionLimit-1 {
-		return fmt.Sprintf("CRITICAL: Tool %q has failed %d consecutive times. "+
+		return fmt.Sprintf("CRITICAL: Tool %q has failed for %d consecutive turns. "+
 			"You are stuck in a loop providing invalid arguments. You MUST change your approach, "+
 			"try a different tool, or proceed to the next step with your current knowledge. "+
-			"The next failing attempt will force-terminate your execution.",
+			"The next failing turn will force-terminate your execution.",
 			toolName, errs), nil
 	}
 	if errs > defaultLoopDetectionLimit {
-		return fmt.Sprintf("Tool %q has failed %d consecutive times. "+
+		return fmt.Sprintf("Tool %q has failed for %d consecutive turns. "+
 			"Do NOT keep guessing arguments for this tool. Try a different tool or proceed to the next step.",
 			toolName, errs), nil
 	}
