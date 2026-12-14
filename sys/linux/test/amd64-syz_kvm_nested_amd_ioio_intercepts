@@ -1,0 +1,42 @@
+#
+# requires: arch=amd64 vendor=amd nested -threaded
+#
+r0 = openat$kvm(0, &AUTO='/dev/kvm\x00', 0x0, 0x0)
+r1 = ioctl$KVM_CREATE_VM(r0, AUTO, 0x0)
+r2 = syz_kvm_setup_syzos_vm$x86(r1, &(0x7f0000c00000/0x400000)=nil)
+
+# Test AMD nested string IOIO interception in svm_check_intercept():
+# 1) Clear INTERCEPT_IOIO_PROT (bit 27 = 0x08000000 at VMCB offset 0xc) so L0 handles L2
+#    rep insb and rep outsb via io_interception() -> kvm_emulate_instruction() ->
+#    svm_check_intercept() -> KVM_EXIT_IO (0x2).
+# 2) Point VMCB IOPM_BASE_PA at 0x30000 (with port 0x82 bit set: byte 0x10 |= 0x4) via
+#    @nested_set_state_pages(NESTED_PAGE_IOPM=30), which also re-enables INTERCEPT_IOIO_PROT,
+#    and verify L2 @in_dx(0x82, 1) exits to L1 with SVM_EXIT_IOIO (0x7b).
+#
+r3 = syz_kvm_add_vcpu$x86(r2, &AUTO={0x0, &AUTO=[@enable_nested={AUTO, AUTO, 0x0}, @nested_create_vm={AUTO, AUTO, 0x0}, @nested_amd_set_intercept={AUTO, AUTO, {0x0, 0xc, 0x8000000, 0x0}}, @nested_load_syzos={AUTO, AUTO, {0x0, 0x10, [@code={AUTO, AUTO, {"bf0080050066ba8000b901000000fcf36c", AUTO}}, @code={AUTO, AUTO, {"be0080050066ba8100b901000000fcf36e", AUTO}}, @uexit={AUTO, AUTO, 0x1111}, @in_dx={AUTO, AUTO, {0x82, 0x1}}, @uexit={AUTO, AUTO, 0xface}]}}, @nested_vmlaunch={AUTO, AUTO, 0x0}, @memwrite={AUTO, AUTO, {0x30000, 0x10, 0x4, 0x1}}, @nested_set_state_pages={AUTO, AUTO, {0x0, 0x1e, @gpa=0x30000}}, @nested_vmresume={AUTO, AUTO, 0x0}, @nested_vmresume={AUTO, AUTO, 0x0}], AUTO})
+r4 = ioctl$KVM_GET_VCPU_MMAP_SIZE(r0, AUTO)
+r5 = mmap$KVM_VCPU(&(0x7f0000009000/0x1000)=nil, r4, 0x3, 0x1, r3, 0x0)
+
+# L2 rep insb (port 0x80) exits to L0 with KVM_EXIT_IO (0x2).
+#
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_kvm_exit$x86(r5, 0x2)
+
+# L2 rep outsb (port 0x81) exits to L0 with KVM_EXIT_IO (0x2).
+#
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_kvm_exit$x86(r5, 0x2)
+
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r3, r5, 0x0100000000001111)
+
+# With INTERCEPT_IOIO_PROT re-enabled, @in_dx exits to L1 with SVM_EXIT_IOIO (0x7b).
+#
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r3, r5, 0xe2aa007b)
+
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r3, r5, 0x010000000000face)
+
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r3, r5, 0xffffffffffffffff)
