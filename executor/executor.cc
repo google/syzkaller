@@ -48,6 +48,12 @@
 #define __has_feature(x) 0
 #endif
 
+#if __has_feature(kcfi)
+#define NO_SANITIZE_KCFI __attribute__((no_sanitize("kcfi")))
+#else
+#define NO_SANITIZE_KCFI
+#endif
+
 #if defined(__SANITIZE_ADDRESS__) || __has_feature(address_sanitizer)
 constexpr bool kAddressSanitizer = true;
 #else
