@@ -4,6 +4,7 @@
 package prog
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -806,6 +807,43 @@ func TestHintsConstBeforeData(t *testing.T) {
 		return false
 	})
 	assert.Equal(t, 1, calls)
+}
+
+func TestHintsDataPrioritizeAndCap(t *testing.T) {
+	target := initTargetTest(t, "test", "64")
+	typ := target.SyscallMap["test$hint_data"].Args[0].Type.(*PtrType).Elem
+
+	for _, tc := range []struct {
+		name  string
+		fill  byte
+		comps CompMap
+	}{
+		{"zero", 0x00, CompMap{0: compSet(0x11223344), 0xdeadbeef: compSet(0xcafebabe)}},
+		{"ones", 0xff, CompMap{^uint64(0): compSet(0x11223344), 0xff: compSet(0x42), 0xdeadbeef: compSet(0xcafebabe)}},
+		{"ascii", 'A', CompMap{'A': compSet('B'), 0xdeadbeef: compSet(0xcafebabe)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := bytes.Repeat([]byte{tc.fill}, 64)
+			copy(buf[21:], []byte{0xef, 0xbe, 0xad, 0xde})
+			dataArg := MakeDataArg(typ, DirIn, slices.Clone(buf))
+			var mutants [][]byte
+			seen := make(map[string]bool)
+			checkDataArg(dataArg, tc.comps, func() bool {
+				got := slices.Clone(dataArg.Data())
+				assert.False(t, seen[string(got)], "duplicate mutant buffer")
+				seen[string(got)] = true
+				mutants = append(mutants, got)
+				return true
+			})
+			require.Greater(t, len(mutants), 1)
+			assert.Equal(t, []byte{0xbe, 0xba, 0xfe, 0xca}, mutants[0][21:25])
+			// Fill matches are capped to 16 executions per pair, leaving the tail untouched.
+			for _, m := range mutants[1:] {
+				assert.Equal(t, buf[16:], m[16:])
+			}
+			assert.Equal(t, buf, dataArg.Data())
+		})
+	}
 }
 
 func TestInplaceIntersect(t *testing.T) {

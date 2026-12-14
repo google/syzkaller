@@ -20,6 +20,7 @@ package prog
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"maps"
@@ -34,6 +35,10 @@ type CompMap map[uint64]map[uint64]map[uint64]bool
 
 const (
 	maxDataLength = 100
+	// Cap each (from, to) comparison pair to at most maxDataHintsPerPair executions
+	// in a single DataArg so noisy matches (e.g. 0, 0xff, or repeated fill bytes)
+	// do not spray across the entire buffer.
+	maxDataHintsPerPair = 16
 )
 
 var specialIntsSet map[uint64]bool
@@ -196,8 +201,6 @@ func generateHints(compMap CompMap, arg Arg, field *Field, exec func() bool) {
 
 func checkConstArg(arg *ConstArg, field *Field, compMap CompMap, exec func() bool) {
 	original := arg.Val
-	// Note: because shrinkExpand returns a map, order of programs is non-deterministic.
-	// This can affect test coverage reports.
 replacerLoop:
 	for _, replacer := range shrinkExpand(original, compMap, arg.Type().TypeBitSize(), false) {
 		if field != nil && len(field.relatedFields) != 0 {
@@ -218,27 +221,61 @@ replacerLoop:
 }
 
 func checkDataArg(arg *DataArg, compMap CompMap, exec func() bool) {
-	bytes := make([]byte, 8)
+	type dataHint struct {
+		pair      [2]uint64 // (from, to) comparison operands
+		offset    int
+		replaceTo uint64
+	}
 	data := arg.Data()
 	size := min(len(data), maxDataLength)
-	doMore := true
-	for i := 0; i < size && doMore; i++ {
-		original := make([]byte, 8)
-		copy(original, data[i:])
-		val := binary.LittleEndian.Uint64(original)
-		for _, replacer := range shrinkExpand(val, compMap, 64, false) {
-			binary.LittleEndian.PutUint64(bytes, replacer)
-			copy(data[i:], bytes)
-			doMore = exec()
-			// Neutralization of the candidate may have replaced the argument's buffer
-			// (see DataArg.SetData). Switch back to the one we are mutating, otherwise
-			// the argument remains stuck at the neutralized value.
-			arg.data = data
-			if !doMore {
-				break
-			}
+	var hints []dataHint
+	count := make(map[[2]uint64]int)
+	for i := range size {
+		var original [8]byte
+		copy(original[:], data[i:])
+		val := binary.LittleEndian.Uint64(original[:])
+		shrinkExpandForEach(val, compMap, 64, false, func(from, to, replaceTo uint64) {
+			pair := [2]uint64{from, to}
+			hints = append(hints, dataHint{pair: pair, offset: i, replaceTo: replaceTo})
+			count[pair]++
+		})
+	}
+	// Try the rarest replacements first.
+	slices.SortFunc(hints, func(a, b dataHint) int {
+		return cmp.Or(
+			cmp.Compare(count[a.pair], count[b.pair]),
+			cmp.Compare(a.offset, b.offset),
+			cmp.Compare(a.replaceTo, b.replaceTo),
+			slices.Compare(a.pair[:], b.pair[:]),
+		)
+	})
+	prefixLen := min(len(data), size+7)
+	// Pre-seed with the original buffer to skip truncated no-op writes past len(data).
+	seen := map[string]bool{string(data[:prefixLen]): true}
+	execs := make(map[[2]uint64]int)
+	var original, buf [8]byte
+	for _, h := range hints {
+		if execs[h.pair] == maxDataHintsPerPair {
+			continue
 		}
-		copy(data[i:], original)
+		copy(original[:], data[h.offset:])
+		binary.LittleEndian.PutUint64(buf[:], h.replaceTo)
+		copy(data[h.offset:], buf[:])
+		if seen[string(data[:prefixLen])] {
+			copy(data[h.offset:], original[:])
+			continue
+		}
+		seen[string(data[:prefixLen])] = true
+		execs[h.pair]++
+		doMore := exec()
+		// Neutralization of the candidate may have replaced the argument's buffer
+		// (see DataArg.SetData). Switch back to the one we are mutating, otherwise
+		// the argument remains stuck at the neutralized value.
+		arg.data = data
+		copy(data[h.offset:], original[:])
+		if !doMore {
+			break
+		}
 	}
 }
 
@@ -310,9 +347,22 @@ func checkCompressedArg(arg *DataArg, compMap CompMap, exec func() bool) {
 // As with shrink we ignore cases when the other operand is wider.
 // Note that executor sign extends all the comparison operands to int64.
 func shrinkExpand(v uint64, compMap CompMap, bitsize uint64, image bool) []uint64 {
+	var replacers map[uint64]bool
+	shrinkExpandForEach(v, compMap, bitsize, image, func(_, _, replaceTo uint64) {
+		if replacers == nil {
+			replacers = make(map[uint64]bool)
+		}
+		replacers[replaceTo] = true
+	})
+	if replacers == nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(replacers))
+}
+
+func shrinkExpandForEach(v uint64, compMap CompMap, bitsize uint64, image bool, cb func(from, to, replaceTo uint64)) {
 	v = truncateToBitSize(v, bitsize)
 	limit := uint64(1<<bitsize - 1)
-	var replacers map[uint64]bool
 	for _, iwidth := range []int{8, 4, 2, 1, -4, -2, -1} {
 		var width int
 		var size, mutant uint64
@@ -353,6 +403,7 @@ func shrinkExpand(v uint64, compMap CompMap, bitsize uint64, image bool) []uint6
 				mutant = swapInt(mutant, width)
 			}
 			for newV := range compMap[mutant] {
+				rawNewV := newV
 				// Check the limit for negative numbers.
 				if newV > limit && ((^(limit >> 1) & newV) != ^(limit >> 1)) {
 					continue
@@ -382,18 +433,10 @@ func shrinkExpand(v uint64, compMap CompMap, bitsize uint64, image bool) []uint6
 				replacer = truncateToBitSize(replacer, bitsize)
 				// TODO(dvyukov): should we try replacing with arg+/-1?
 				// This could trigger some off-by-ones.
-				if replacers == nil {
-					replacers = make(map[uint64]bool)
-				}
-				replacers[replacer] = true
+				cb(mutant, rawNewV, replacer)
 			}
 		}
 	}
-	if replacers == nil {
-		return nil
-	}
-	res := slices.Sorted(maps.Keys(replacers))
-	return res
 }
 
 type HintsLimiter struct {
