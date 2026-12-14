@@ -121,13 +121,24 @@ func (p *Prog) MutateWithHints(callIndex int, comps CompMap, exec func(p *Prog) 
 		doMore = exec(p)
 		return doMore
 	}
-	ForeachArg(c, func(arg Arg, ctx *ArgCtx) {
+	// Mutate integer arguments before byte-by-byte buffer sliding windows so scalar
+	// flags, commands, and magic constants are always tested first.
+	for _, constOnly := range []bool{true, false} {
 		if !doMore {
-			ctx.Stop = true
-			return
+			break
 		}
-		generateHints(comps, arg, ctx.Field, execValidate)
-	})
+		ForeachArg(c, func(arg Arg, ctx *ArgCtx) {
+			if !doMore {
+				ctx.Stop = true
+				return
+			}
+			_, isConst := arg.(*ConstArg)
+			if isConst != constOnly {
+				return
+			}
+			generateHints(comps, arg, ctx.Field, execValidate)
+		})
+	}
 }
 
 func generateHints(compMap CompMap, arg Arg, field *Field, exec func() bool) {
