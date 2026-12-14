@@ -36,7 +36,8 @@
 #endif
 
 // Host will map the code in this section into the guest address space.
-#define GUEST_CODE __attribute__((section("guest"))) __no_stack_protector __addrspace_guest
+// Disable kCFI so indirect calls to raw guest code (e.g. guest_execute_code()) do not trap.
+#define GUEST_CODE __attribute__((section("guest"))) __no_stack_protector __addrspace_guest NO_SANITIZE_KCFI
 
 // Start/end of the guest section.
 extern char *__start_guest, *__stop_guest;
