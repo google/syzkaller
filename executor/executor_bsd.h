@@ -89,7 +89,8 @@ static bool signals_foreign_processes(const call_t* c, intptr_t a[kMaxArgs])
 	return false;
 }
 
-static intptr_t execute_syscall(const call_t* c, intptr_t a[kMaxArgs])
+// Disable kCFI: syz-sysgen casts target functions to the 9-arg syscall_t, which traps with SIGILL on mismatch.
+static NO_SANITIZE_KCFI intptr_t execute_syscall(const call_t* c, intptr_t a[kMaxArgs])
 {
 	if (signals_foreign_processes(c, a)) {
 		errno = EPERM;

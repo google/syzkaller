@@ -69,7 +69,8 @@ extern "C" notrace void __sanitizer_cov_trace_pc(void)
 	}
 }
 
-static intptr_t execute_syscall(const call_t* c, intptr_t a[kMaxArgs])
+// Disable kCFI: syz-sysgen casts target functions to the 9-arg syscall_t, which traps with SIGILL on mismatch.
+static NO_SANITIZE_KCFI intptr_t execute_syscall(const call_t* c, intptr_t a[kMaxArgs])
 {
 	// Inject coverage PC even when built w/o coverage instrumentation.
 	// This allows to pass machine check with coverage enabled.
