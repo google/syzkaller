@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/syzkaller/pkg/image"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type ConstArgTest struct {
@@ -777,6 +778,34 @@ func TestHintsData(t *testing.T) {
 				test.comps, test.in, got, test.out)
 		}
 	}
+}
+
+func TestHintsConstBeforeData(t *testing.T) {
+	target := initTargetTest(t, "test", "64")
+	p, err := target.Deserialize([]byte(`mutate4(&AUTO="1122334455667788", 0x1234)`), Strict)
+	require.NoError(t, err)
+	comps := CompMap{
+		0x44332211: compSet(0xdeadbeef),
+		0x1234:     compSet(0x5678),
+	}
+	var order []string
+	p.MutateWithHints(0, comps, func(newP *Prog) bool {
+		if newP.Calls[0].Args[1].(*ConstArg).Val == 0x5678 {
+			order = append(order, "const")
+		} else {
+			order = append(order, "data")
+		}
+		return true
+	})
+	assert.Equal(t, []string{"const", "data"}, order)
+
+	// Returning false during the const pass must skip the data pass.
+	var calls int
+	p.MutateWithHints(0, comps, func(newP *Prog) bool {
+		calls++
+		return false
+	})
+	assert.Equal(t, 1, calls)
 }
 
 func TestInplaceIntersect(t *testing.T) {
