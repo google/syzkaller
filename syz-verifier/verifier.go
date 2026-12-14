@@ -269,8 +269,6 @@ func (vrf *Verifier) saveMismatchReport(title, body string) {
 	}
 }
 
-const executorCallNotCompletedErrno = 999
-
 // compareResults compares execution results across all kernels and logs any mismatches.
 func (vrf *Verifier) compareResults(prog *prog.Prog, responses []*queue.Result) {
 	// Get kernel 0 result as baseline.
@@ -299,9 +297,9 @@ func (vrf *Verifier) compareResults(prog *prog.Prog, responses []*queue.Result) 
 			call0 := res0.Info.Calls[callIdx]
 			call1 := res.Info.Calls[callIdx]
 
-			// Errno 999 means syz-executor did not actually complete the syscall.
+			// CallFlagFinished bit being equal to 0 means syz-executor did not actually complete the syscall.
 			// Treat such calls as not comparable.
-			if call0.Error == executorCallNotCompletedErrno || call1.Error == executorCallNotCompletedErrno {
+			if call0.Flags&flatrpc.CallFlagFinished == 0 || call1.Flags&flatrpc.CallFlagFinished == 0 {
 				continue
 			}
 
