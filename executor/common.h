@@ -6,7 +6,7 @@
 // - unused parts are stripped using #if SYZ* defines
 // - includes are hoisted to the top and deduplicated
 // - comments and empty lines are stripped
-// - NORETURN/PRINTF/debug are removed
+// - NORETURN/NO_SANITIZE_KCFI/PRINTF/debug are removed
 // - exitf/fail are replaced with exit
 // - uintN types are replaced with uintN_t
 // - /*{{{FOO}}}*/ placeholders are replaced by actual values
@@ -504,7 +504,8 @@ static uint16 csum_inet_digest(struct csum_inet* csum)
 
 #if SYZ_EXECUTOR || __NR_syz_execute_func
 // syz_execute_func(text ptr[in, text[taget]])
-static long syz_execute_func(volatile long text)
+// Disable kCFI: text points to raw generated code with no kCFI type-hash preamble.
+static NO_SANITIZE_KCFI long syz_execute_func(volatile long text)
 {
 	// Here we just to random code which is inherently unsafe.
 	// But we only care about coverage in the output region.

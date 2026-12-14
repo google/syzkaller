@@ -702,6 +702,7 @@ func (ctx *context) postProcess(result []byte) []byte {
 		result = regexp.MustCompile(`\t*NONFAILING\((.*)\);\n`).ReplaceAll(result, []byte("$1;\n"))
 	}
 	result = bytes.ReplaceAll(result, []byte("NORETURN"), nil)
+	result = bytes.ReplaceAll(result, []byte("NO_SANITIZE_KCFI"), nil)
 	result = bytes.ReplaceAll(result, []byte("doexit("), []byte("exit("))
 	// TODO: Figure out what would be the right replacement for doexit_thread().
 	result = bytes.ReplaceAll(result, []byte("doexit_thread("), []byte("exit("))
