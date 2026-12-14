@@ -31,7 +31,12 @@ jobs:
         uses: actions/github-script@d746ffe35508b1917358783b479e04febd2b8f71 # v9
         with:
           script: |
-            const reviewers = ['a-nogikh', 'ramosian-glider', 'tarasmadan', 'pimyn-girgis', 'melver'];
+            const defaultReviewers = ['a-nogikh', 'ramosian-glider', 'pimyn-girgis', 'tarasmadan'];
+            const areaRules = [
+              { prefixes: ['syz-cluster/', 'pkg/manager/diff/'], reviewers: ['a-nogikh', 'pimyn-girgis'] },
+              { prefixes: ['executor/', 'pkg/aflow/', 'syz-agent/'], reviewers: ['a-nogikh', 'ramosian-glider', 'pimyn-girgis'] },
+              { prefixes: ['sys/linux/', 'dashboard/config/linux/'], reviewers: [...defaultReviewers, 'melver'] },
+            ];
             const now = new Date();
             // We want to give the author 1 hour to manually assign a reviewer.
             // Any update to the PR (e.g. creating it, converting from draft to ready, pushing commits)
@@ -99,6 +104,15 @@ jobs:
                 continue;
               }
 
+              // Use an area-specific pool if all changed files belong to it.
+              const files = await github.paginate(github.rest.pulls.listFiles, {
+                owner: context.repo.owner, repo: context.repo.repo, pull_number: pr.number, per_page: 100
+              });
+              const area = files.length > 0 && areaRules.find(r =>
+                files.every(f => r.prefixes.some(p => f.filename.startsWith(p)))
+              );
+              const reviewers = area ? area.reviewers : defaultReviewers;
+
               const prAuthor = pr.user.login;
               // Filter candidates to exclude the PR author (self-review prevention)
               const candidates = reviewers.filter(reviewer => reviewer !== prAuthor);
@@ -111,7 +125,7 @@ jobs:
               // Select 1 random candidate from the pool
               const randomReviewer = candidates[Math.floor(Math.random() * candidates.length)];
 
-              console.log(`PR #${pr.number}: Assigning reviewer: ${randomReviewer}`);
+              console.log(`PR #${pr.number}: Assigning reviewer: ${randomReviewer} (pool: ${candidates.join(', ')})`);
 
               await github.rest.pulls.requestReviewers({
                 owner: context.repo.owner,
