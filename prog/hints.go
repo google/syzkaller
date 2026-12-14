@@ -210,14 +210,15 @@ func checkDataArg(arg *DataArg, compMap CompMap, exec func() bool) {
 	bytes := make([]byte, 8)
 	data := arg.Data()
 	size := min(len(data), maxDataLength)
-	for i := range size {
+	doMore := true
+	for i := 0; i < size && doMore; i++ {
 		original := make([]byte, 8)
 		copy(original, data[i:])
 		val := binary.LittleEndian.Uint64(original)
 		for _, replacer := range shrinkExpand(val, compMap, 64, false) {
 			binary.LittleEndian.PutUint64(bytes, replacer)
 			copy(data[i:], bytes)
-			doMore := exec()
+			doMore = exec()
 			// Neutralization of the candidate may have replaced the argument's buffer
 			// (see DataArg.SetData). Switch back to the one we are mutating, otherwise
 			// the argument remains stuck at the neutralized value.

@@ -342,6 +342,20 @@ func TestHintsCheckDataArgNeutralized(t *testing.T) {
 	assert.Equal(t, "AAAAAAAAAA", string(dataArg.Data()))
 }
 
+func TestHintsCheckDataArgEarlyStop(t *testing.T) {
+	target := initTargetTest(t, "test", "64")
+	typ := target.SyscallMap["test$hint_data"].Args[0].Type.(*PtrType).Elem
+	dataArg := MakeDataArg(typ, DirIn, []byte("AAAAAAAAAA"))
+	comps := CompMap{0x4141414141414141: compSet(0x4242424242424242)}
+	var calls int
+	checkDataArg(dataArg, comps, func() bool {
+		calls++
+		return false
+	})
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, "AAAAAAAAAA", string(dataArg.Data()))
+}
+
 func TestHintsCompressedImage(t *testing.T) {
 	target := initTargetTest(t, "test", "64")
 	type Test struct {
