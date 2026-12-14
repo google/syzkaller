@@ -59,6 +59,8 @@ typedef enum {
 	SYZOS_API_NESTED_AMD_VMLOAD = 386,
 	SYZOS_API_NESTED_AMD_VMSAVE = 387,
 	SYZOS_API_NESTED_AMD_VIRT_INTR = 388,
+	SYZOS_API_RD_CRN = 389,
+	SYZOS_API_RD_DRN = 390,
 	SYZOS_API_STOP, // Must be the last one
 } syzos_api_id;
 
@@ -514,7 +516,9 @@ GUEST_CODE static void guest_handle_cpuid(uint32 eax, uint32 ecx);
 GUEST_CODE static void guest_handle_wrmsr(uint64 reg, uint64 val);
 GUEST_CODE static void guest_handle_rdmsr(uint64 reg);
 GUEST_CODE static void guest_handle_wr_crn(struct api_call_2* cmd);
+GUEST_CODE static void guest_handle_rd_crn(struct api_call_1* cmd);
 GUEST_CODE static void guest_handle_wr_drn(struct api_call_2* cmd);
+GUEST_CODE static void guest_handle_rd_drn(struct api_call_1* cmd);
 GUEST_CODE static void guest_handle_in_dx(struct api_call_2* cmd);
 GUEST_CODE static void guest_handle_out_dx(struct api_call_3* cmd);
 GUEST_CODE static void guest_handle_memwrite(struct api_call_memwrite* cmd);
@@ -823,6 +827,12 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_NESTED_AMD_VIRT_INTR) {
 			// Configure AMD nested virtual interrupt, vGIF, and vNMI controls.
 			guest_handle_nested_amd_virt_intr((struct api_call_5*)cmd, cpu);
+		} else if (call == SYZOS_API_RD_CRN) {
+			// Read a control register.
+			guest_handle_rd_crn((struct api_call_1*)cmd);
+		} else if (call == SYZOS_API_RD_DRN) {
+			// Read a debug register.
+			guest_handle_rd_drn((struct api_call_1*)cmd);
 		}
 		addr += cmd->size;
 		size -= cmd->size;
@@ -853,7 +863,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	if ((call == SYZOS_API_RDMSR) || (call == SYZOS_API_ENABLE_NESTED) ||
 	    (call == SYZOS_API_NESTED_CREATE_VM) || (call == SYZOS_API_NESTED_VMLAUNCH) ||
 	    (call == SYZOS_API_NESTED_VMRESUME) || (call == SYZOS_API_NESTED_INTEL_VMREAD) ||
-	    (call == SYZOS_API_NESTED_AMD_VMLOAD) || (call == SYZOS_API_NESTED_AMD_VMSAVE))
+	    (call == SYZOS_API_NESTED_AMD_VMLOAD) || (call == SYZOS_API_NESTED_AMD_VMSAVE) ||
+	    (call == SYZOS_API_RD_CRN) || (call == SYZOS_API_RD_DRN))
 		return sizeof(struct api_call_1);
 	if ((call == SYZOS_API_WRMSR) || (call == SYZOS_API_WR_CRN) || (call == SYZOS_API_WR_DRN) ||
 	    (call == SYZOS_API_IN_DX) || (call == SYZOS_API_SET_IRQ_HANDLER) ||
@@ -1009,6 +1020,34 @@ GUEST_CODE static noinline void guest_handle_wr_crn(struct api_call_2* cmd)
 	}
 }
 
+// Read CRn control register, discard the result.
+GUEST_CODE static noinline void guest_handle_rd_crn(struct api_call_1* cmd)
+{
+	volatile uint64 reg = cmd->arg;
+	volatile uint64 val = 0;
+	if (reg == 0) {
+		asm volatile("movq %%cr0, %0" : "=r"(val));
+		return;
+	}
+	if (reg == 2) {
+		asm volatile("movq %%cr2, %0" : "=r"(val));
+		return;
+	}
+	if (reg == 3) {
+		asm volatile("movq %%cr3, %0" : "=r"(val));
+		return;
+	}
+	if (reg == 4) {
+		asm volatile("movq %%cr4, %0" : "=r"(val));
+		return;
+	}
+	if (reg == 8) {
+		asm volatile("movq %%cr8, %0" : "=r"(val));
+		return;
+	}
+	(void)val;
+}
+
 // Write to DRn debug register.
 GUEST_CODE static noinline void guest_handle_wr_drn(struct api_call_2* cmd)
 {
@@ -1046,6 +1085,46 @@ GUEST_CODE static noinline void guest_handle_wr_drn(struct api_call_2* cmd)
 		asm volatile("movq %0, %%dr7" ::"r"(value) : "memory");
 		return;
 	}
+}
+
+// Read DRn debug register, discard the result.
+GUEST_CODE static noinline void guest_handle_rd_drn(struct api_call_1* cmd)
+{
+	volatile uint64 reg = cmd->arg;
+	volatile uint64 val = 0;
+	if (reg == 0) {
+		asm volatile("movq %%dr0, %0" : "=r"(val));
+		return;
+	}
+	if (reg == 1) {
+		asm volatile("movq %%dr1, %0" : "=r"(val));
+		return;
+	}
+	if (reg == 2) {
+		asm volatile("movq %%dr2, %0" : "=r"(val));
+		return;
+	}
+	if (reg == 3) {
+		asm volatile("movq %%dr3, %0" : "=r"(val));
+		return;
+	}
+	if (reg == 4) {
+		asm volatile("movq %%dr4, %0" : "=r"(val));
+		return;
+	}
+	if (reg == 5) {
+		asm volatile("movq %%dr5, %0" : "=r"(val));
+		return;
+	}
+	if (reg == 6) {
+		asm volatile("movq %%dr6, %0" : "=r"(val));
+		return;
+	}
+	if (reg == 7) {
+		asm volatile("movq %%dr7, %0" : "=r"(val));
+		return;
+	}
+	(void)val;
 }
 
 // Read data from an I/O port, should result in KVM_EXIT_IO.
@@ -2286,12 +2365,13 @@ GUEST_CODE static syz_nested_exit_reason map_amd_exit_reason(uint64 basic_reason
 
 // Exit codes of the #VMEXITs caused by the execution of an instruction that L1 is expected to
 // emulate and skip. CR and DR accesses (0x00-0x3f) are checked separately.
-// Codes 0x40-0x7f: IDTR/GDTR/LDTR/TR access (0x66-0x6d), RDTSC (0x6e), RDPMC (0x6f), CPUID (0x72),
-// INVD (0x76), PAUSE (0x77), INVLPG (0x79), INVLPGA (0x7a), I/O (0x7b), MSR access (0x7c).
+// Codes 0x40-0x7f: selective CR0 write (0x65), IDTR/GDTR/LDTR/TR access (0x66-0x6d),
+// RDTSC (0x6e), RDPMC (0x6f), CPUID (0x72), INVD (0x76), PAUSE (0x77), INVLPG (0x79),
+// INVLPGA (0x7a), I/O (0x7b), MSR access (0x7c).
 // HLT (0x78) is deliberately missing: an L2 program ends with HLT, and skipping it would make L2
 // run into the memory past its code when resumed. IRET (0x74) is intercepted before it executes
 // and cannot be skipped either.
-#define EXIT_CODES_TO_SKIP_AMD_40 0x1ec4ffc000000000ULL
+#define EXIT_CODES_TO_SKIP_AMD_40 0x1ec4ffe000000000ULL
 // Codes 0x80-0xbf: VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, RDTSCP (0x80-0x87),
 // WBINVD (0x89), MONITOR (0x8a), MWAIT (0x8b), XSETBV (0x8d), RDPRU (0x8e), INVPCID (0xa2).
 #define EXIT_CODES_TO_SKIP_AMD_80 0x400006effULL

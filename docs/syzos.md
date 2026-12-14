@@ -107,7 +107,7 @@ The entry point `guest_main` iterates through the command buffer that was popula
 SYZOS exposes specific APIs to fuzz privileged x86 instructions:
 * **`SYZOS_API_CPUID`:** Executes the `CPUID` instruction.
 * **`SYZOS_API_WRMSR` / `SYZOS_API_RDMSR`:** Reads/Writes Model Specific Registers.
-* **`SYZOS_API_WR_CRN` / `SYZOS_API_WR_DRN`:** Writes to Control Registers and Debug Registers.
+* **`SYZOS_API_WR_CRN` / `SYZOS_API_RD_CRN` / `SYZOS_API_WR_DRN` / `SYZOS_API_RD_DRN`:** Writes and reads Control Registers and Debug Registers.
 * **`SYZOS_API_IN_DX` / `SYZOS_API_OUT_DX`:** Executes I/O port operations.
 * **`SYZOS_API_HYPERCALL`:** Executes L1 hypercalls (`vmcall` / `vmmcall`) with guest register and payload buffers.
 

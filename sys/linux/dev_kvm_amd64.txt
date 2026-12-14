@@ -209,10 +209,18 @@ syzos_api_wr_crn {
 	arg_value	int64
 }
 
+syzos_api_rd_crn {
+	arg_reg	flags[x86_cr_reg_ids, int64]
+}
+
 # Depending on CR4.DE, registers DR4 and DR5 either alias DR6 and DR7, or generate an #UD.
 syzos_api_wr_drn {
 	arg_reg		int64[0:7]
 	arg_value	int64
+}
+
+syzos_api_rd_drn {
+	arg_reg	int64[0:7]
 }
 
 x86_in_out_size = 1, 2, 4
@@ -519,6 +527,8 @@ syzos_api_call$x86 [
 	nested_amd_vmload		syzos_api$x86[386, syzos_api_vm_id]
 	nested_amd_vmsave		syzos_api$x86[387, syzos_api_vm_id]
 	nested_amd_virt_intr		syzos_api$x86[388, syzos_api_nested_amd_virt_intr]
+	rd_crn				syzos_api$x86[389, syzos_api_rd_crn]
+	rd_drn				syzos_api$x86[390, syzos_api_rd_drn]
 ] [varlen]
 
 kvm_text_x86 [
