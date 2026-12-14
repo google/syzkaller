@@ -39,11 +39,13 @@ resource fd_sev[fd]
 resource sev_handle[int32]
 
 # Map the given memory into the VM and set up syzos there.
-syz_kvm_setup_syzos_vm$x86(fd fd_kvmvm, usermem vma[1024]) kvm_syz_vm$x86
+# Higher timeout: registers many memslots (each syncs SRCU) and builds shared guest tables under the hood.
+syz_kvm_setup_syzos_vm$x86(fd fd_kvmvm, usermem vma[1024]) kvm_syz_vm$x86 (timeout[1000])
 
 # Create a VCPU inside a kvm_syz_vm VM.
 # Prohibit flattening the input arguments, so that it is easier to reason about them.
-syz_kvm_add_vcpu$x86(vm kvm_syz_vm$x86, text ptr[in, kvm_text$x86]) fd_kvmcpu (no_squash)
+# Higher timeout: creates a vCPU and performs multiple setup ioctls under the hood.
+syz_kvm_add_vcpu$x86(vm kvm_syz_vm$x86, text ptr[in, kvm_text$x86]) fd_kvmcpu (no_squash, timeout[500])
 
 # Test assertions, will not be used by the fuzzer.
 syz_kvm_assert_syzos_uexit$x86(cpufd fd_kvmcpu, run kvm_run_ptr, exitcode intptr) (no_generate)
@@ -51,7 +53,8 @@ syz_kvm_assert_syzos_kvm_exit$x86(run kvm_run_ptr, exitcode intptr) (no_generate
 
 # Pseudo call that setups VCPU into a reasonable interesting state for execution.
 # The interface is designed for extensibility so that addition of new options does not invalidate all existing programs.
-syz_kvm_setup_cpu$x86(fd fd_kvmvm, cpufd fd_kvmcpu, usermem vma[24], text ptr[in, array[kvm_text_x86, 1]], ntext len[text], flags flags[kvm_setup_flags], opts ptr[in, array[kvm_setup_opt_x86, 0:2]], nopt len[opts])
+# Higher timeout: registers many memslots and configures vCPU state across multiple ioctls under the hood.
+syz_kvm_setup_cpu$x86(fd fd_kvmvm, cpufd fd_kvmcpu, usermem vma[24], text ptr[in, array[kvm_text_x86, 1]], ntext len[text], flags flags[kvm_setup_flags], opts ptr[in, array[kvm_setup_opt_x86, 0:2]], nopt len[opts]) (timeout[1000])
 
 kvm_text$x86 {
 	typ	const[0, intptr]
