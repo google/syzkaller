@@ -4,7 +4,16 @@
 package backend
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/google/syzkaller/pkg/osutil"
+	"github.com/google/syzkaller/pkg/vminfo"
+	"github.com/google/syzkaller/sys/targets"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // kcov is known to be broken in GCC versions < 14.
@@ -109,4 +118,64 @@ func TestNextCallTargetAMD64(t *testing.T) {
 		test.Arch = arches["amd64"]
 		runNextCallTarget(t, test)
 	}
+}
+
+func TestObjdumpSandbox(t *testing.T) {
+	osutil.RequireSandbox(t)
+	target := *targets.Get(targets.Linux, targets.I386)
+	target.Objdump = "objdump"
+	binPath := filepath.Join("..", "..", "symbolizer", "testdata", "nm.test.out")
+
+	t.Run("real-and-symlink", func(t *testing.T) {
+		_, err := objdump(&target, &vminfo.KernelModule{Path: binPath})
+		require.NoError(t, err)
+
+		absBin, err := filepath.Abs(binPath)
+		require.NoError(t, err)
+		linkBin := filepath.Join(osutil.SandboxTempDir(t), "vmlinux-link")
+		require.NoError(t, os.Symlink(absBin, linkBin))
+		_, err = objdump(&target, &vminfo.KernelModule{Path: linkBin})
+		require.NoError(t, err)
+	})
+
+	t.Run("unreadable-file", func(t *testing.T) {
+		secretBin := filepath.Join(osutil.SandboxTempDir(t), "secret.bin")
+		require.NoError(t, osutil.CopyFile(binPath, secretBin))
+		require.NoError(t, os.Chmod(secretBin, 0600))
+		_, err := objdump(&target, &vminfo.KernelModule{Path: secretBin})
+		require.Error(t, err)
+	})
+
+	t.Run("isolation", func(t *testing.T) {
+		dir := osutil.SandboxTempDir(t)
+		unmounted := filepath.Join(dir, "unmounted")
+		require.NoError(t, os.WriteFile(unmounted, []byte("topsecret"), 0644))
+		mountedBin := filepath.Join(dir, "mod.bin")
+		require.NoError(t, os.WriteFile(mountedBin, []byte("data"), 0644))
+		require.NoError(t, osutil.SandboxChown(mountedBin))
+
+		stubObjdump := filepath.Join(dir, "fake-objdump")
+		script := fmt.Sprintf(`#!/bin/sh
+set -eu
+for last; do true; done
+[ "$(id -u)" != "0" ]
+[ "$(cat "$last")" = "data" ]
+[ ! -e '%s' ]
+! (echo x >> "$last") 2>/dev/null
+printf 'ffffffff81000000:\tcall   ffffffff81000010 <__sanitizer_cov_trace_pc>\n'
+`, unmounted)
+		require.NoError(t, osutil.WriteExecFile(stubObjdump, []byte(script)))
+
+		stubTarget := target
+		stubTarget.Objdump = stubObjdump
+		pcs, err := objdump(&stubTarget, &vminfo.KernelModule{Path: mountedBin})
+		require.NoError(t, err)
+		assert.Equal(t, []uint64{0xffffffff81000000}, pcs[0])
+	})
+
+	t.Run("disabled", func(t *testing.T) {
+		t.Setenv("SYZ_DISABLE_SANDBOXING", "yes")
+		_, err := objdump(&target, &vminfo.KernelModule{Path: binPath})
+		require.NoError(t, err)
+	})
 }

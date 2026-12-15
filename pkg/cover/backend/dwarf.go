@@ -647,7 +647,20 @@ func readCoverPoints(target *targets.Target, info *symbolInfo, data []byte) ([2]
 // TODO: use the faster approach for all other arches and drop this.
 func objdump(target *targets.Target, mod *vminfo.KernelModule) ([2][]uint64, error) {
 	var pcs [2][]uint64
-	cmd := osutil.Command(target.Objdump, "-d", "--no-show-raw-insn", mod.Path)
+	// The sandbox does not preserve the working directory and binds symlink-resolved paths.
+	absBin, err := filepath.Abs(mod.Path)
+	if err != nil {
+		return pcs, err
+	}
+	if resolved, err := filepath.EvalSymlinks(absBin); err == nil {
+		absBin = resolved
+	}
+	cmd := osutil.Command(target.Objdump, "-d", "--no-show-raw-insn", absBin)
+	if err := osutil.Sandbox(cmd,
+		osutil.SandboxMountRO(absBin),
+		osutil.SandboxMountRO(target.ToolchainDirs()...)); err != nil {
+		return pcs, err
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return pcs, err
