@@ -59,3 +59,38 @@ bq ls \
   --transfer_location=us-central1 \
   --project_id=syzkaller
 ```
+
+### Expire unconsumed coverage prefixes
+For namespaces that upload coverage `*.jsonl` files to
+`gs://$COVERAGE_STREAM_BUCKET` without a BigQuery transfer draining them
+(`delete_source_files: true`), configure a GCS object lifecycle rule so old
+snapshots do not accumulate indefinitely.
+
+Create a `lifecycle.json` file targeting the unconsumed prefix (for example,
+14-day retention):
+```json
+{
+  "rule": [
+    {
+      "action": {
+        "type": "Delete"
+      },
+      "condition": {
+        "age": 14,
+        "matchesPrefix": ["ci-freebsd/"],
+        "matchesSuffix": [".jsonl"]
+      }
+    }
+  ]
+}
+```
+
+Apply and verify the rule (note that `--lifecycle-file` replaces any existing
+lifecycle rules on the bucket, and deletions are permanent when soft delete is
+disabled):
+```bash
+gcloud storage buckets update "gs://$COVERAGE_STREAM_BUCKET" \
+  --lifecycle-file=lifecycle.json
+gcloud storage buckets describe "gs://$COVERAGE_STREAM_BUCKET" \
+  --format="yaml(name,lifecycle_config)"
+```
