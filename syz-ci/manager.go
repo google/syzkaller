@@ -909,7 +909,10 @@ func (mgr *Manager) uploadBuildAssets(buildInfo *dashapi.Build, assetFolder stri
 	return ret, nil
 }
 
-func (mgr *Manager) httpGET(ctx context.Context, path string) (resp *http.Response, err error) {
+const maxHTTPErrorBodySize = 4096
+
+// httpGET requests path from the manager HTTP server and requires HTTP 200 OK.
+func (mgr *Manager) httpGET(ctx context.Context, path string) (*http.Response, error) {
 	addr := mgr.managercfg.HTTP
 	if addr != "" && addr[0] == ':' {
 		addr = "127.0.0.1" + addr // in case addr is ":port"
@@ -919,9 +922,19 @@ func (mgr *Manager) httpGET(ctx context.Context, path string) (resp *http.Respon
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://%s%s", addr, path), nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to GET %s: %w", path, err)
 	}
-	return client.Do(req)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to GET %s: %w", path, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxHTTPErrorBodySize))
+		resp.Body.Close()
+		return nil, fmt.Errorf("failed to GET %s, httpStatus %d: %s",
+			path, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return resp, nil
 }
 
 func (mgr *Manager) uploadCoverReport(ctx context.Context) error {
@@ -986,15 +999,9 @@ func (mgr *Manager) uploadCoverJSONLToGCS(ctx context.Context, gcsClient gcs.Cli
 	eg, egCtx := errgroup.WithContext(ctx)
 	resp, err := mgr.httpGET(egCtx, mgrSrc)
 	if err != nil {
-		return fmt.Errorf("failed to httpGet %s: %w", mgrSrc, err)
+		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		sb := new(strings.Builder)
-		io.Copy(sb, resp.Body)
-		return fmt.Errorf("failed to GET %s, httpStatus %d: %s",
-			mgrSrc, resp.StatusCode, sb.String())
-	}
 
 	pr, pw := io.Pipe()
 	eg.Go(func() error {

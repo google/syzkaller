@@ -26,6 +26,7 @@ import (
 	"github.com/google/syzkaller/sys/targets"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 type dashapiMock struct {
@@ -126,10 +127,90 @@ Reported-by: foo+abcd000@bar.com`,
 	assert.ElementsMatch(t, commit.BugIDs, []string{"abcd000"})
 }
 
+func TestUploadCoverReport(t *testing.T) {
+	tests := []struct {
+		name      string
+		status    int
+		body      string
+		wantError string
+	}{
+		{
+			name:   "direct upload ok",
+			status: http.StatusOK,
+			body:   "<html>coverage</html>",
+		},
+		{
+			name:      "http error",
+			status:    http.StatusInternalServerError,
+			body:      "failed to parse DWARF\n",
+			wantError: "failed to get report: failed to GET /cover, httpStatus 500: failed to parse DWARF",
+		},
+		{
+			name:   "error body truncated",
+			status: http.StatusInternalServerError,
+			body:   strings.Repeat("x", maxHTTPErrorBodySize+100),
+			wantError: "failed to get report: failed to GET /cover, httpStatus 500: " +
+				strings.Repeat("x", maxHTTPErrorBodySize),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var coverPath string
+			coverServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				coverPath = r.URL.Path
+				w.WriteHeader(test.status)
+				// Ignore write errors: httpGET closes non-200 bodies after maxHTTPErrorBodySize.
+				_, _ = io.WriteString(w, test.body)
+			}))
+			defer coverServer.Close()
+
+			var uploaded bool
+			var uploadedPath, uploadedBody string
+			var uploadErr error
+			uploadServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				uploaded = true
+				uploadedPath = r.URL.Path
+				var data []byte
+				data, uploadErr = io.ReadAll(r.Body)
+				uploadedBody = string(data)
+			}))
+			defer uploadServer.Close()
+
+			mgr := Manager{
+				name: "mgr-name",
+				cfg:  &Config{CoverUploadPath: uploadServer.URL},
+				managercfg: &mgrconfig.Config{
+					HTTP:  coverServer.Listener.Addr().String(),
+					Cover: true,
+				},
+			}
+
+			err := mgr.uploadCoverReport(context.Background())
+			// Close servers before reading handler-populated fields for happens-before synchronization.
+			coverServer.Close()
+			uploadServer.Close()
+
+			assert.Equal(t, "/cover", coverPath)
+			if test.wantError != "" {
+				require.EqualError(t, err, test.wantError)
+				assert.False(t, uploaded)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, uploadErr)
+			assert.True(t, uploaded)
+			assert.Equal(t, "/mgr-name.html", uploadedPath)
+			assert.Equal(t, test.body, uploadedBody)
+		})
+	}
+}
+
 func TestUploadCoverJSONLToGCS(t *testing.T) {
 	tests := []struct {
 		name string
 
+		inputStatus     int
 		inputJSONL      string
 		inputNameSuffix string
 
@@ -178,11 +259,20 @@ func TestUploadCoverJSONLToGCS(t *testing.T) {
 			wantGCSFileName: "test-bucket/test-namespace/mgr-name.jsonl",
 			wantError:       "callback: cover.ProgramCoverage: unexpected EOF",
 		},
+		{
+			name:        "http error",
+			inputStatus: http.StatusInternalServerError,
+			inputJSONL:  "failed to parse DWARF\n",
+			wantError:   "failed to GET /teststream&jsonl=1, httpStatus 500: failed to parse DWARF",
+		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if test.inputStatus != 0 {
+					w.WriteHeader(test.inputStatus)
+				}
 				w.Write([]byte(test.inputJSONL))
 			}))
 			defer httpServer.Close()
@@ -202,9 +292,13 @@ func TestUploadCoverJSONLToGCS(t *testing.T) {
 			gcsMock := gcsmocks.NewClient(t)
 			gotBytes := mockWriteCloser{}
 
-			gcsMock.On("FileWriter", test.wantGCSFileName, "", "").
-				Return(&gotBytes, nil).Once()
-			gcsMock.On("Close").Return(nil).Once()
+			wantClosedTimes := 0
+			if test.wantGCSFileName != "" {
+				gcsMock.On("FileWriter", test.wantGCSFileName, "", "").
+					Return(&gotBytes, nil).Once()
+				gcsMock.On("Close").Return(nil).Once()
+				wantClosedTimes = 1
+			}
 			if test.wantPublish {
 				gcsMock.On("Publish", test.wantGCSFileName).
 					Return(nil).Once()
@@ -228,11 +322,11 @@ func TestUploadCoverJSONLToGCS(t *testing.T) {
 					return nil
 				})
 			if test.wantError != "" {
-				assert.Equal(t, test.wantError, err.Error())
+				require.EqualError(t, err, test.wantError)
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
-			assert.Equal(t, 1, gotBytes.closedTimes)
+			assert.Equal(t, wantClosedTimes, gotBytes.closedTimes)
 			if test.wantCompressed {
 				gzReader, err := gzip.NewReader(&gotBytes.buf)
 				assert.NoError(t, err)
