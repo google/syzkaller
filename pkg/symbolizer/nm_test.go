@@ -4,7 +4,10 @@
 package symbolizer
 
 import (
+	"debug/elf"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestSymbols(t *testing.T) {
@@ -60,4 +63,63 @@ func symcmp(want, got Symbol) bool {
 		return false
 	}
 	return true
+}
+
+func TestCheckSymbolSections(t *testing.T) {
+	makeFile := func(symName, strName string, symFlags elf.SectionFlag, symSize, strSize uint64, link uint32) *elf.File {
+		symHdr := elf.SectionHeader{
+			Name:  symName,
+			Type:  elf.SHT_SYMTAB,
+			Flags: symFlags,
+			Size:  symSize,
+			Link:  link,
+		}
+		strHdr := elf.SectionHeader{
+			Name: strName,
+			Type: elf.SHT_STRTAB,
+			Size: strSize,
+		}
+		return &elf.File{
+			Sections: []*elf.Section{
+				{},
+				{SectionHeader: symHdr},
+				{SectionHeader: strHdr},
+			},
+		}
+	}
+	_, _, _, err := checkSymbolSections(makeFile(".symtab", ".strtab", 0, 1024, 1024, 2))
+	require.NoError(t, err)
+	_, _, _, err = checkSymbolSections(makeFile(".symtab", ".strtab", elf.SHF_COMPRESSED, 1024, 1024, 2))
+	require.Error(t, err)
+	_, _, _, err = checkSymbolSections(makeFile(".zdebug_symtab", ".strtab", 0, 1024, 1024, 2))
+	require.Error(t, err)
+	_, _, _, err = checkSymbolSections(makeFile(".symtab", ".zdebug_strtab", 0, 1024, 1024, 2))
+	require.Error(t, err)
+	_, _, _, err = checkSymbolSections(makeFile(".symtab", ".strtab", 0, maxSymbolSectionSize+1, 1024, 2))
+	require.Error(t, err)
+	_, _, _, err = checkSymbolSections(makeFile(".symtab", ".strtab", 0, 1024, maxSymbolSectionSize+1, 2))
+	require.Error(t, err)
+	// High-bit Link value must fail cleanly even on 32-bit platforms.
+	_, _, _, err = checkSymbolSections(makeFile(".symtab", ".strtab", 0, 1024, 1024, 0xffffffff))
+	require.Error(t, err)
+}
+
+func TestReadBoundedString(t *testing.T) {
+	strData := []byte("\x00hello\x00world\x00")
+	budget := int64(12)
+	s, err := readBoundedString(strData, 1, &budget)
+	require.NoError(t, err)
+	require.Equal(t, "hello", s)
+	s, err = readBoundedString(strData, 1, &budget)
+	require.NoError(t, err)
+	require.Equal(t, "hello", s)
+	// Budget is now exhausted; repeated offset must error instead of amplifying memory/CPU.
+	_, err = readBoundedString(strData, 1, &budget)
+	require.Error(t, err)
+
+	budget = 64
+	_, err = readBoundedString([]byte("unterminated"), 0, &budget)
+	require.Error(t, err)
+	_, err = readBoundedString(strData, 99, &budget)
+	require.Error(t, err)
 }
