@@ -43,10 +43,13 @@ func Setup(name string, cfg *mgrconfig.Config, debug bool) (*Kernel, error) {
 		return nil, fmt.Errorf("failed to create reporter for %q: %w", name, err)
 	}
 
-	// Executor process restarts between program executions to clear accumulated kernel/VM stat.
-	cfg.Experimental.ResetAccState = true
+	// ResetAccState
+	// No need to enable if cfg.Snapshot flag is set.
+	if !cfg.Snapshot {
+		cfg.Experimental.ResetAccState = true
+	}
 
-	kernel.serv, err = execbackend.New(&rpcserver.RemoteConfig{
+	rpcServ, err := execbackend.New(&rpcserver.RemoteConfig{
 		Config:  cfg,
 		Manager: kernel,
 		Stats:   kernel.servStats,
@@ -54,6 +57,16 @@ func Setup(name string, cfg *mgrconfig.Config, debug bool) (*Kernel, error) {
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create rpc server for %q: %w", name, err)
+	}
+
+	// In case cfg.Snapshot flag is set, use SnapshotBackend.
+	if cfg.Snapshot {
+		kernel.serv = execbackend.NewSnapshotBackend(rpcServ, execbackend.SnapshotConfig{
+			Config: cfg,
+			Stats:  kernel.servStats,
+		})
+	} else {
+		kernel.serv = rpcServ
 	}
 
 	vmPool, err := vm.Create(cfg, debug)
@@ -77,6 +90,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("%v", err)
 		}
+
 		kernel, err := Setup(kcfg.Name, kcfg, *flagDebug)
 		if err != nil {
 			log.Fatalf("failed to setup kcfg context for %s: %v", kcfg.Name, err)
@@ -95,6 +109,12 @@ func main() {
 	workdir := kernels[0].cfg.Workdir
 	sources := make(map[int]*queue.PlainQueue)
 	for idx, kernel := range kernels {
+		if kernel.cfg.Snapshot != kernels[0].cfg.Snapshot {
+			log.Logf(0,
+				"warning: mixed snapshot settings across configs (%s=%v, %s=%v); "+
+					"accumulated state may cause false mismatches",
+				kernels[0].cfg.Name, kernels[0].cfg.Snapshot, kernel.cfg.Name, kernel.cfg.Snapshot)
+		}
 		if kernel.cfg.Workdir != workdir {
 			log.Fatalf("all kernel configurations must have the same workdir, got %q and %q", workdir, kernel.cfg.Workdir)
 		}
