@@ -1,0 +1,31 @@
+#
+# requires: arch=amd64 vendor=intel nested -threaded
+#
+r0 = openat$kvm(0, &AUTO='/dev/kvm\x00', 0x0, 0x0)
+r1 = ioctl$KVM_CREATE_VM(r0, AUTO, 0x0)
+r2 = syz_kvm_setup_syzos_vm$x86(r1, &(0x7f0000c00000/0x400000)=nil)
+
+# Exercise optional-feature VMX host/guest PERF_GLOBAL_CTRL and CET state checks:
+# 0: VM_EXIT_LOAD_IA32_PERF_GLOBAL_CTRL with reserved bits in HOST_IA32_PERF_GLOBAL_CTRL
+# 1: HOST_CR4.CET set without HOST_CR0.WP
+# 2: VM_EXIT_LOAD_CET_STATE with non-canonical/reserved HOST_IA32_S_CET
+# 3: VM_EXIT_LOAD_CET_STATE with unaligned HOST_SSP
+# 4: VM_EXIT_LOAD_CET_STATE with non-canonical HOST_IA32_INT_SSP_TABLE_ADDR
+# 5: VM_ENTRY_LOAD_CET_STATE with non-canonical/reserved GUEST_IA32_S_CET
+# Exit codes depend on host VMX control support (0xe2e10007 vs 0xe2e10008/0xe2110021),
+# so only assert clean completion back in L1.
+#
+r3 = syz_kvm_add_vcpu$x86(r2, &AUTO={0x0, &AUTO=[@enable_nested={AUTO, AUTO, 0x0}, @nested_create_vm={AUTO, AUTO, 0x0}, @nested_load_code={AUTO, AUTO, {0x0, "f4"}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @control32=0x400c, 0x1000, 0x0, 0x0}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @host64=0x2c04, 0xffffffffffffffff, 0x0, 0x0}}, @nested_vmlaunch={AUTO, AUTO, 0x0}, @nested_create_vm={AUTO, AUTO, 0x0}, @nested_load_code={AUTO, AUTO, {0x0, "f4"}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @host_nat=0x6c04, 0x800000, 0x0, 0x0}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @host_nat=0x6c00, 0x0, 0x10000, 0x0}}, @nested_vmlaunch={AUTO, AUTO, 0x0}, @nested_create_vm={AUTO, AUTO, 0x0}, @nested_load_code={AUTO, AUTO, {0x0, "f4"}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @control32=0x400c, 0x10000000, 0x0, 0x0}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @host_nat=0x6c18, 0x8000000000000000, 0x0, 0x0}}, @nested_vmlaunch={AUTO, AUTO, 0x0}, @nested_create_vm={AUTO, AUTO, 0x0}, @nested_load_code={AUTO, AUTO, {0x0, "f4"}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @control32=0x400c, 0x10000000, 0x0, 0x0}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @host_nat=0x6c1a, 0x1, 0x0, 0x0}}, @nested_vmlaunch={AUTO, AUTO, 0x0}, @nested_create_vm={AUTO, AUTO, 0x0}, @nested_load_code={AUTO, AUTO, {0x0, "f4"}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @control32=0x400c, 0x10000000, 0x0, 0x0}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @host_nat=0x6c1c, 0x8000000000000000, 0x0, 0x0}}, @nested_vmlaunch={AUTO, AUTO, 0x0}, @nested_create_vm={AUTO, AUTO, 0x0}, @nested_load_code={AUTO, AUTO, {0x0, "f4"}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @control32=0x4012, 0x100000, 0x0, 0x0}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @guest_nat=0x6828, 0x8000000000000000, 0x0, 0x0}}, @nested_vmlaunch={AUTO, AUTO, 0x0}, @uexit={AUTO, AUTO, 0xcafe}], AUTO})
+r4 = ioctl$KVM_GET_VCPU_MMAP_SIZE(r0, AUTO)
+r5 = mmap$KVM_VCPU(&(0x7f0000009000/0x1000)=nil, r4, 0x3, 0x1, r3, 0x0)
+
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r3, r5, 0xcafe)
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r3, r5, 0xffffffffffffffff)

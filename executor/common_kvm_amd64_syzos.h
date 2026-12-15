@@ -2485,6 +2485,10 @@ GUEST_CODE static noinline void init_vmcs_host_state(void)
 	vmwrite(VMCS_HOST_IA32_SYSENTER_CS, rdmsr(X86_MSR_IA32_SYSENTER_CS));
 	vmwrite(VMCS_HOST_IA32_SYSENTER_ESP, rdmsr(X86_MSR_IA32_SYSENTER_ESP));
 	vmwrite(VMCS_HOST_IA32_SYSENTER_EIP, rdmsr(X86_MSR_IA32_SYSENTER_EIP));
+	// Zero optional CET host-state fields so stale values do not persist across VMCS reuse.
+	nested_vmwrite_zero_if_exists(VMCS_HOST_IA32_S_CET);
+	nested_vmwrite_zero_if_exists(VMCS_HOST_SSP);
+	nested_vmwrite_zero_if_exists(VMCS_HOST_IA32_INT_SSP_TABLE_ADDR);
 }
 
 #define COPY_VMCS_FIELD(GUEST_FIELD, HOST_FIELD) \
@@ -2551,6 +2555,10 @@ GUEST_CODE static noinline void init_vmcs_guest_state(uint64 cpu_id, uint64 vm_i
 	if (vmcs_field_exists(VMCS_GUEST_INTR_STATUS))
 		vmwrite(VMCS_GUEST_INTR_STATUS, 0);
 	vmwrite(VMCS_GUEST_PML_INDEX, 0);
+	// Zero optional CET guest-state fields so stale values do not persist across VMCS reuse.
+	nested_vmwrite_zero_if_exists(VMCS_GUEST_IA32_S_CET);
+	nested_vmwrite_zero_if_exists(VMCS_GUEST_SSP);
+	nested_vmwrite_zero_if_exists(VMCS_GUEST_IA32_INT_SSP_TABLE_ADDR);
 }
 
 GUEST_CODE static noinline void

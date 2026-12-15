@@ -503,6 +503,10 @@
 #define VMCS_HOST_IA32_SYSENTER_EIP 0x00006c12
 #define VMCS_HOST_RSP 0x00006c14
 #define VMCS_HOST_RIP 0x00006c16
+// Intel CET host-state VMCS fields (Intel SDM Vol. 3C, Appendix B).
+#define VMCS_HOST_IA32_S_CET 0x00006c18
+#define VMCS_HOST_SSP 0x00006c1a
+#define VMCS_HOST_IA32_INT_SSP_TABLE_ADDR 0x00006c1c
 
 // VMCS Guest State Fields.
 #define VMCS_GUEST_INTR_STATUS 0x00000810
@@ -566,6 +570,10 @@
 #define VMCS_GUEST_PENDING_DBG_EXCEPTIONS 0x00006822
 #define VMCS_GUEST_SYSENTER_ESP 0x00006824
 #define VMCS_GUEST_SYSENTER_EIP 0x00006826
+// Intel CET guest-state VMCS fields (Intel SDM Vol. 3C, Appendix B).
+#define VMCS_GUEST_IA32_S_CET 0x00006828
+#define VMCS_GUEST_SSP 0x0000682a
+#define VMCS_GUEST_IA32_INT_SSP_TABLE_ADDR 0x0000682c
 
 // VMCB (Virtual Machine Control Block) Field Offsets
 // (From AMD64 Programmer's Manual Vol 2, Appendix B)
