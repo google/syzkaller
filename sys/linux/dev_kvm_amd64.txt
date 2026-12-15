@@ -283,8 +283,8 @@ vmcs_field_encoding [
 	host32		int64[0x4c00:0x4c00]
 	control_nat	int64[0x6000:0x600e, 2]
 	ro_nat		int64[0x6400:0x640a, 2]
-	guest_nat	int64[0x6800:0x6826, 2]
-	host_nat	int64[0x6c00:0x6c16, 2]
+	guest_nat	int64[0x6800:0x682c, 2]
+	host_nat	int64[0x6c00:0x6c1c, 2]
 ]
 
 syzos_api_nested_intel_vmwrite_mask {
