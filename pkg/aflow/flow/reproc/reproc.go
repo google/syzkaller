@@ -24,12 +24,11 @@ import (
 	"github.com/google/syzkaller/prog"
 )
 
-type ReproCInputs struct {
-	AgentName      string
-	TargetOS       string
-	TargetArch     string
-	TargetVMArch   string `json:",omitempty"`
-	BugDescription string
+type commonInputs struct {
+	AgentName    string
+	TargetOS     string
+	TargetArch   string
+	TargetVMArch string `json:",omitempty"`
 
 	KernelRepo   string
 	KernelCommit string
@@ -40,6 +39,11 @@ type ReproCInputs struct {
 	VM        json.RawMessage
 	Syzkaller string
 	StraceBin string
+}
+
+type ReproCInputs struct {
+	commonInputs
+	BugDescription string
 
 	// Optional prior root cause analysis from another workflow on the same bug.
 	// If present, initial-researcher verifies and builds on it instead of analyzing from scratch.
@@ -391,9 +395,108 @@ func SaveReproCFunc(ctx *aflow.Context, args SaveReproCArgs) (SaveReproCResult, 
 
 var SaveReproC = aflow.NewFuncAction("save-repro-c", SaveReproCFunc)
 
-func init() {
+const maxReproCAttempts = 10
+
+type reproCPipelineOpts struct {
+	afterIndex      []aflow.Action
+	maxIterations   int
+	onMaxIterations aflow.Action
+}
+
+func reproCPipeline(opts reproCPipelineOpts) aflow.Action {
 	codeTools := common.CodeAccessToolsWithGit(false)
 	tools := aflow.Tools(codeTools, toolkit.ToolGetToolkit)
+	steps := []aflow.Action{
+		kernel.Checkout,
+		kernel.Build,
+		codesearcher.PrepareIndex,
+	}
+	steps = append(steps, opts.afterIndex...)
+	steps = append(steps,
+		&aflow.LLMAgent{
+			Name:                "initial-researcher",
+			Model:               aflow.CoreModel,
+			Outputs:             aflow.LLMOutputs[InitialResearchResult](),
+			MaxIterations:       100,
+			AllowPartialResults: true,
+			Instruction:         initialResearcherInstruction,
+			Prompt:              initialResearcherPrompt,
+			Tools:               tools,
+		},
+		&aflow.DoWhile{
+			MaxIterations:   opts.maxIterations,
+			While:           "ContinueSignal",
+			OnMaxIterations: opts.onMaxIterations,
+			Do: aflow.Pipeline(
+				&aflow.If{
+					Condition: "OracleFeedback",
+					Do: &aflow.LLMAgent{
+						Name:                "strategy-refiner",
+						Model:               aflow.CoreModel,
+						Reply:               "RefinedReproStrategy",
+						MaxIterations:       100,
+						AllowPartialResults: true,
+						Instruction:         refinerInstruction,
+						Prompt:              refinerPrompt,
+						Tools:               tools,
+					},
+				},
+				MergeStrategy,
+				&aflow.LLMAgent{
+					Name:  "repro-generator",
+					Model: aflow.CoreModel,
+					Outputs: aflow.ValidatedLLMOutputs[GeneratorResult, GeneratorValidationState](
+						validateGeneratorOutputs),
+					MaxIterations:       100,
+					AllowPartialResults: true,
+					Instruction:         generatorInstruction,
+					Prompt:              generatorPrompt,
+					Tools:               tools,
+				},
+				&aflow.DoWhile{
+					MaxIterations: 3,
+					While:         "CompilerError",
+					Do: aflow.Pipeline(
+						MergeReproC,
+						CompileCProg,
+						&aflow.If{
+							Condition: "CompilerError",
+							Do: &aflow.LLMAgent{
+								Name:          "repro-repairer",
+								Model:         aflow.CoreModel,
+								Reply:         "RepairedCandidateReproC",
+								MaxIterations: 50,
+								Instruction:   repairerInstruction,
+								Prompt:        repairerPrompt,
+								Tools:         tools,
+							},
+						},
+					),
+				},
+				crash.RunCRepro,
+				TruncateLog,
+				&aflow.LLMAgent{
+					Name:        "repro-oracle",
+					Model:       aflow.CoreModel,
+					Outputs:     aflow.ValidatedLLMOutputs[OracleResult, OracleValidationState](validateOracleOutputs),
+					Instruction: oracleInstruction,
+					Prompt:      oraclePrompt,
+					// The oracle only diagnoses an execution: it needs code access tools, but not the toolkit.
+					// Its verdict only steers the next attempt, so it reports a best-effort verdict
+					// instead of failing the whole workflow if it runs out of iterations.
+					Tools:               aflow.Tools(codeTools),
+					MaxIterations:       30,
+					AllowPartialResults: true,
+				},
+				LoopController,
+			),
+		},
+		SaveReproC,
+	)
+	return aflow.Pipeline(steps...)
+}
+
+func init() {
 	aflow.Register[ReproCInputs, ai.ReproCOutputs](
 		ai.WorkflowReproC,
 		"reproduce a kernel crash and generate a C reproducer",
@@ -402,89 +505,9 @@ func init() {
 				"NeedStrace":       true,
 				"ConsoleOnlyCrash": false,
 			},
-			Root: aflow.Pipeline(
-				kernel.Checkout,
-				kernel.Build,
-				codesearcher.PrepareIndex,
-				&aflow.LLMAgent{
-					Name:                "initial-researcher",
-					Model:               aflow.CoreModel,
-					Outputs:             aflow.LLMOutputs[InitialResearchResult](),
-					MaxIterations:       100,
-					AllowPartialResults: true,
-					Instruction:         initialResearcherInstruction,
-					Prompt:              initialResearcherPrompt,
-					Tools:               tools,
-				},
-				&aflow.DoWhile{
-					MaxIterations: 10,
-					While:         "ContinueSignal",
-					Do: aflow.Pipeline(
-						&aflow.If{
-							Condition: "OracleFeedback",
-							Do: &aflow.LLMAgent{
-								Name:                "strategy-refiner",
-								Model:               aflow.CoreModel,
-								Reply:               "RefinedReproStrategy",
-								MaxIterations:       100,
-								AllowPartialResults: true,
-								Instruction:         refinerInstruction,
-								Prompt:              refinerPrompt,
-								Tools:               tools,
-							},
-						},
-						MergeStrategy,
-						&aflow.LLMAgent{
-							Name:  "repro-generator",
-							Model: aflow.CoreModel,
-							Outputs: aflow.ValidatedLLMOutputs[GeneratorResult, GeneratorValidationState](
-								validateGeneratorOutputs),
-							MaxIterations:       100,
-							AllowPartialResults: true,
-							Instruction:         generatorInstruction,
-							Prompt:              generatorPrompt,
-							Tools:               tools,
-						},
-						&aflow.DoWhile{
-							MaxIterations: 3,
-							While:         "CompilerError",
-							Do: aflow.Pipeline(
-								MergeReproC,
-								CompileCProg,
-								&aflow.If{
-									Condition: "CompilerError",
-									Do: &aflow.LLMAgent{
-										Name:          "repro-repairer",
-										Model:         aflow.CoreModel,
-										Reply:         "RepairedCandidateReproC",
-										MaxIterations: 50,
-										Instruction:   repairerInstruction,
-										Prompt:        repairerPrompt,
-										Tools:         tools,
-									},
-								},
-							),
-						},
-						crash.RunCRepro,
-						TruncateLog,
-						&aflow.LLMAgent{
-							Name:        "repro-oracle",
-							Model:       aflow.CoreModel,
-							Outputs:     aflow.ValidatedLLMOutputs[OracleResult, OracleValidationState](validateOracleOutputs),
-							Instruction: oracleInstruction,
-							Prompt:      oraclePrompt,
-							// The oracle only diagnoses an execution: it needs code access tools, but not the toolkit.
-							// Its verdict only steers the next attempt, so it reports a best-effort verdict
-							// instead of failing the whole workflow if it runs out of iterations.
-							Tools:               aflow.Tools(codeTools),
-							MaxIterations:       30,
-							AllowPartialResults: true,
-						},
-						LoopController,
-					),
-				},
-				SaveReproC,
-			),
+			Root: reproCPipeline(reproCPipelineOpts{
+				maxIterations: maxReproCAttempts,
+			}),
 		},
 	)
 }
