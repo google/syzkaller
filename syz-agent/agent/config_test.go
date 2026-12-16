@@ -190,6 +190,7 @@ func TestConfigSafetyFilters(t *testing.T) {
 func TestTargetConfig(t *testing.T) {
 	amd64Qemu := &TargetConfig{TargetOS: "linux", TargetArch: "amd64", TargetVMArch: "amd64", Type: "qemu"}
 	amd64GCE := &TargetConfig{TargetOS: "linux", TargetArch: "amd64", TargetVMArch: "amd64", Type: "gce"}
+	arm64Qemu := &TargetConfig{TargetOS: "linux", TargetArch: "arm64", TargetVMArch: "arm64", Type: "qemu"}
 	arm64GCE := &TargetConfig{TargetOS: "linux", TargetArch: "arm64", TargetVMArch: "arm64", Type: "gce"}
 	armQemu := &TargetConfig{TargetOS: "linux", TargetArch: "arm", TargetVMArch: "arm", Type: "qemu"}
 	armCompat := &TargetConfig{TargetOS: "linux", TargetArch: "arm", TargetVMArch: "arm64", Type: "qemu"}
@@ -197,7 +198,8 @@ func TestTargetConfig(t *testing.T) {
 		Targets: map[string]*TargetConfig{
 			"linux/amd64-qemu":   amd64Qemu,
 			"linux/amd64-gce":    amd64GCE,
-			"linux/arm64":        arm64GCE,
+			"linux/arm64":        arm64Qemu,
+			"linux/arm64-gce":    arm64GCE,
 			"linux/arm":          armQemu,
 			"linux/arm64-compat": armCompat,
 		},
@@ -232,8 +234,33 @@ func TestTargetConfig(t *testing.T) {
 		assert.Same(t, amd64Qemu, got)
 	})
 
-	t.Run("unmatched VMType falls back to available target", func(t *testing.T) {
+	t.Run("arm64 explicit qemu", func(t *testing.T) {
 		got, err := cfg.targetConfig(map[string]any{
+			"TargetOS":   "linux",
+			"TargetArch": "arm64",
+			"VMType":     "qemu",
+		})
+		require.NoError(t, err)
+		assert.Same(t, arm64Qemu, got)
+	})
+
+	t.Run("arm64 explicit gce", func(t *testing.T) {
+		got, err := cfg.targetConfig(map[string]any{
+			"TargetOS":   "linux",
+			"TargetArch": "arm64",
+			"VMType":     "gce",
+		})
+		require.NoError(t, err)
+		assert.Same(t, arm64GCE, got)
+	})
+
+	t.Run("unmatched VMType falls back to available target", func(t *testing.T) {
+		singleCfg := &Config{
+			Targets: map[string]*TargetConfig{
+				"linux/arm64": arm64GCE,
+			},
+		}
+		got, err := singleCfg.targetConfig(map[string]any{
 			"TargetOS":   "linux",
 			"TargetArch": "arm64",
 			"VMType":     "qemu",
