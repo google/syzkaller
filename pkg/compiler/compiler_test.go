@@ -403,3 +403,46 @@ recursive {
 		}
 	}
 }
+
+func TestSquashableVma(t *testing.T) {
+	t.Parallel()
+	// Structs/unions containing a vma/vma64 must not be marked as squashable.
+	const input = `
+foo(a ptr[in, varlen_vma], b ptr[in, cond_vma_parent])
+
+varlen_vma {
+	addr	vma64
+	data	array[int8]
+}
+
+cond_vma_parent {
+	typ	int32
+	u	cond_vma_union
+}
+
+cond_vma_union [
+	a	cond_vma_branch	(if[value[cond_vma_parent:typ] == 1])
+	pad	array[const[0, int8], 16]
+]
+
+cond_vma_branch {
+	hva	vma64
+} [size[16]]
+`
+	eh := func(pos ast.Pos, msg string) {
+		t.Errorf("%v: %v", pos, msg)
+	}
+	desc := ast.Parse([]byte(input), "input", eh)
+	if desc == nil {
+		t.Fatal("failed to parse")
+	}
+	p := Compile(desc, map[string]uint64{"SYS_foo": 1}, targets.List[targets.TestOS][targets.TestArch64], eh)
+	if p == nil {
+		t.Fatal("failed to compile")
+	}
+	for _, typ := range p.Types {
+		if ptr, ok := typ.(*prog.PtrType); ok && ptr.SquashableElem {
+			t.Fatalf("got squashable ptr with vma: %v", ptr)
+		}
+	}
+}
