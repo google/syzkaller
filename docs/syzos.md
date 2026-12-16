@@ -122,6 +122,7 @@ The following primitives control the nested guest's existence and execution flow
 * **`SYZOS_API_NESTED_LOAD_CODE`:** Injects a sequence of instructions into the L2 guest's memory, defining what code the nested machine will execute.
 * **`SYZOS_API_NESTED_VMLAUNCH`:** Performs the initial VM Entry, transferring control to the L2 guest.
 * **`SYZOS_API_NESTED_VMRESUME`:** Resumes execution of the L2 guest after it has exited back to L1.
+* **`SYZOS_API_NESTED_AMD_VMRUN_PAGING32`:** On AMD SVM, temporarily switches L1 into 32-bit non-PAE or 32-bit PAE paging mode and runs `VMRUN` with matching 32-bit/PAE L2 NPT tables (including optional hugepages and GMET) before restoring 64-bit L1 state.
 
 ##### State Mutation (Architecture Specific)
 To stress the host's handling of invalid or edge-case states, SYZOS allows direct mutation of the hardware control structures. This is done by applying the "set/unset/flip" mask logic: `new_val = ((old_val & ~unset_mask) | set_mask) ^ flip_mask`.

@@ -65,6 +65,9 @@
 #define X86_SYZOS_ADDR_USER_CODE 0x50000
 // Location of the SYZOS guest code. Name shared with ARM64 SYZOS.
 #define SYZOS_ADDR_EXECUTOR_CODE 0x70000
+// 16 pages (64 KiB) gives ample headroom for -O0 test executor and C reproducer builds
+// (0x70000..0x7ffff, well below X86_SYZOS_ADDR_GLOBALS at 0x17F000).
+#define X86_SYZOS_EXECUTOR_CODE_PAGES 16
 #define X86_SYZOS_ADDR_SCRATCH_CODE 0x58000
 // L1 stacks, one page per vCPU (KVM_MAX_VCPU pages). Each vCPU starts with RSP 0x80 bytes below
 // the top of its page.
@@ -99,6 +102,10 @@
 #define X86_SYZOS_L1_VCPU_OFFSET_VAPIC_PAGES 0x32000
 #define X86_SYZOS_L1_VCPU_OFFSET_PI_DESC_PAGES 0x36000
 #define X86_SYZOS_L1_VCPU_OFFSET_APIC_ACCESS_PAGE 0x3a000
+// Reusable per-L1-vCPU pages for 32-bit/PAE L2 NPT tables (root + up to 4 PD/PT pages,
+// covering all 4 paging modes without allocating from UNUSED).
+#define X86_SYZOS_L1_VCPU_OFFSET_NPT32_PAGES 0x3b000
+#define X86_SYZOS_NPT32_PAGES_PER_VCPU 5
 
 // Global state page (Allocator offsets, etc).
 #define X86_SYZOS_ADDR_GLOBALS 0x17F000
@@ -107,6 +114,15 @@
 // Located above L2 VCPU regions.
 #define X86_SYZOS_ADDR_PT_POOL 0x180000
 #define X86_SYZOS_PT_POOL_SIZE 64
+// Top 3 pages of PT_POOL are reserved for static L1 32-bit/PAE paging tables (outside UNUSED).
+#define X86_SYZOS_ADDR_L1_PD32 \
+	(X86_SYZOS_ADDR_PT_POOL + (X86_SYZOS_PT_POOL_SIZE - 3) * KVM_PAGE_SIZE)
+#define X86_SYZOS_ADDR_L1_PAE_PDPT \
+	(X86_SYZOS_ADDR_PT_POOL + (X86_SYZOS_PT_POOL_SIZE - 2) * KVM_PAGE_SIZE)
+#define X86_SYZOS_ADDR_L1_PAE_PD \
+	(X86_SYZOS_ADDR_PT_POOL + (X86_SYZOS_PT_POOL_SIZE - 1) * KVM_PAGE_SIZE)
+#define X86_SYZOS_L1_32BIT_MAP_LIMIT (32ULL << 20)
+#define X86_SYZOS_L2_UNUSED_PAGES 16
 
 // Layout of a single L2 VM's data block.
 
@@ -204,14 +220,20 @@
 	(X86_SYZOS_PER_VCPU_REGIONS_BASE + (cpu) * X86_SYZOS_L1_VCPU_REGION_SIZE + \
 	 X86_SYZOS_L1_VCPU_OFFSET_APIC_ACCESS_PAGE)
 
+#define X86_SYZOS_ADDR_NPT32_PAGES(cpu)                                            \
+	(X86_SYZOS_PER_VCPU_REGIONS_BASE + (cpu) * X86_SYZOS_L1_VCPU_REGION_SIZE + \
+	 X86_SYZOS_L1_VCPU_OFFSET_NPT32_PAGES)
+
 #define X86_SYZOS_ADDR_VM_ARCH_SPECIFIC(cpu)                                       \
 	(X86_SYZOS_PER_VCPU_REGIONS_BASE + (cpu) * X86_SYZOS_L1_VCPU_REGION_SIZE + \
 	 X86_SYZOS_L1_VCPU_OFFSET_VM_ARCH_SPECIFIC)
 
-// SYZOS segment selectors
+// SYZOS segment selectors (TSS64 occupies two 8-byte GDT entries: 0x18 and 0x20).
 #define X86_SYZOS_SEL_CODE 0x8
 #define X86_SYZOS_SEL_DATA 0x10
 #define X86_SYZOS_SEL_TSS64 0x18
+#define X86_SYZOS_SEL_CODE32 0x28
+#define X86_SYZOS_GDT_ENTRIES 6
 
 #define X86_CR0_PE 1ULL
 #define X86_CR0_MP (1ULL << 1)
@@ -245,6 +267,7 @@
 #define X86_CR4_SMEP (1ULL << 20)
 #define X86_CR4_SMAP (1ULL << 21)
 #define X86_CR4_PKE (1ULL << 22)
+#define X86_CR4_CET (1ULL << 23)
 
 #define X86_EFER_SCE 1ULL
 #define X86_EFER_LME (1ULL << 8)
@@ -617,12 +640,16 @@
 #define VMCB_INT_CTL_V_GIF_ENABLE (1U << 25)
 #define VMCB_INT_CTL_V_NMI_ENABLE (1U << 26)
 
-// NP_ENABLE is actually 1 byte, but the 7 following bytes are reserved, so it's okay
+// VMCB 64-bit nested_ctl / misc_ctl bitmap (AMD APM Vol. 2 Appendix B, Linux asm/svm.h):
+// bit 0 = NP_ENABLE, bit 1 = SEV, bit 2 = SEV_ES, bit 3 = GMET.
 #define VMCB_CTRL_NP_ENABLE 0x090
 #define VMCB_CTRL_NPT_ENABLE_BIT 0
+#define VMCB_CTRL_GMET_ENABLE_BIT 3
 
 #define VMCB_CTRL_EVENT_INJ 0x0a8
 #define VMCB_CTRL_N_CR3 0x0b0
+#define VMCB_CTRL_CLEAN 0x0c0
+#define VMCB_CLEAN_NP (1U << 4)
 // The RIP of the instruction following the intercepted one (if the CPU supports NRIPS).
 #define VMCB_CTRL_NEXT_RIP 0x0c8
 
@@ -720,6 +747,7 @@
 #define SZ_4K 0x00001000
 #define SZ_64K 0x00010000
 #define SZ_2M 0x00200000ULL
+#define SZ_4M 0x00400000ULL
 #define GENMASK_ULL(h, l)                   \
 	(((~0ULL) - (1ULL << (l)) + 1ULL) & \
 	 (~0ULL >> (63 - (h))))
