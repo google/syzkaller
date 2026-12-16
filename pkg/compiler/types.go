@@ -245,9 +245,10 @@ func isSquashableElem(elem prog.Type, dir prog.Dir) bool {
 			if typ.Varlen() && len(typ.Fields) > 5 {
 				complex = true
 			}
-		case *prog.PtrType:
-			// Squashing of pointers is not supported b/c if we do it
-			// we will pass random garbage as pointers.
+		case *prog.PtrType, *prog.VmaType:
+			// Squashing of pointers and VMAs is not supported b/c if we do it
+			// we will pass random garbage as pointers/addresses (and squashPtrImpl
+			// does not support PointerArg).
 			unsupported = true
 		case *prog.BufferType:
 			switch typ.Kind {
