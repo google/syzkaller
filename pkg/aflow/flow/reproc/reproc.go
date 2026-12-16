@@ -399,7 +399,8 @@ func init() {
 		"reproduce a kernel crash and generate a C reproducer",
 		&aflow.Flow{
 			Consts: map[string]any{
-				"NeedStrace": true,
+				"NeedStrace":       true,
+				"ConsoleOnlyCrash": false,
 			},
 			Root: aflow.Pipeline(
 				kernel.Checkout,
