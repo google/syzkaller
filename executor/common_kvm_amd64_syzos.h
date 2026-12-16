@@ -61,6 +61,7 @@ typedef enum {
 	SYZOS_API_NESTED_AMD_VIRT_INTR = 388,
 	SYZOS_API_RD_CRN = 389,
 	SYZOS_API_RD_DRN = 390,
+	SYZOS_API_NESTED_AMD_VMRUN_PAGING32 = 391,
 	SYZOS_API_STOP, // Must be the last one
 } syzos_api_id;
 
@@ -107,6 +108,21 @@ typedef enum {
 } nested_amd_vintr_flags;
 
 typedef enum {
+	NESTED_AMD_NPT_MODE_32BIT_4K = 0,
+	NESTED_AMD_NPT_MODE_32BIT_4M = 1,
+	NESTED_AMD_NPT_MODE_PAE_4K = 2,
+	NESTED_AMD_NPT_MODE_PAE_2M = 3,
+} nested_amd_npt_paging_mode;
+
+typedef enum {
+	NESTED_AMD_NPT32_CR0_WP = 1 << 0,
+	NESTED_AMD_NPT32_GMET = 1 << 1,
+	NESTED_AMD_NPT32_EFER_NXE = 1 << 2,
+	NESTED_AMD_NPT32_RO_SCRATCH = 1 << 3,
+	NESTED_AMD_NPT32_MAP_EXIT = 1 << 4,
+} nested_amd_npt32_flags;
+
+typedef enum {
 	NESTED_INTEL_INJECT_VALID = 1 << 0,
 	NESTED_INTEL_INJECT_ERRCODE = 1 << 1,
 	NESTED_INTEL_INJECT_TRAP_EXC = 1 << 2,
@@ -119,9 +135,13 @@ typedef enum {
 // Architectural CPUID, APIC, RFLAGS, and VMCS/VMCB event-injection constants.
 #define X86_CPUID_1_ECX_VMX (1U << 5)
 #define X86_CPUID_1_ECX_X2APIC (1U << 21)
+#define X86_CPUID_EXT_MAX_LEAF 0x80000000U
+#define X86_CPUID_EXT_FEATURES_LEAF 0x80000001U
 #define X86_CPUID_EXT_SVM (1U << 2)
-#define X86_CPUID_SVM_FEATURES 0x8000000a
+#define X86_CPUID_EXT_EDX_NX (1U << 20)
+#define X86_CPUID_SVM_FEATURES 0x8000000aU
 #define X86_CPUID_SVM_EDX_VGIF (1U << 16)
+#define X86_CPUID_SVM_EDX_GMET (1U << 17)
 #define X86_CPUID_SVM_EDX_VNMI (1U << 25)
 #define X86_APIC_SVR_SW_ENABLE (1ULL << 8)
 #define X86_APIC_SVR_SPURIOUS_VEC 0xffULL
@@ -485,7 +505,23 @@ struct syzos_globals {
 	// 1-based VM index (vm_id + 1) currently active in hv_vp_assist_page, or 0 if none.
 	uint8 active_evmcs_vm[KVM_MAX_VCPU];
 	uint8 has_irqchip;
+	uint8 vm_created[KVM_MAX_VCPU][KVM_MAX_L2_VMS];
+	uint32 svm_features_edx;
+	uint8 svm_features_valid;
+	uint8 l1_paging32_init;
+	uint8 npt32_valid[KVM_MAX_VCPU];
+	uint8 npt32_vm_id[KVM_MAX_VCPU];
+	uint8 npt32_mode[KVM_MAX_VCPU];
+	uint64 npt32_flags[KVM_MAX_VCPU];
 };
+
+#ifdef __cplusplus
+#define SYZOS_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define SYZOS_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+
+SYZOS_STATIC_ASSERT(sizeof(struct syzos_globals) <= KVM_PAGE_SIZE, "syzos_globals must fit in one page");
 
 #ifdef __cplusplus
 extern "C" {
@@ -554,6 +590,7 @@ GUEST_CODE static void guest_handle_nested_amd_set_intercept(struct api_call_4* 
 GUEST_CODE static void guest_handle_nested_amd_vmload(struct api_call_1* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_amd_vmsave(struct api_call_1* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_amd_virt_intr(struct api_call_5* cmd, uint64 cpu_id);
+GUEST_CODE static void guest_handle_nested_amd_vmrun_paging32(struct api_call_3* cmd, uint64 cpu_id);
 
 typedef enum {
 	UEXIT_END = (uint64)-1,
@@ -833,6 +870,9 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_RD_DRN) {
 			// Read a debug register.
 			guest_handle_rd_drn((struct api_call_1*)cmd);
+		} else if (call == SYZOS_API_NESTED_AMD_VMRUN_PAGING32) {
+			// Run VMRUN from 32-bit non-PAE or PAE L1 paging mode with 32-bit/PAE NPT.
+			guest_handle_nested_amd_vmrun_paging32((struct api_call_3*)cmd, cpu);
 		}
 		addr += cmd->size;
 		size -= cmd->size;
@@ -874,7 +914,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	    (call == SYZOS_API_NESTED_AMD_INVLPGA))
 		return sizeof(struct api_call_2);
 	if ((call == SYZOS_API_OUT_DX) || (call == SYZOS_API_NESTED_SET_STATE_PAGES) ||
-	    (call == SYZOS_API_NESTED_INTEL_INVVPID) || (call == SYZOS_API_NESTED_INTEL_EPTP_LIST_SET))
+	    (call == SYZOS_API_NESTED_INTEL_INVVPID) || (call == SYZOS_API_NESTED_INTEL_EPTP_LIST_SET) ||
+	    (call == SYZOS_API_NESTED_AMD_VMRUN_PAGING32))
 		return sizeof(struct api_call_3);
 	if ((call == SYZOS_API_NESTED_INTEL_MSR_LIST_ADD) ||
 	    (call == SYZOS_API_NESTED_INTEL_POST_INTR) ||
@@ -1997,6 +2038,34 @@ GUEST_CODE static uint64 l2_alloc_globals_page()
 	return page;
 }
 
+GUEST_CODE static bool l2_region_backing_pa(uint64 cpu_id, uint64 vm_id, uint64 gpa,
+					    uint64 reg_gpa, int page_idx, uint64 l2_globals_pa,
+					    uint64* out_pa)
+{
+	if (reg_gpa == X86_SYZOS_ADDR_USER_CODE && (uint64)page_idx == cpu_id) {
+		// Map the user code page of this vCPU to the VM's dedicated code buffer.
+		// L2 SYZOS runs with the same vCPU index as L1 (see nested_load_syzos),
+		// so this is where it looks for its program.
+		*out_pa = X86_SYZOS_ADDR_VM_CODE(cpu_id, vm_id);
+		return true;
+	}
+	if (reg_gpa == X86_SYZOS_ADDR_GLOBALS) {
+		// L2 gets its own globals page so it does not overwrite L1's globals.
+		*out_pa = l2_globals_pa;
+		return true;
+	}
+	if (reg_gpa == X86_SYZOS_ADDR_STACK_BOTTOM) {
+		// Map only stack page 0 to the VM's dedicated stack buffer so L1 vCPU stacks
+		// remain isolated from L2.
+		if (page_idx != 0)
+			return false;
+		*out_pa = X86_SYZOS_ADDR_VM_STACK(cpu_id, vm_id);
+		return true;
+	}
+	*out_pa = gpa;
+	return true;
+}
+
 GUEST_CODE static noinline void setup_l2_page_tables(cpu_vendor_id vendor, uint64 cpu_id, uint64 vm_id)
 {
 	// Intel EPT: set Read, Write, Execute.
@@ -2008,9 +2077,15 @@ GUEST_CODE static noinline void setup_l2_page_tables(cpu_vendor_id vendor, uint6
 	if (vendor == CPU_VENDOR_INTEL)
 		flags |= EPT_MEMTYPE_WB;
 
+	uint64 l2_globals_pa = l2_alloc_globals_page();
+
 	// Replicate L1 memory layout from boot args.
 	volatile struct syzos_boot_args* args = (volatile struct syzos_boot_args*)X86_SYZOS_ADDR_BOOT_ARGS;
-	for (uint32 i = 0; i < args->region_count; i++) {
+	uint32 region_count = args->region_count;
+	const uint32 max_regions = (KVM_PAGE_SIZE - sizeof(struct syzos_boot_args)) / sizeof(struct mem_region);
+	if (region_count > max_regions)
+		region_count = max_regions;
+	for (uint32 i = 0; i < region_count; i++) {
 		struct mem_region r;
 		r.gpa = args->regions[i].gpa;
 		r.pages = args->regions[i].pages;
@@ -2022,35 +2097,15 @@ GUEST_CODE static noinline void setup_l2_page_tables(cpu_vendor_id vendor, uint6
 		if (r.flags & MEM_REGION_FLAG_NO_HOST_MEM)
 			continue;
 
-		// Map the initial 16 pages of the unused region for L2 allocator overhead.
+		// Map the initial X86_SYZOS_L2_UNUSED_PAGES of UNUSED for L2 scratch/allocator overhead.
 		if (r.flags & MEM_REGION_FLAG_REMAINING)
-			r.pages = 16;
+			r.pages = X86_SYZOS_L2_UNUSED_PAGES;
 
 		for (int p = 0; p < r.pages; p++) {
-			uint64 gpa = r.gpa + (p * KVM_PAGE_SIZE);
-			uint64 backing;
-
-			if (r.gpa == X86_SYZOS_ADDR_USER_CODE && (uint64)p == cpu_id) {
-				// Map the user code page of this vCPU to the VM's dedicated code buffer.
-				// L2 SYZOS runs with the same vCPU index as L1 (see nested_load_syzos),
-				// so this is where it looks for its program.
-				backing = X86_SYZOS_ADDR_VM_CODE(cpu_id, vm_id);
-			} else if (r.gpa == X86_SYZOS_ADDR_GLOBALS) {
-				// L2 gets its own globals page: an L2 SYZOS has its own program size,
-				// and must not overwrite the globals of L1.
-				backing = l2_alloc_globals_page();
-			} else if (r.gpa == X86_SYZOS_ADDR_STACK_BOTTOM) {
-				// Map the first stack page to the VM's dedicated stack buffer. L2 runs on a single
-				// vCPU, so it does not need the other pages, and they must not be identity-mapped
-				// to the stacks of L1 vCPUs.
-				if (p != 0)
-					continue;
-				backing = X86_SYZOS_ADDR_VM_STACK(cpu_id, vm_id);
-			} else {
-				// Identity map all other regions to prevent L1 OOM exhaustion.
-				// The L2 guest is transient and does not need duplicates of L1's GDT/IDT/TSS/Heap.
-				backing = gpa;
-			}
+			uint64 gpa = r.gpa + ((uint64)p * KVM_PAGE_SIZE);
+			uint64 backing = 0;
+			if (!l2_region_backing_pa(cpu_id, vm_id, gpa, r.gpa, p, l2_globals_pa, &backing))
+				continue;
 			l2_map_page(vendor, cpu_id, vm_id, gpa, backing, flags, false);
 		}
 	}
@@ -2411,6 +2466,29 @@ GUEST_CODE static void advance_l2_rip_amd(uint64 basic_reason, uint64 cpu_id, ui
 	vmcb_write64(vmcb_addr, VMCB_GUEST_RIP, rip);
 }
 
+GUEST_CODE static void amd_report_vmexit(uint64 cpu_id, uint64 vm_id, uint64 exit_reason, uint64 l2_rax)
+{
+	volatile uint64 basic_reason = exit_reason & 0xFFFF;
+
+	// Handle NPT Fault (Nested UEXIT).
+	if (basic_reason == VMEXIT_NPF) {
+		uint64 vmcb_addr = X86_SYZOS_ADDR_VMCS_VMCB(cpu_id, vm_id);
+		// EXITINFO2 contains the faulting GPA.
+		uint64 fault_gpa = vmcb_read64((volatile uint8*)vmcb_addr, VMCB_EXITINFO2);
+		if ((fault_gpa & ~0xFFFULL) == X86_SYZOS_ADDR_EXIT) {
+			handle_nested_uexit(l2_rax);
+			// Advance L2 RIP past the 3-byte `movq %rax, (%rdx)` in guest_uexit().
+			uint64 rip = vmcb_read64((volatile uint8*)vmcb_addr, VMCB_GUEST_RIP);
+			vmcb_write64(vmcb_addr, VMCB_GUEST_RIP, rip + 3);
+			return;
+		}
+	}
+
+	syz_nested_exit_reason mapped_reason = map_amd_exit_reason(basic_reason);
+	guest_uexit_l2(exit_reason, mapped_reason, CPU_VENDOR_AMD);
+	advance_l2_rip_amd(basic_reason, cpu_id, vm_id);
+}
+
 // Called from inline asm; see the forward declaration above for why this is non-static.
 __attribute__((used)) GUEST_CODE void
 // NOLINTNEXTLINE(misc-definitions-in-headers)
@@ -2427,26 +2505,7 @@ nested_vm_exit_handler_amd(uint64 exit_reason, struct l2_guest_regs* regs)
 	// Persist L2 registers.
 	guest_memcpy((void*)&globals->l2_ctx[cpu_id][vm_id], regs, sizeof(struct l2_guest_regs));
 
-	volatile uint64 basic_reason = exit_reason & 0xFFFF;
-
-	// Handle NPT Fault (Nested UEXIT).
-	if (basic_reason == VMEXIT_NPF) {
-		uint64 vmcb_addr = X86_SYZOS_ADDR_VMCS_VMCB(cpu_id, vm_id);
-		// EXITINFO2 contains the faulting GPA.
-		uint64 fault_gpa = vmcb_read64((volatile uint8*)vmcb_addr, VMCB_EXITINFO2);
-		if ((fault_gpa & ~0xFFF) == X86_SYZOS_ADDR_EXIT) {
-			// RAX is in the saved L2 regs.
-			handle_nested_uexit(regs->rax);
-			// Advance L2 RIP by 3 bytes.
-			uint64 rip = vmcb_read64((volatile uint8*)vmcb_addr, VMCB_GUEST_RIP);
-			vmcb_write64(vmcb_addr, VMCB_GUEST_RIP, rip + 3);
-			return;
-		}
-	}
-
-	syz_nested_exit_reason mapped_reason = map_amd_exit_reason(basic_reason);
-	guest_uexit_l2(exit_reason, mapped_reason, CPU_VENDOR_AMD);
-	advance_l2_rip_amd(basic_reason, cpu_id, vm_id);
+	amd_report_vmexit(cpu_id, vm_id, exit_reason, regs->rax);
 }
 
 GUEST_CODE static noinline void init_vmcs_host_state(void)
@@ -2596,6 +2655,7 @@ nested_create_vm_intel(struct api_call_1* cmd, uint64 cpu_id)
 	init_vmcs_control_fields(cpu_id, vm_id);
 	init_vmcs_host_state();
 	init_vmcs_guest_state(cpu_id, vm_id);
+	globals->vm_created[cpu_id][vm_id] = 1;
 }
 
 // Helper for setting up a segment in the VMCB
@@ -2689,6 +2749,9 @@ nested_create_vm_amd(struct api_call_1* cmd, uint64 cpu_id)
 
 	// Initialize VMCB Control and Guest State
 	init_vmcb_guest_state(cpu_id, vm_id);
+	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
+	globals->vm_created[cpu_id][vm_id] = 1;
+	globals->npt32_valid[cpu_id] = 0;
 }
 
 GUEST_CODE static noinline void
@@ -3889,6 +3952,20 @@ guest_handle_nested_amd_vmsave(struct api_call_1* cmd, uint64 cpu_id)
 	asm volatile("vmsave %%rax" ::"a"(vmcb_pa) : "memory");
 }
 
+// Return cached CPUID.8000000A:EDX AMD SVM feature flags (VGIF, GMET, VNMI).
+GUEST_CODE static uint32 amd_svm_features_edx()
+{
+	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
+	if (!globals->svm_features_valid) {
+		uint32 edx = 0;
+		if (cpuid_eax(X86_CPUID_EXT_MAX_LEAF) >= X86_CPUID_SVM_FEATURES)
+			edx = cpuid_edx(X86_CPUID_SVM_FEATURES);
+		globals->svm_features_edx = edx;
+		globals->svm_features_valid = 1;
+	}
+	return globals->svm_features_edx;
+}
+
 // Configure AMD SVM nested virtual interrupt controls (V_IRQ, V_INTR_MASKING,
 // vGIF, vNMI) in VMCB12 and optionally trigger an L1 x2APIC self-IPI or
 // self-NMI with RFLAGS.IF=0 so KVM evaluates svm_check_nested_events() on VMRUN.
@@ -3906,10 +3983,7 @@ guest_handle_nested_amd_virt_intr(struct api_call_5* cmd, uint64 cpu_id)
 	uint32 v_prio = (uint32)((cmd->args[3] & 0xf) << VMCB_INT_CTL_V_INTR_PRIO_SHIFT);
 	uint64 flags = cmd->args[4];
 
-	// CPUID.8000000A:EDX advertises SVM features (bit 16 = VGIF, bit 25 = VNMI).
-	uint32 svm_edx = 0;
-	if (cpuid_eax(0x80000000) >= X86_CPUID_SVM_FEATURES)
-		svm_edx = cpuid_edx(X86_CPUID_SVM_FEATURES);
+	uint32 svm_edx = amd_svm_features_edx();
 
 	uint64 vmcb_addr = X86_SYZOS_ADDR_VMCS_VMCB(cpu_id, vm_id);
 	uint32 int_ctl = vmcb_read32(vmcb_addr, VMCB_CTRL_INT_CTL);
@@ -3954,6 +4028,532 @@ guest_handle_nested_amd_virt_intr(struct api_call_5* cmd, uint64 cpu_id)
 
 	guest_send_l1_x2apic_event((flags & NESTED_AMD_VINTR_SEND_SELF_IPI) != 0, vector,
 				   (flags & NESTED_AMD_VINTR_SEND_SELF_NMI) != 0);
+}
+
+#define L2_PA32_MASK 0xfffff000U
+
+#if (X86_SYZOS_ADDR_UNUSED & (SZ_4M - 1)) != 0
+#error "X86_SYZOS_ADDR_UNUSED must be 4 MiB aligned for 32-bit PSE NPT"
+#endif
+#if X86_SYZOS_ADDR_UNUSED + KVM_GUEST_MEM_SIZE > X86_SYZOS_L1_32BIT_MAP_LIMIT || \
+    X86_SYZOS_L1_32BIT_MAP_LIMIT > (1ULL << 30)
+#error "X86_SYZOS_L1_32BIT_MAP_LIMIT must cover guest RAM and stay below 1 GiB"
+#endif
+#if X86_SYZOS_L1_VCPU_OFFSET_NPT32_PAGES + X86_SYZOS_NPT32_PAGES_PER_VCPU * KVM_PAGE_SIZE > \
+    X86_SYZOS_L1_VCPU_REGION_SIZE
+#error "Per-vCPU NPT32 page pool exceeds X86_SYZOS_L1_VCPU_REGION_SIZE"
+#endif
+#if SYZOS_ADDR_EXECUTOR_CODE + X86_SYZOS_EXECUTOR_CODE_PAGES * KVM_PAGE_SIZE > X86_SYZOS_ADDR_GLOBALS
+#error "SYZOS_ADDR_EXECUTOR_CODE overlaps X86_SYZOS_ADDR_GLOBALS"
+#endif
+
+struct amd_npt32_ctx {
+	uint64 saved_rsp;
+	uint64 saved_cr3;
+	uint64 saved_cr4;
+	uint64 saved_cr0;
+	uint64 saved_efer;
+	uint64 ret64_rip;
+	uint64 l2_regs;
+	uint32 l1_cr3_32;
+	uint32 new_cr0;
+	uint32 new_cr4;
+	uint32 new_efer_lo;
+	uint32 vmcb_gpa;
+};
+
+struct npt32_page_pool {
+	uint64 next_page;
+	uint64 end_page;
+};
+
+GUEST_CODE static uint64 npt32_pool_alloc(struct npt32_page_pool* pool)
+{
+	if (pool->next_page >= pool->end_page)
+		return 0;
+	uint64 page = pool->next_page;
+	pool->next_page += KVM_PAGE_SIZE;
+	guest_memset((void*)page, 0, KVM_PAGE_SIZE);
+	return page;
+}
+
+GUEST_CODE static void amd_npt32_map_nonpae_4k(struct npt32_page_pool* pool, volatile uint32* pd,
+					       uint64 gpa, uint64 pa, uint32 flags)
+{
+	if (gpa >= (1ULL << 32) || pa >= (1ULL << 32))
+		return;
+	uint64 pde_idx = (gpa >> 22) & 0x3FFULL;
+	uint64 pte_idx = (gpa >> 12) & 0x3FFULL;
+	uint32 pde = pd[pde_idx];
+	if ((pde & X86_PDE32_PRESENT) == 0) {
+		uint64 pt_page = npt32_pool_alloc(pool);
+		if (!pt_page || pt_page >= (1ULL << 32))
+			return;
+		pde = (uint32)pt_page | X86_PDE32_PRESENT | X86_PDE32_RW | X86_PDE32_USER;
+		pd[pde_idx] = pde;
+	}
+	if (pde & X86_PDE32_PS)
+		return;
+	volatile uint32* pt = (volatile uint32*)(uint64)(pde & L2_PA32_MASK);
+	pt[pte_idx] = ((uint32)pa & L2_PA32_MASK) | flags;
+}
+
+GUEST_CODE static void amd_npt32_map_pae_4k(struct npt32_page_pool* pool, volatile uint64* pd,
+					    uint64 gpa, uint64 pa, uint64 flags)
+{
+	if (gpa >= (1ULL << 30))
+		return;
+	uint64 pde_idx = (gpa >> 21) & 0x1FFULL;
+	uint64 pte_idx = (gpa >> 12) & 0x1FFULL;
+	uint64 pde = pd[pde_idx];
+	if ((pde & X86_PDE64_PRESENT) == 0) {
+		uint64 pt_page = npt32_pool_alloc(pool);
+		if (!pt_page)
+			return;
+		pde = pt_page | X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_USER;
+		pd[pde_idx] = pde;
+	}
+	if (pde & X86_PDE64_PS)
+		return;
+	volatile uint64* pt = (volatile uint64*)(pde & L2_PA_MASK);
+	pt[pte_idx] = (pa & L2_PA_MASK) | flags;
+}
+
+// Lazily populate the static L1 32-bit non-PAE and PAE identity tables in the top 3 pages of
+// X86_SYZOS_ADDR_PT_POOL (outside UNUSED) once per VM, mapping [0, X86_SYZOS_L1_32BIT_MAP_LIMIT).
+GUEST_CODE static noinline uint64 setup_l1_paging32_tables(bool is_pae)
+{
+	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
+	if (!globals->l1_paging32_init) {
+		unused_lock_acquire(globals);
+		if (!globals->l1_paging32_init) {
+			volatile uint32* pd32 = (volatile uint32*)X86_SYZOS_ADDR_L1_PD32;
+			for (uint32 i = 0; i < (uint32)(X86_SYZOS_L1_32BIT_MAP_LIMIT / SZ_4M); i++)
+				pd32[i] = (i << 22) | X86_PDE32_PRESENT | X86_PDE32_RW | X86_PDE32_PS;
+
+			volatile uint64* pdpt = (volatile uint64*)X86_SYZOS_ADDR_L1_PAE_PDPT;
+			volatile uint64* pae_pd = (volatile uint64*)X86_SYZOS_ADDR_L1_PAE_PD;
+			// PAE PDPTR entries reserve bits 1..2 (RW/USER); set PRESENT only.
+			pdpt[0] = X86_SYZOS_ADDR_L1_PAE_PD | X86_PDE64_PRESENT;
+			for (uint64 i = 0; i < X86_SYZOS_L1_32BIT_MAP_LIMIT / SZ_2M; i++)
+				pae_pd[i] = (i << 21) | X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_PS;
+
+			globals->l1_paging32_init = 1;
+		}
+		unused_lock_release(globals);
+	}
+	return is_pae ? X86_SYZOS_ADDR_L1_PAE_PDPT : X86_SYZOS_ADDR_L1_PD32;
+}
+
+// Build (or reuse from per-vCPU tail pages) 32-bit non-PAE or PAE L2 NPT tables without consuming
+// UNUSED bump-allocator pages. Returns 0 if the VM lacks an L2 globals page.
+GUEST_CODE static noinline uint64 setup_l2_npt_32bit(uint64 cpu_id, uint64 vm_id, uint64 mode,
+						     uint64 flags, bool is_pae, bool gmet_active)
+{
+	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
+	uint64 l2_globals_pa = l2_gpa_to_pa(cpu_id, vm_id, X86_SYZOS_ADDR_GLOBALS);
+	if (!l2_globals_pa)
+		return 0;
+
+	bool use_huge = (mode == NESTED_AMD_NPT_MODE_32BIT_4M) || (mode == NESTED_AMD_NPT_MODE_PAE_2M);
+	bool pae_2m_rw = false;
+	if (use_huge && is_pae) {
+		// Reserve [UNUSED, UNUSED + 2 MiB) so L1 bump allocations cannot collide with L2's
+		// writable 2 MiB hugepage; fall back to read-only if bump allocations already entered it.
+		unused_lock_acquire(globals);
+		uint64 total = get_unused_total_size(globals);
+		uint64 huge_end = X86_SYZOS_ADDR_UNUSED + SZ_2M;
+		if (total >= SZ_2M && globals->alloc_offset <= total - SZ_2M) {
+			if (globals->reserved_unused_end < huge_end)
+				globals->reserved_unused_end = huge_end;
+			pae_2m_rw = true;
+		}
+		unused_lock_release(globals);
+	}
+
+	uint64 cache_key = (flags & (NESTED_AMD_NPT32_RO_SCRATCH | NESTED_AMD_NPT32_MAP_EXIT)) |
+			   (gmet_active ? (1ULL << 62) : 0) |
+			   (pae_2m_rw ? (1ULL << 63) : 0);
+	uint64 pool_base = X86_SYZOS_ADDR_NPT32_PAGES(cpu_id);
+	if (globals->npt32_valid[cpu_id] && globals->npt32_vm_id[cpu_id] == vm_id &&
+	    globals->npt32_mode[cpu_id] == mode && globals->npt32_flags[cpu_id] == cache_key)
+		return pool_base;
+
+	struct npt32_page_pool pool = {
+	    .next_page = pool_base,
+	    .end_page = pool_base + X86_SYZOS_NPT32_PAGES_PER_VCPU * KVM_PAGE_SIZE,
+	};
+	uint64 root_page = npt32_pool_alloc(&pool);
+	volatile uint64* pae_pd = NULL;
+	volatile uint32* nonpae_pd = NULL;
+	if (is_pae) {
+		uint64 pd_page = npt32_pool_alloc(&pool);
+		volatile uint64* pdpt = (volatile uint64*)root_page;
+		// PAE PDPTR entries reserve bits 1..2 (RW/USER); set PRESENT only.
+		pdpt[0] = pd_page | X86_PDE64_PRESENT;
+		pae_pd = (volatile uint64*)pd_page;
+	} else {
+		nonpae_pd = (volatile uint32*)root_page;
+	}
+
+	if (use_huge) {
+		// Map UNUSED (at 16 MiB) as a 4 MiB PSE / 2 MiB PAE hugepage so KVM's paging32
+		// (non-PAE) and paging64 (PAE) walkers exercise hugepage NPT mappings alongside 4 KiB
+		// low pages. Live L1 trampoline state (stack ctx, static GDT, PT_POOL L1 tables, and
+		// per-vCPU NPT32 tables) all live outside UNUSED so 4 MiB PSE cannot corrupt them.
+		if (is_pae) {
+			uint64 pde_flags = X86_PDE64_PRESENT | X86_PDE64_USER | X86_PDE64_PS |
+					   (pae_2m_rw ? X86_PDE64_RW : 0);
+			pae_pd[X86_SYZOS_ADDR_UNUSED >> 21] = X86_SYZOS_ADDR_UNUSED | pde_flags;
+		} else {
+			nonpae_pd[X86_SYZOS_ADDR_UNUSED >> 22] = (uint32)X86_SYZOS_ADDR_UNUSED |
+								 X86_PDE32_PRESENT | X86_PDE32_RW |
+								 X86_PDE32_USER | X86_PDE32_PS;
+		}
+	}
+
+	volatile struct syzos_boot_args* args = (volatile struct syzos_boot_args*)X86_SYZOS_ADDR_BOOT_ARGS;
+	uint32 region_count = args->region_count;
+	const uint32 max_regions = (KVM_PAGE_SIZE - sizeof(struct syzos_boot_args)) / sizeof(struct mem_region);
+	if (region_count > max_regions)
+		region_count = max_regions;
+
+	for (uint32 i = 0; i < region_count; i++) {
+		uint64 reg_gpa = args->regions[i].gpa;
+		int pages = args->regions[i].pages;
+		uint32 reg_flags = args->regions[i].flags;
+
+		// Skip unbacked regions (e.g. EXIT page for L2 uexit #NPF) unless MAP_EXIT is set.
+		if (reg_flags & MEM_REGION_FLAG_NO_HOST_MEM) {
+			if (!((flags & NESTED_AMD_NPT32_MAP_EXIT) && reg_gpa == X86_SYZOS_ADDR_EXIT))
+				continue;
+			if (pages <= 0)
+				pages = 1;
+		}
+		// Map only the initial X86_SYZOS_L2_UNUSED_PAGES in 4 KiB modes; huge modes use the PDE above.
+		if (reg_flags & MEM_REGION_FLAG_REMAINING) {
+			if (use_huge)
+				continue;
+			pages = X86_SYZOS_L2_UNUSED_PAGES;
+		}
+		// Skip high MMIO regions (such as IOAPIC at 0xfec00000) above the 32 MiB L1 identity map.
+		if (reg_gpa >= X86_SYZOS_L1_32BIT_MAP_LIMIT)
+			continue;
+
+		// Under AMD GMET, CPL=0 instruction fetches trap on U=1 NPT leaf PTEs (SMEP semantics),
+		// so clear USER on L2's code regions when GMET is active.
+		bool is_code_region = (reg_gpa == SYZOS_ADDR_EXECUTOR_CODE) ||
+				      (reg_gpa == X86_SYZOS_ADDR_USER_CODE) ||
+				      (reg_gpa == X86_SYZOS_ADDR_SCRATCH_CODE);
+
+		for (int p = 0; p < pages; p++) {
+			uint64 gpa = reg_gpa + (uint64)p * KVM_PAGE_SIZE;
+			if (gpa >= X86_SYZOS_L1_32BIT_MAP_LIMIT)
+				break;
+			uint64 backing = 0;
+			if (!l2_region_backing_pa(cpu_id, vm_id, gpa, reg_gpa, p, l2_globals_pa, &backing))
+				continue;
+			uint64 pte_flags = X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_USER;
+			if (gmet_active && is_code_region)
+				pte_flags &= ~X86_PDE64_USER;
+			if ((flags & NESTED_AMD_NPT32_RO_SCRATCH) && gpa == X86_SYZOS_ADDR_SCRATCH_CODE)
+				pte_flags &= ~X86_PDE64_RW;
+			if (is_pae)
+				amd_npt32_map_pae_4k(&pool, pae_pd, gpa, backing, pte_flags);
+			else
+				amd_npt32_map_nonpae_4k(&pool, nonpae_pd, gpa, backing, (uint32)pte_flags);
+		}
+	}
+
+	globals->npt32_vm_id[cpu_id] = (uint8)vm_id;
+	globals->npt32_mode[cpu_id] = (uint8)mode;
+	globals->npt32_flags[cpu_id] = cache_key;
+	globals->npt32_valid[cpu_id] = 1;
+	return root_page;
+}
+
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, rbx) == 8, "l2_guest_regs.rbx offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, rcx) == 16, "l2_guest_regs.rcx offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, rdx) == 24, "l2_guest_regs.rdx offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, rsi) == 32, "l2_guest_regs.rsi offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, rdi) == 40, "l2_guest_regs.rdi offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, rbp) == 48, "l2_guest_regs.rbp offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, r8) == 56, "l2_guest_regs.r8 offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, r9) == 64, "l2_guest_regs.r9 offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, r10) == 72, "l2_guest_regs.r10 offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, r11) == 80, "l2_guest_regs.r11 offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, r12) == 88, "l2_guest_regs.r12 offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, r13) == 96, "l2_guest_regs.r13 offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, r14) == 104, "l2_guest_regs.r14 offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, r15) == 112, "l2_guest_regs.r15 offset");
+
+// Switch temporarily to 32-bit compatibility/protected mode via an inline .code32 trampoline
+// inside GUEST_CODE (mapped at SYZOS_ADDR_EXECUTOR_CODE < 32 MiB, identity-mapped by l1_cr3_32).
+// Keep all .code32 memory operands register-relative (no disp32 absolute addressing) and maintain
+// identical 32-bit/64-bit instruction lengths so 64-bit objdump in tools/check-syzos.sh stays in
+// sync and never decodes a spurious (%rip) reference.
+GUEST_CODE static noinline void amd_vmrun_paging32_trampoline(struct amd_npt32_ctx* ctx)
+{
+	asm volatile(R"(
+		// Protect the x86-64 ABI 128-byte Red Zone across pushes.
+		sub $128, %%rsp
+		// Save L1 RFLAGS, then clear IF and TF (+ DF/AC) and GIF because IDTR still
+		// points to the 64-bit IDT while executing in .code32.
+		pushfq
+		pushq $2
+		popfq
+		clgi
+		push %%rbx
+		push %%rbp
+		push %%r12
+		push %%r13
+		push %%r14
+		push %%r15
+
+		// Save L1 RSP and 64-bit return RIP; copy ctx into %%rsi before overwriting
+		// callee-saved registers with L2 GPRs.
+		mov %%rsp, %c[saved_rsp_off](%[ctx])
+		leaq 2f(%%rip), %%rax
+		mov %%rax, %c[ret64_rip_off](%[ctx])
+		mov %[ctx], %%rsi
+		leaq 1f(%%rip), %%rcx
+
+		// Load L2 GPRs (rbx, rdi, rbp, r8..r15); rcx/rdx/rsi are loaded in .code32.
+		// Upper 32 bits of rcx/rdx/rsi are zero-extended on return; upper halves of
+		// rbx/rdi/rbp and r8..r15 are best-effort across EFER.LMA=0.
+		mov %c[l2_regs_off](%%rsi), %%rax
+		mov 8(%%rax), %%rbx
+		mov 40(%%rax), %%rdi
+		mov 48(%%rax), %%rbp
+		mov 56(%%rax), %%r8
+		mov 64(%%rax), %%r9
+		mov 72(%%rax), %%r10
+		mov 80(%%rax), %%r11
+		mov 88(%%rax), %%r12
+		mov 96(%%rax), %%r13
+		mov 104(%%rax), %%r14
+		mov 112(%%rax), %%r15
+
+		pushq $%c[sel_code32]
+		pushq %%rcx
+		lretq
+
+		.code32
+	1:
+		// Reload flat 32-bit data/stack selectors in case prior @code left them null.
+		movl $%c[sel_data], %%eax
+		mov %%ax, %%ds
+		mov %%ax, %%es
+		mov %%ax, %%ss
+
+		// Disable paging (CR0.PG=0) to drop from IA-32e compatibility mode to 32-bit protected mode.
+		movl %c[saved_cr0_off](%%esi), %%eax
+		andl $%c[cr0_pg_mask], %%eax
+		movl %%eax, %%cr0
+
+		// Load target 32-bit EFER (LME=0, SVME=1) and CR4/CR3/CR0.
+		movl $%c[msr_efer], %%ecx
+		xorl %%edx, %%edx
+		movl %c[new_efer_lo_off](%%esi), %%eax
+		wrmsr
+		movl %c[new_cr4_off](%%esi), %%eax
+		cmpl %c[saved_cr4_off](%%esi), %%eax
+		je 3f
+		movl %%eax, %%cr4
+	3:
+		movl %c[l1_cr3_32_off](%%esi), %%eax
+		movl %%eax, %%cr3
+		movl %c[new_cr0_off](%%esi), %%eax
+		movl %%eax, %%cr0
+
+		// Save ctx on L1's stack (ESP is preserved in HSAVE by VMRUN), load L2 ECX/EDX/ESI
+		// (xchg swaps EAX=l2_rsi with ESI=ctx so ESI=l2_rsi and EAX=ctx), run VMRUN, then
+		// swap ESI back with (%%esp) so ESI=ctx and (%%esp)=L2 exit ESI.
+		pushl %%esi
+		movl %c[l2_regs_off](%%esi), %%eax
+		movl 16(%%eax), %%ecx
+		movl 24(%%eax), %%edx
+		movl 32(%%eax), %%eax
+		xchgl %%eax, %%esi
+		movl %c[vmcb_gpa_off](%%eax), %%eax
+		vmrun
+		xchgl %%esi, (%%esp)
+		movl %c[l2_regs_off](%%esi), %%eax
+		movl %%ecx, 16(%%eax)
+		movl $0, 20(%%eax)
+		movl %%edx, 24(%%eax)
+		movl $0, 28(%%eax)
+		popl %%edx
+		movl %%edx, 32(%%eax)
+		movl $0, 36(%%eax)
+
+		// Restore 64-bit paging/EFER and far-return to 64-bit CS:ret64_rip.
+		movl %c[new_cr0_off](%%esi), %%eax
+		andl $%c[cr0_pg_mask], %%eax
+		movl %%eax, %%cr0
+		movl %c[saved_cr4_off](%%esi), %%eax
+		cmpl %c[new_cr4_off](%%esi), %%eax
+		je 4f
+		movl %%eax, %%cr4
+	4:
+		movl %c[saved_cr3_off](%%esi), %%eax
+		movl %%eax, %%cr3
+		movl $%c[msr_efer], %%ecx
+		movl %c[saved_efer_off]+4(%%esi), %%edx
+		movl %c[saved_efer_off](%%esi), %%eax
+		wrmsr
+		movl %c[saved_cr0_off](%%esi), %%eax
+		movl %%eax, %%cr0
+		pushl $%c[sel_code64]
+		pushl %c[ret64_rip_off](%%esi)
+		lretl
+
+		.code64
+	2:
+		// Zero-extend %%esi -> %%rsi because legacy 32-bit xchgl does not guarantee
+		// clearing RSI[63:32] after exiting a 64-bit L2 guest.
+		movl %%esi, %%esi
+		// Restore L1 RSP and persist L2 GPRs before popping L1 callee-saved registers.
+		mov %c[saved_rsp_off](%%rsi), %%rsp
+		mov %c[l2_regs_off](%%rsi), %%rax
+		mov %%rbx, 8(%%rax)
+		mov %%rdi, 40(%%rax)
+		mov %%rbp, 48(%%rax)
+		mov %%r8, 56(%%rax)
+		mov %%r9, 64(%%rax)
+		mov %%r10, 72(%%rax)
+		mov %%r11, 80(%%rax)
+		mov %%r12, 88(%%rax)
+		mov %%r13, 96(%%rax)
+		mov %%r14, 104(%%rax)
+		mov %%r15, 112(%%rax)
+
+		pop %%r15
+		pop %%r14
+		pop %%r13
+		pop %%r12
+		pop %%rbp
+		pop %%rbx
+		// Unconditionally re-enable GIF (matching guest_run_amd_vm()) and restore L1 RFLAGS.
+		stgi
+		popfq
+		add $128, %%rsp
+	)"
+		     :
+		     : [ctx] "r"(ctx),
+		       [saved_rsp_off] "i"(__builtin_offsetof(struct amd_npt32_ctx, saved_rsp)),
+		       [saved_cr3_off] "i"(__builtin_offsetof(struct amd_npt32_ctx, saved_cr3)),
+		       [saved_cr4_off] "i"(__builtin_offsetof(struct amd_npt32_ctx, saved_cr4)),
+		       [saved_cr0_off] "i"(__builtin_offsetof(struct amd_npt32_ctx, saved_cr0)),
+		       [saved_efer_off] "i"(__builtin_offsetof(struct amd_npt32_ctx, saved_efer)),
+		       [ret64_rip_off] "i"(__builtin_offsetof(struct amd_npt32_ctx, ret64_rip)),
+		       [l1_cr3_32_off] "i"(__builtin_offsetof(struct amd_npt32_ctx, l1_cr3_32)),
+		       [new_cr0_off] "i"(__builtin_offsetof(struct amd_npt32_ctx, new_cr0)),
+		       [new_cr4_off] "i"(__builtin_offsetof(struct amd_npt32_ctx, new_cr4)),
+		       [new_efer_lo_off] "i"(__builtin_offsetof(struct amd_npt32_ctx, new_efer_lo)),
+		       [vmcb_gpa_off] "i"(__builtin_offsetof(struct amd_npt32_ctx, vmcb_gpa)),
+		       [l2_regs_off] "i"(__builtin_offsetof(struct amd_npt32_ctx, l2_regs)),
+		       [msr_efer] "i"(X86_MSR_IA32_EFER),
+		       [sel_code64] "i"(X86_SYZOS_SEL_CODE),
+		       [sel_code32] "i"(X86_SYZOS_SEL_CODE32),
+		       [sel_data] "i"(X86_SYZOS_SEL_DATA),
+		       [cr0_pg_mask] "i"((int)~(uint32)X86_CR0_PG)
+		     : "cc", "memory", "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11");
+}
+
+// Run VMRUN from 32-bit non-PAE or 32-bit PAE L1 paging mode with a 32-bit/PAE L2 NPT table so
+// KVM initializes guest_mmu via paging32_init_context() / PT32E_ROOT_LEVEL shadowing.
+GUEST_CODE static noinline void
+guest_handle_nested_amd_vmrun_paging32(struct api_call_3* cmd, uint64 cpu_id)
+{
+	if (get_cpu_vendor() != CPU_VENDOR_AMD)
+		return;
+	uint64 vm_id = cmd->args[0];
+	uint64 mode = cmd->args[1];
+	uint64 flags = cmd->args[2];
+	if (!nested_vm_id_valid(vm_id) || mode > NESTED_AMD_NPT_MODE_PAE_2M)
+		return;
+
+	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
+	if (!globals->vm_created[cpu_id][vm_id])
+		return;
+
+	// Validate L1 CPU state before temporarily disabling paging with a 64-bit IDT active:
+	// CR4.PCIDE forbids clearing CR0.PG, CR4.CET forbids CR0.WP=0, and 32-bit CR restores
+	// require zero upper halves and addresses inside the 32 MiB L1 identity map.
+	uint64 saved_efer = rdmsr(X86_MSR_IA32_EFER);
+	uint64 saved_cr0 = read_cr0();
+	uint64 saved_cr3 = read_cr3();
+	uint64 saved_cr4 = read_cr4();
+	if (!(saved_efer & X86_EFER_SVME) || !(saved_efer & X86_EFER_LMA) || !rdmsr(X86_MSR_VM_HSAVE_PA))
+		return;
+	if ((saved_cr4 & (X86_CR4_PCIDE | X86_CR4_CET)) ||
+	    ((saved_cr0 | saved_cr3 | saved_cr4) >> 32) ||
+	    saved_cr3 >= X86_SYZOS_L1_32BIT_MAP_LIMIT)
+		return;
+
+	struct amd_npt32_ctx ctx;
+	uint64 vmcb_addr = X86_SYZOS_ADDR_VMCS_VMCB(cpu_id, vm_id);
+	if ((uint64)&ctx >= X86_SYZOS_L1_32BIT_MAP_LIMIT ||
+	    vmcb_addr >= X86_SYZOS_L1_32BIT_MAP_LIMIT)
+		return;
+
+	bool is_pae = (mode == NESTED_AMD_NPT_MODE_PAE_4K) || (mode == NESTED_AMD_NPT_MODE_PAE_2M);
+	// Gate GMET on CPUID.8000000A:EDX[17] so pre-Zen2 CPUs do not see an unsupported bit.
+	bool gmet_active = (flags & NESTED_AMD_NPT32_GMET) &&
+			   (amd_svm_features_edx() & X86_CPUID_SVM_EDX_GMET);
+	uint64 npt_root = setup_l2_npt_32bit(cpu_id, vm_id, mode, flags, is_pae, gmet_active);
+	if (!npt_root)
+		return;
+	uint64 l1_root = setup_l1_paging32_tables(is_pae);
+
+	// Gate EFER.NXE on current EFER or CPUID.80000001:EDX[20] so wrmsr cannot #GP(0).
+	bool nxe_supported = (saved_efer & X86_EFER_NXE) ||
+			     ((cpuid_eax(X86_CPUID_EXT_MAX_LEAF) >= X86_CPUID_EXT_FEATURES_LEAF) &&
+			      (cpuid_edx(X86_CPUID_EXT_FEATURES_LEAF) & X86_CPUID_EXT_EDX_NX));
+
+	ctx.saved_cr3 = saved_cr3;
+	ctx.saved_cr4 = saved_cr4;
+	ctx.saved_cr0 = saved_cr0;
+	ctx.saved_efer = saved_efer & ~X86_EFER_LMA;
+	ctx.l1_cr3_32 = (uint32)l1_root;
+	// Note: AMD NPT ignores L1 CR0.WP for nested page walks, so NESTED_AMD_NPT32_CR0_WP
+	// only varies L1's own CR0.WP state during the 32-bit VMRUN window.
+	ctx.new_cr0 = (uint32)(X86_CR0_PE | X86_CR0_NE | X86_CR0_PG |
+			       ((flags & NESTED_AMD_NPT32_CR0_WP) ? X86_CR0_WP : 0));
+	ctx.new_cr4 = (uint32)(is_pae ? (X86_CR4_PAE | X86_CR4_OSFXSR)
+				      : (X86_CR4_PSE | X86_CR4_OSFXSR));
+	ctx.new_efer_lo = (uint32)(X86_EFER_SVME |
+				   (((flags & NESTED_AMD_NPT32_EFER_NXE) && nxe_supported) ? X86_EFER_NXE : 0));
+	ctx.vmcb_gpa = (uint32)vmcb_addr;
+
+	uint64 orig_ncr3 = vmcb_read64((volatile uint8*)vmcb_addr, VMCB_CTRL_N_CR3);
+	uint64 orig_misc = vmcb_read64((volatile uint8*)vmcb_addr, VMCB_CTRL_NP_ENABLE);
+	uint64 misc = (orig_misc | (1ULL << VMCB_CTRL_NPT_ENABLE_BIT)) &
+		      ~(1ULL << VMCB_CTRL_GMET_ENABLE_BIT);
+	if (gmet_active)
+		misc |= (1ULL << VMCB_CTRL_GMET_ENABLE_BIT);
+	vmcb_write64(vmcb_addr, VMCB_CTRL_N_CR3, npt_root);
+	vmcb_write64(vmcb_addr, VMCB_CTRL_NP_ENABLE, misc);
+	// Clear VMCB_CLEAN_NP so KVM reloads N_CR3 and NP_ENABLE/GMET from vmcb12.
+	vmcb_write32(vmcb_addr, VMCB_CTRL_CLEAN, vmcb_read32(vmcb_addr, VMCB_CTRL_CLEAN) & ~VMCB_CLEAN_NP);
+
+	globals->active_vm_id[cpu_id] = vm_id;
+	volatile struct l2_guest_regs* l2_regs = (volatile struct l2_guest_regs*)&globals->l2_ctx[cpu_id][vm_id];
+	ctx.l2_regs = (uint64)l2_regs;
+	vmcb_write64(vmcb_addr, VMCB_RAX, l2_regs->rax);
+
+	amd_vmrun_paging32_trampoline(&ctx);
+
+	l2_regs->rax = vmcb_read64((volatile uint8*)vmcb_addr, VMCB_RAX);
+
+	// Restore the VM's original 64-bit NPT fields so subsequent @nested_vmresume stays valid.
+	vmcb_write64(vmcb_addr, VMCB_CTRL_N_CR3, orig_ncr3);
+	vmcb_write64(vmcb_addr, VMCB_CTRL_NP_ENABLE, orig_misc);
+	vmcb_write32(vmcb_addr, VMCB_CTRL_CLEAN, vmcb_read32(vmcb_addr, VMCB_CTRL_CLEAN) & ~VMCB_CLEAN_NP);
+
+	uint64 exit_code = vmcb_read64((volatile uint8*)vmcb_addr, VMCB_EXIT_CODE);
+	amd_report_vmexit(cpu_id, vm_id, exit_code, l2_regs->rax);
 }
 
 #endif // EXECUTOR_COMMON_KVM_AMD64_SYZOS_H

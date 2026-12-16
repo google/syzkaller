@@ -483,6 +483,23 @@ syzos_api_nested_amd_virt_intr {
 	flags		flags[nested_amd_vintr_flags, int64]
 }
 
+# Flags for SYZOS_API_NESTED_AMD_VMRUN_PAGING32 (must match executor/common_kvm_amd64_syzos.h):
+# 1: set L1 CR0.WP during 32-bit VMRUN (note: AMD NPT ignores L1 CR0.WP),
+# 2: enable GMET (VMCB misc_ctl bit 3, gated on CPUID.8000000A:EDX[17]),
+# 4: set L1 EFER.NXE (gated on CPUID.80000001:EDX[20]),
+# 8: map scratch page (0x58000) read-only in L2 NPT,
+# 16: map unbacked exit page (0x40000) in L2 NPT to exercise nested MMIO SPTE paths instead of uexit #NPF.
+nested_amd_npt32_flags = 1, 2, 4, 8, 16
+
+# Paging modes for SYZOS_API_NESTED_AMD_VMRUN_PAGING32 (must match executor/common_kvm_amd64_syzos.h):
+# 0: 32-bit non-PAE 4 KiB PTEs, 1: 32-bit non-PAE 4 MiB PSE PDEs,
+# 2: 32-bit PAE 4 KiB PTEs, 3: 32-bit PAE 2 MiB PDEs.
+syzos_api_nested_amd_vmrun_paging32 {
+	vm_id		syzos_api_vm_id
+	paging_mode	int64[0:3]
+	flags		flags[nested_amd_npt32_flags, int64]
+}
+
 # IDs here must match those in executor/common_kvm_amd64_syzos.h.
 syzos_api_call$x86 [
 	uexit				syzos_api$x86[0, intptr]
@@ -529,6 +546,7 @@ syzos_api_call$x86 [
 	nested_amd_virt_intr		syzos_api$x86[388, syzos_api_nested_amd_virt_intr]
 	rd_crn				syzos_api$x86[389, syzos_api_rd_crn]
 	rd_drn				syzos_api$x86[390, syzos_api_rd_drn]
+	nested_amd_vmrun_paging32	syzos_api$x86[391, syzos_api_nested_amd_vmrun_paging32]
 ] [varlen]
 
 kvm_text_x86 [
