@@ -5,6 +5,7 @@ package osutil
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -105,6 +106,40 @@ func (r *SandboxRoot) copyFileTo(name, dst string, maxBytes int64) error {
 	return copyFile(f, dst, false, maxBytes)
 }
 
+// MkdirAll creates name and any missing parent directories inside the root,
+// rejecting symlinks in any path component and setting newly created directories
+// to be owned by the sandbox user (assuming no concurrent untrusted modifications).
+func (r *SandboxRoot) MkdirAll(name string) error {
+	parts, err := splitLocalPath("mkdir", name, true)
+	if err != nil {
+		return err
+	}
+	for i := 1; i <= len(parts); i++ {
+		dir := filepath.Join(parts[:i]...)
+		info, err := r.root.Lstat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			if err := r.root.Mkdir(dir, DefaultDirPerm); err == nil {
+				if err := sandboxChownInRoot(r.root, dir); err != nil {
+					return err
+				}
+			} else if !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			info, err = r.root.Lstat(dir)
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return &fs.PathError{Op: "mkdir", Path: name, Err: syscall.ELOOP}
+		}
+		if !info.IsDir() {
+			return &fs.PathError{Op: "mkdir", Path: name, Err: syscall.ENOTDIR}
+		}
+	}
+	return nil
+}
+
 // WriteFile atomically replaces name with a regular file owned by the sandbox user
 // (see SandboxChown), so that sandboxed code can modify it. If name is a symlink or a hard link,
 // the link itself is replaced, and its target is left intact.
@@ -137,26 +172,9 @@ func (r *SandboxRoot) WriteFile(name string, data []byte) error {
 }
 
 func (r *SandboxRoot) checkParentDirs(name string) error {
-	if !filepath.IsLocal(name) {
-		return &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
-	}
-	slashed := filepath.ToSlash(name)
-	if strings.HasSuffix(slashed, "/") || slashed == "." || strings.HasSuffix(slashed, "/.") {
-		return &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
-	}
-	var parts []string
-	for part := range strings.SplitSeq(slashed, "/") {
-		if part == ".." {
-			// Reject ".." rather than cleaning it away so intermediate symlinks are not bypassed.
-			return &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
-		}
-		if part == "" || part == "." {
-			continue
-		}
-		parts = append(parts, part)
-	}
-	if len(parts) == 0 {
-		return &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
+	parts, err := splitLocalPath("open", name, false)
+	if err != nil {
+		return err
 	}
 	for i := 1; i < len(parts); i++ {
 		info, err := r.root.Lstat(filepath.Join(parts[:i]...))
@@ -171,4 +189,29 @@ func (r *SandboxRoot) checkParentDirs(name string) error {
 		}
 	}
 	return nil
+}
+
+func splitLocalPath(op, name string, allowDir bool) ([]string, error) {
+	if !filepath.IsLocal(name) {
+		return nil, &fs.PathError{Op: op, Path: name, Err: fs.ErrInvalid}
+	}
+	slashed := filepath.ToSlash(name)
+	if !allowDir && (strings.HasSuffix(slashed, "/") || slashed == "." || strings.HasSuffix(slashed, "/.")) {
+		return nil, &fs.PathError{Op: op, Path: name, Err: fs.ErrInvalid}
+	}
+	var parts []string
+	for part := range strings.SplitSeq(slashed, "/") {
+		if part == ".." {
+			// Reject ".." rather than cleaning it away so intermediate symlinks are not bypassed.
+			return nil, &fs.PathError{Op: op, Path: name, Err: fs.ErrInvalid}
+		}
+		if part == "" || part == "." {
+			continue
+		}
+		parts = append(parts, part)
+	}
+	if !allowDir && len(parts) == 0 {
+		return nil, &fs.PathError{Op: op, Path: name, Err: fs.ErrInvalid}
+	}
+	return parts, nil
 }

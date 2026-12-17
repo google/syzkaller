@@ -158,3 +158,31 @@ func TestSandboxRootOpen(t *testing.T) {
 		require.Error(t, err, p)
 	}
 }
+
+func TestSandboxRootMkdirAll(t *testing.T) {
+	root, rootDir, _ := makeSandboxRoot(t)
+	protectedDir := filepath.Join(rootDir, "protected")
+	require.NoError(t, MkdirAll(protectedDir))
+	require.NoError(t, os.Symlink("protected", filepath.Join(rootDir, "alias")))
+
+	require.NoError(t, root.MkdirAll(filepath.Join("a", "b", "c")))
+	info, err := os.Lstat(filepath.Join(rootDir, "a", "b", "c"))
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+
+	// Calling MkdirAll on "." or an existing directory is a no-op.
+	require.NoError(t, root.MkdirAll("."))
+	require.NoError(t, root.MkdirAll(filepath.Join("a", "b", "c")))
+
+	// Reject interior ".." rather than cleaning it away.
+	require.ErrorIs(t, root.MkdirAll("alias/../sub"), fs.ErrInvalid)
+	assert.NoDirExists(t, filepath.Join(rootDir, "sub"))
+
+	// Symlink components inside or escaping the root must be rejected.
+	for _, p := range []string{"alias", filepath.Join("alias", "sub"), "escapedir", filepath.Join("escapedir", "sub")} {
+		err := root.MkdirAll(p)
+		require.Error(t, err, p)
+		assert.ErrorIs(t, err, syscall.ELOOP, p)
+	}
+	assert.NoDirExists(t, filepath.Join(protectedDir, "sub"))
+}
