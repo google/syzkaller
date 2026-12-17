@@ -2319,7 +2319,7 @@ var maxAutoJobsInProgress = map[ai.WorkflowType]int64{
 	ai.WorkflowPatching:    maxPatchJobsInProgress,
 }
 
-// Automatic retries of failed or aborted jobs of these workflows are capped
+// Automatic retries of failed (non-aborted) jobs of these workflows are capped
 // to avoid repeatedly creating doomed or costly jobs.
 // Only the jobs after the last successful job of the workflow are counted.
 var maxAutoAttempts = map[ai.WorkflowType]int{
@@ -2523,8 +2523,9 @@ func pendingWorkflowsForBug(ctx context.Context, bug *Bug, bugKey *db.Key) ([]st
 		}
 	}
 	workflowAttempts := map[ai.WorkflowType]struct {
-		count int
-		last  time.Time
+		count  int
+		failed int
+		last   time.Time
 	}{}
 	// The jobs are ordered from the newest to the oldest one.
 	succeeded := map[ai.WorkflowType]bool{}
@@ -2549,6 +2550,9 @@ func pendingWorkflowsForBug(ctx context.Context, bug *Bug, bugKey *db.Key) ([]st
 		}
 		attempts := workflowAttempts[typ]
 		attempts.count++
+		if !job.Aborted {
+			attempts.failed++
+		}
 		if jobTime := aiJobAttemptTime(job); jobTime.After(attempts.last) {
 			attempts.last = jobTime
 		}
@@ -2559,9 +2563,9 @@ func pendingWorkflowsForBug(ctx context.Context, bug *Bug, bugKey *db.Key) ([]st
 	// or may be fixed over time. So we retry failed/aborted jobs with an exponential
 	// backoff based on attempts count. 1 job is retried in 1 day; 2 jobs - in 2 days;
 	// 3 jobs - in 4 days, and so on up to the cap of 30 days.
-	// Automatic retries of some workflows are capped, see maxAutoAttempts.
+	// Automatic retries of failed (non-aborted) jobs are capped, see maxAutoAttempts.
 	for typ, attempts := range workflowAttempts {
-		if limit, ok := maxAutoAttempts[typ]; ok && attempts.count >= limit {
+		if limit, ok := maxAutoAttempts[typ]; ok && attempts.failed >= limit {
 			delete(workflows, typ)
 			continue
 		}
