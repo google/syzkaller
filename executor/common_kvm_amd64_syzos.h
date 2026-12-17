@@ -62,6 +62,8 @@ typedef enum {
 	SYZOS_API_RD_CRN = 389,
 	SYZOS_API_RD_DRN = 390,
 	SYZOS_API_NESTED_AMD_VMRUN_PAGING32 = 391,
+	SYZOS_API_CLTS = 392,
+	SYZOS_API_LMSW = 393,
 	SYZOS_API_STOP, // Must be the last one
 } syzos_api_id;
 
@@ -596,6 +598,8 @@ GUEST_CODE static void guest_handle_nested_amd_vmload(struct api_call_1* cmd, ui
 GUEST_CODE static void guest_handle_nested_amd_vmsave(struct api_call_1* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_amd_virt_intr(struct api_call_5* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_amd_vmrun_paging32(struct api_call_3* cmd, uint64 cpu_id);
+GUEST_CODE static void guest_handle_clts(void);
+GUEST_CODE static void guest_handle_lmsw(struct api_call_1* cmd);
 
 typedef enum {
 	UEXIT_END = (uint64)-1,
@@ -878,6 +882,12 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_NESTED_AMD_VMRUN_PAGING32) {
 			// Run VMRUN from 32-bit non-PAE or PAE L1 paging mode with 32-bit/PAE NPT.
 			guest_handle_nested_amd_vmrun_paging32((struct api_call_3*)cmd, cpu);
+		} else if (call == SYZOS_API_CLTS) {
+			// Clear CR0.TS (Task Switched).
+			guest_handle_clts();
+		} else if (call == SYZOS_API_LMSW) {
+			// Load Machine Status Word (CR0[3:0]).
+			guest_handle_lmsw((struct api_call_1*)cmd);
 		}
 		addr += cmd->size;
 		size -= cmd->size;
@@ -909,7 +919,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	    (call == SYZOS_API_NESTED_CREATE_VM) || (call == SYZOS_API_NESTED_VMLAUNCH) ||
 	    (call == SYZOS_API_NESTED_VMRESUME) || (call == SYZOS_API_NESTED_INTEL_VMREAD) ||
 	    (call == SYZOS_API_NESTED_AMD_VMLOAD) || (call == SYZOS_API_NESTED_AMD_VMSAVE) ||
-	    (call == SYZOS_API_RD_CRN) || (call == SYZOS_API_RD_DRN))
+	    (call == SYZOS_API_RD_CRN) || (call == SYZOS_API_RD_DRN) ||
+	    (call == SYZOS_API_LMSW))
 		return sizeof(struct api_call_1);
 	if ((call == SYZOS_API_WRMSR) || (call == SYZOS_API_WR_CRN) || (call == SYZOS_API_WR_DRN) ||
 	    (call == SYZOS_API_IN_DX) || (call == SYZOS_API_SET_IRQ_HANDLER) ||
@@ -933,8 +944,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	    (call == SYZOS_API_NESTED_AMD_INJECT_EVENT) ||
 	    (call == SYZOS_API_NESTED_AMD_VIRT_INTR))
 		return sizeof(struct api_call_5);
-	// SYZOS_API_CODE, SYZOS_API_SMM_LOAD_CODE, SYZOS_API_NESTED_AMD_STGI and
-	// SYZOS_API_NESTED_AMD_CLGI have no fixed arguments.
+	// SYZOS_API_CODE, SYZOS_API_SMM_LOAD_CODE, SYZOS_API_NESTED_AMD_STGI,
+	// SYZOS_API_NESTED_AMD_CLGI, and SYZOS_API_CLTS have no fixed arguments.
 	return sizeof(struct api_call_header);
 }
 
@@ -1092,6 +1103,19 @@ GUEST_CODE static noinline void guest_handle_rd_crn(struct api_call_1* cmd)
 		return;
 	}
 	(void)val;
+}
+
+// Clear CR0.TS (Task Switched).
+GUEST_CODE static noinline void guest_handle_clts(void)
+{
+	asm volatile("clts" ::: "memory");
+}
+
+// Load Machine Status Word (updates CR0[3:0]; cannot clear CR0.PE once set).
+GUEST_CODE static noinline void guest_handle_lmsw(struct api_call_1* cmd)
+{
+	uint16 value = (uint16)cmd->arg;
+	asm volatile("lmsw %w0" ::"r"(value) : "memory");
 }
 
 // Write to DRn debug register.

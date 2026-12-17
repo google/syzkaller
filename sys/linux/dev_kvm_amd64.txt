@@ -547,6 +547,8 @@ syzos_api_call$x86 [
 	rd_crn				syzos_api$x86[389, syzos_api_rd_crn]
 	rd_drn				syzos_api$x86[390, syzos_api_rd_drn]
 	nested_amd_vmrun_paging32	syzos_api$x86[391, syzos_api_nested_amd_vmrun_paging32]
+	clts				syzos_api$x86[392, void]
+	lmsw				syzos_api$x86[393, int64]
 ] [varlen]
 
 kvm_text_x86 [

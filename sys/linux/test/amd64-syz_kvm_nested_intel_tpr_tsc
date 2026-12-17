@@ -1,0 +1,29 @@
+#
+# requires: arch=amd64 vendor=intel nested -threaded
+#
+r0 = openat$kvm(0, &AUTO='/dev/kvm\x00', 0x0, 0x0)
+r1 = ioctl$KVM_CREATE_VM(r0, AUTO, 0x0)
+ioctl$KVM_CREATE_IRQCHIP(r1, AUTO)
+r2 = syz_kvm_setup_syzos_vm$x86(r1, &(0x7f0000c00000/0x400000)=nil)
+
+# Exercise EXIT_REASON_TPR_BELOW_THRESHOLD (43 -> 0xe211002b) in nested_vmx_l1_wants_exit() and
+# MSR_IA32_TSC (0x10) VM-exit autostore detection in prepare_vmcs02_rare():
+# - Point VMCS_VIRTUAL_APIC_PAGE_ADDR (page_type 10) at 0x1000000 and initialize APIC_TASKPRI
+#   (offset 0x80) to 0x60 (TPR=6 >= TPR_THRESHOLD=4) so VM-entry consistency checks pass.
+# - Enable CPU_BASED_TPR_SHADOW (0x200000 in 0x4002) and set VMCS_TPR_THRESHOLD (0x401c) = 4.
+# - Add MSR_IA32_TSC (0x10) to the VM-exit MSR store list (list 2).
+# - L2 writes CR8 = 2, dropping vTPR below threshold 4 -> trap-like EXIT_REASON_TPR_BELOW_THRESHOLD.
+# - L1 lowers VMCS_TPR_THRESHOLD to 0 so VMRESUME consistency check (TPR_THRESHOLD <= VTPR) passes.
+#
+r3 = syz_kvm_add_vcpu$x86(r2, &AUTO={0x0, &AUTO=[@enable_nested={AUTO, AUTO, 0x0}, @nested_create_vm={AUTO, AUTO, 0x0}, @nested_set_state_pages={AUTO, AUTO, {0x0, 0xa, @arbitrary=0x1000000}}, @memwrite={AUTO, AUTO, {0x1000000, 0x80, 0x60, 0x4}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @control32=0x4002, 0x200000, 0x0, 0x0}}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @control32=0x401c, 0x4, 0xffffffff, 0x0}}, @nested_intel_msr_list_add={AUTO, AUTO, {0x0, 0x2, 0x10, 0x0}}, @nested_load_syzos={AUTO, AUTO, {0x0, 0x10, [@wr_crn={AUTO, AUTO, {0x8, 0x2}}, @uexit={AUTO, AUTO, 0xface}]}}, @nested_vmlaunch={AUTO, AUTO, 0x0}, @nested_intel_vmwrite_mask={AUTO, AUTO, {0x0, @control32=0x401c, 0x0, 0xffffffff, 0x0}}, @nested_vmresume={AUTO, AUTO, 0x0}], AUTO})
+r4 = ioctl$KVM_GET_VCPU_MMAP_SIZE(r0, AUTO)
+r5 = mmap$KVM_VCPU(&(0x7f0000009000/0x1000)=nil, r4, 0x3, 0x1, r3, 0x0)
+
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r3, r5, 0xe211002b)
+
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r3, r5, 0x10000000000face)
+
+ioctl$KVM_RUN(r3, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r3, r5, 0xffffffffffffffff)
