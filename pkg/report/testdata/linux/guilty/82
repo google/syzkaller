@@ -1,0 +1,459 @@
+FILE: drivers/hid/usbhid/hid-core.c
+
+BUG: sleeping function called from invalid context at kernel/locking/mutex.c:623
+in_atomic(): 1, irqs_disabled(): 1, non_block: 0, pid: 5852, name: syz.1.17
+preempt_count: 101, expected: 0
+RCU nest depth: 0, expected: 0
+locks held by syz.1.17/5852: 0, on CPU#1
+irq event stamp: 1417
+hardirqs last  enabled at (1416): [<ffffffff8c36c120>] __raw_spin_unlock_irqrestore include/linux/spinlock_api_smp.h:210 [inline]
+hardirqs last  enabled at (1416): [<ffffffff8c36c120>] _raw_spin_unlock_irqrestore+0x30/0x80 kernel/locking/spinlock.c:221
+hardirqs last disabled at (1417): [<ffffffff8c36be0a>] __raw_spin_lock_irqsave include/linux/spinlock_api_smp.h:153 [inline]
+hardirqs last disabled at (1417): [<ffffffff8c36be0a>] _raw_spin_lock_irqsave+0x1a/0x60 kernel/locking/spinlock.c:181
+softirqs last  enabled at (1362): [<ffffffff8189eaae>] __do_softirq kernel/softirq.c:703 [inline]
+softirqs last  enabled at (1362): [<ffffffff8189eaae>] invoke_softirq kernel/softirq.c:542 [inline]
+softirqs last  enabled at (1362): [<ffffffff8189eaae>] __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+softirqs last disabled at (1413): [<ffffffff8189eaae>] __do_softirq kernel/softirq.c:703 [inline]
+softirqs last disabled at (1413): [<ffffffff8189eaae>] invoke_softirq kernel/softirq.c:542 [inline]
+softirqs last disabled at (1413): [<ffffffff8189eaae>] __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+Preemption disabled at:
+[<ffffffff8c3535dd>] __schedule_loop kernel/sched/core.c:7580 [inline]
+[<ffffffff8c3535dd>] schedule+0x15d/0x2b0 kernel/sched/core.c:7596
+CPU: 1 UID: 0 PID: 5852 Comm: syz.1.17 Not tainted syzkaller #0 PREEMPT(full) 
+Hardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 12/15/2026
+Call Trace:
+ <IRQ>
+ dump_stack_lvl+0xe8/0x150 lib/dump_stack.c:120
+ __might_resched+0x36a/0x4c0 kernel/sched/core.c:9324
+ __mutex_lock_common kernel/locking/mutex.c:623 [inline]
+ __mutex_lock+0x117/0x15a0 kernel/locking/mutex.c:821
+ roccat_report_event+0xb3/0x3f0 drivers/hid/hid-roccat.c:284
+ savu_report_to_chrdev drivers/hid/hid-roccat-savu.c:168 [inline]
+ savu_raw_event+0x21f/0x340 drivers/hid/hid-roccat-savu.c:189
+ __hid_input_report+0x41c/0x580 drivers/hid/hid-core.c:2174
+ hid_ctrl+0x204/0x580 drivers/hid/usbhid/hid-core.c:485
+ __usb_hcd_giveback_urb+0x378/0x540 drivers/usb/core/hcd.c:1657
+ dummy_timer+0xa9a/0x4ce0 drivers/usb/gadget/udc/dummy_hcd.c:2051
+ __run_hrtimer kernel/time/hrtimer.c:2109 [inline]
+ __hrtimer_run_queues+0x3bc/0xa10 kernel/time/hrtimer.c:2166
+ hrtimer_run_softirq+0x1e3/0x2e0 kernel/time/hrtimer.c:2183
+ handle_softirqs+0x265/0x8d0 kernel/softirq.c:669
+ __do_softirq kernel/softirq.c:703 [inline]
+ invoke_softirq kernel/softirq.c:542 [inline]
+ __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+ irq_exit_rcu+0x9/0x30 kernel/softirq.c:817
+ instr_sysvec_apic_timer_interrupt arch/x86/kernel/apic/apic.c:1073 [inline]
+ sysvec_apic_timer_interrupt+0xa6/0xc0 arch/x86/kernel/apic/apic.c:1073
+ </IRQ>
+ <TASK>
+ asm_sysvec_apic_timer_interrupt+0x1a/0x20 arch/x86/include/asm/idtentry.h:674
+RIP: 0010:native_save_fl arch/x86/include/asm/irqflags.h:26 [inline]
+RIP: 0010:arch_local_save_flags arch/x86/include/asm/irqflags.h:109 [inline]
+RIP: 0010:arch_irqs_disabled arch/x86/include/asm/irqflags.h:151 [inline]
+RIP: 0010:__schedule+0x2ca/0x5c80 kernel/sched/core.c:7350
+Code: c1 e8 03 42 0f b6 04 28 84 c0 0f 85 b3 1c 00 00 83 3d e9 7c ab 05 02 0f 84 78 16 00 00 0f 1f 44 00 00 4d 8d a6 80 6c 10 95 9c <58> fa a9 00 02 00 00 74 05 e8 68 0e 9e f5 31 ff 83 7c 24 20 00 40
+RSP: 0018:ffffc90002d7f498 EFLAGS: 00000293
+RAX: 0000000000000000 RBX: ffff88802d784a38 RCX: 8000000000000001
+RDX: 0000000000000001 RSI: ffffffff8eb59abc RDI: ffffffff8cb079c0
+RBP: ffffc90002d7f698 R08: ffffffff91e055bf R09: 1ffffffff23c0ab7
+R10: dffffc0000000000 R11: fffffbfff23c0ab8 R12: ffff8880b833cc80
+R13: dffffc0000000000 R14: ffff888123236000 R15: 1ffff920005afeb8
+ __schedule_loop kernel/sched/core.c:7581 [inline]
+ schedule+0x164/0x2b0 kernel/sched/core.c:7596
+ schedule_timeout+0xc0/0x2c0 kernel/time/sleep_timeout.c:75
+ do_wait_for_common kernel/sched/completion.c:100 [inline]
+ __wait_for_common+0x3d7/0x700 kernel/sched/completion.c:121
+ wait_for_common kernel/sched/completion.c:132 [inline]
+ wait_for_completion_interruptible+0x1f/0x40 kernel/sched/completion.c:221
+ raw_process_ep0_io+0x39c/0x9f0 drivers/usb/gadget/legacy/raw_gadget.c:736
+ raw_ioctl_ep0_write drivers/usb/gadget/legacy/raw_gadget.c:767 [inline]
+ raw_ioctl+0x254f/0x41c0 drivers/usb/gadget/legacy/raw_gadget.c:1313
+ __do_compat_sys_ioctl fs/ioctl.c:702 [inline]
+ __se_compat_sys_ioctl fs/ioctl.c:645 [inline]
+ __ia32_compat_sys_ioctl+0x5ea/0x950 fs/ioctl.c:645
+ do_syscall_32_irqs_on arch/x86/entry/syscall_32.c:79 [inline]
+ __do_fast_syscall_32+0x28a/0x6d0 arch/x86/entry/syscall_32.c:286
+ do_fast_syscall_32+0x33/0x70 arch/x86/entry/syscall_32.c:311
+ entry_SYSENTER_compat_after_hwframe+0x84/0x8e
+RIP: 0023:0xf700ef8c
+Code: 90 85 d2 74 0a 89 ce 81 e6 ff 0f 00 00 89 32 85 c0 74 05 c1 e9 0c 89 08 31 c0 5e 5d c3 90 0f 1f 00 51 52 55 89 e5 0f 34 cd 80 <5d> 5a 59 c3 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 58 b8
+RSP: 002b:00000000f68034a4 EFLAGS: 00000206 ORIG_RAX: 0000000000000036
+RAX: ffffffffffffffda RBX: 0000000000000003 RCX: 0000000040085503
+RDX: 00000000f68034e8 RSI: 00000000f73e2ff4 RDI: 00000000f68034f4
+RBP: 00000000f68034f0 R08: 0000000000000000 R09: 0000000000000000
+R10: 0000000000000000 R11: 0000000000000206 R12: 0000000000000000
+R13: 0000000000000000 R14: 0000000000000000 R15: 0000000000000000
+ </TASK>
+
+=============================
+[ BUG: Invalid wait context ]
+syzkaller #0 Tainted: G        W           
+-----------------------------
+syz.1.17/5852 is trying to lock:
+ffff88807f8400e8 (&device->readers_lock){....}-{4:4}, at: roccat_report_event+0xb3/0x3f0 drivers/hid/hid-roccat.c:284
+other info that might help us debug this:
+context-{3:3}
+locks held by syz.1.17/5852: 0, on CPU#1
+stack backtrace:
+CPU: 1 UID: 0 PID: 5852 Comm: syz.1.17 Tainted: G        W            syzkaller #0 PREEMPT(full) 
+Tainted: [W]=WARN
+Hardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 12/15/2026
+Call Trace:
+ <IRQ>
+ dump_stack_lvl+0xe8/0x150 lib/dump_stack.c:120
+ print_lock_invalid_wait_context kernel/locking/lockdep.c:4870 [inline]
+ check_wait_context kernel/locking/lockdep.c:4942 [inline]
+ __lock_acquire+0xf5b/0x2de0 kernel/locking/lockdep.c:5234
+ lock_acquire+0x115/0x350 kernel/locking/lockdep.c:5941
+ __mutex_lock_common kernel/locking/mutex.c:646 [inline]
+ __mutex_lock+0x197/0x15a0 kernel/locking/mutex.c:821
+ roccat_report_event+0xb3/0x3f0 drivers/hid/hid-roccat.c:284
+ savu_report_to_chrdev drivers/hid/hid-roccat-savu.c:168 [inline]
+ savu_raw_event+0x21f/0x340 drivers/hid/hid-roccat-savu.c:189
+ __hid_input_report+0x41c/0x580 drivers/hid/hid-core.c:2174
+ hid_ctrl+0x204/0x580 drivers/hid/usbhid/hid-core.c:485
+ __usb_hcd_giveback_urb+0x378/0x540 drivers/usb/core/hcd.c:1657
+ dummy_timer+0xa9a/0x4ce0 drivers/usb/gadget/udc/dummy_hcd.c:2051
+ __run_hrtimer kernel/time/hrtimer.c:2109 [inline]
+ __hrtimer_run_queues+0x3bc/0xa10 kernel/time/hrtimer.c:2166
+ hrtimer_run_softirq+0x1e3/0x2e0 kernel/time/hrtimer.c:2183
+ handle_softirqs+0x265/0x8d0 kernel/softirq.c:669
+ __do_softirq kernel/softirq.c:703 [inline]
+ invoke_softirq kernel/softirq.c:542 [inline]
+ __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+ irq_exit_rcu+0x9/0x30 kernel/softirq.c:817
+ instr_sysvec_apic_timer_interrupt arch/x86/kernel/apic/apic.c:1073 [inline]
+ sysvec_apic_timer_interrupt+0xa6/0xc0 arch/x86/kernel/apic/apic.c:1073
+ </IRQ>
+ <TASK>
+ asm_sysvec_apic_timer_interrupt+0x1a/0x20 arch/x86/include/asm/idtentry.h:674
+RIP: 0010:native_save_fl arch/x86/include/asm/irqflags.h:26 [inline]
+RIP: 0010:arch_local_save_flags arch/x86/include/asm/irqflags.h:109 [inline]
+RIP: 0010:arch_irqs_disabled arch/x86/include/asm/irqflags.h:151 [inline]
+RIP: 0010:__schedule+0x2ca/0x5c80 kernel/sched/core.c:7350
+Code: c1 e8 03 42 0f b6 04 28 84 c0 0f 85 b3 1c 00 00 83 3d e9 7c ab 05 02 0f 84 78 16 00 00 0f 1f 44 00 00 4d 8d a6 80 6c 10 95 9c <58> fa a9 00 02 00 00 74 05 e8 68 0e 9e f5 31 ff 83 7c 24 20 00 40
+RSP: 0018:ffffc90002d7f498 EFLAGS: 00000293
+RAX: 0000000000000000 RBX: ffff88802d784a38 RCX: 8000000000000001
+RDX: 0000000000000001 RSI: ffffffff8eb59abc RDI: ffffffff8cb079c0
+RBP: ffffc90002d7f698 R08: ffffffff91e055bf R09: 1ffffffff23c0ab7
+R10: dffffc0000000000 R11: fffffbfff23c0ab8 R12: ffff8880b833cc80
+R13: dffffc0000000000 R14: ffff888123236000 R15: 1ffff920005afeb8
+ __schedule_loop kernel/sched/core.c:7581 [inline]
+ schedule+0x164/0x2b0 kernel/sched/core.c:7596
+ schedule_timeout+0xc0/0x2c0 kernel/time/sleep_timeout.c:75
+ do_wait_for_common kernel/sched/completion.c:100 [inline]
+ __wait_for_common+0x3d7/0x700 kernel/sched/completion.c:121
+ wait_for_common kernel/sched/completion.c:132 [inline]
+ wait_for_completion_interruptible+0x1f/0x40 kernel/sched/completion.c:221
+ raw_process_ep0_io+0x39c/0x9f0 drivers/usb/gadget/legacy/raw_gadget.c:736
+ raw_ioctl_ep0_write drivers/usb/gadget/legacy/raw_gadget.c:767 [inline]
+ raw_ioctl+0x254f/0x41c0 drivers/usb/gadget/legacy/raw_gadget.c:1313
+ __do_compat_sys_ioctl fs/ioctl.c:702 [inline]
+ __se_compat_sys_ioctl fs/ioctl.c:645 [inline]
+ __ia32_compat_sys_ioctl+0x5ea/0x950 fs/ioctl.c:645
+ do_syscall_32_irqs_on arch/x86/entry/syscall_32.c:79 [inline]
+ __do_fast_syscall_32+0x28a/0x6d0 arch/x86/entry/syscall_32.c:286
+ do_fast_syscall_32+0x33/0x70 arch/x86/entry/syscall_32.c:311
+ entry_SYSENTER_compat_after_hwframe+0x84/0x8e
+RIP: 0023:0xf700ef8c
+Code: 90 85 d2 74 0a 89 ce 81 e6 ff 0f 00 00 89 32 85 c0 74 05 c1 e9 0c 89 08 31 c0 5e 5d c3 90 0f 1f 00 51 52 55 89 e5 0f 34 cd 80 <5d> 5a 59 c3 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 58 b8
+RSP: 002b:00000000f68034a4 EFLAGS: 00000206 ORIG_RAX: 0000000000000036
+RAX: ffffffffffffffda RBX: 0000000000000003 RCX: 0000000040085503
+RDX: 00000000f68034e8 RSI: 00000000f73e2ff4 RDI: 00000000f68034f4
+RBP: 00000000f68034f0 R08: 0000000000000000 R09: 0000000000000000
+R10: 0000000000000000 R11: 0000000000000206 R12: 0000000000000000
+R13: 0000000000000000 R14: 0000000000000000 R15: 0000000000000000
+ </TASK>
+BUG: sleeping function called from invalid context at kernel/locking/mutex.c:623
+in_atomic(): 1, irqs_disabled(): 1, non_block: 0, pid: 5852, name: syz.1.17
+preempt_count: 101, expected: 0
+RCU nest depth: 0, expected: 0
+INFO: lockdep is turned off.
+irq event stamp: 1417
+hardirqs last  enabled at (1416): [<ffffffff8c36c120>] __raw_spin_unlock_irqrestore include/linux/spinlock_api_smp.h:210 [inline]
+hardirqs last  enabled at (1416): [<ffffffff8c36c120>] _raw_spin_unlock_irqrestore+0x30/0x80 kernel/locking/spinlock.c:221
+hardirqs last disabled at (1417): [<ffffffff8c36be0a>] __raw_spin_lock_irqsave include/linux/spinlock_api_smp.h:153 [inline]
+hardirqs last disabled at (1417): [<ffffffff8c36be0a>] _raw_spin_lock_irqsave+0x1a/0x60 kernel/locking/spinlock.c:181
+softirqs last  enabled at (1362): [<ffffffff8189eaae>] __do_softirq kernel/softirq.c:703 [inline]
+softirqs last  enabled at (1362): [<ffffffff8189eaae>] invoke_softirq kernel/softirq.c:542 [inline]
+softirqs last  enabled at (1362): [<ffffffff8189eaae>] __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+softirqs last disabled at (1413): [<ffffffff8189eaae>] __do_softirq kernel/softirq.c:703 [inline]
+softirqs last disabled at (1413): [<ffffffff8189eaae>] invoke_softirq kernel/softirq.c:542 [inline]
+softirqs last disabled at (1413): [<ffffffff8189eaae>] __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+Preemption disabled at:
+[<ffffffff8c3535dd>] __schedule_loop kernel/sched/core.c:7580 [inline]
+[<ffffffff8c3535dd>] schedule+0x15d/0x2b0 kernel/sched/core.c:7596
+CPU: 1 UID: 0 PID: 5852 Comm: syz.1.17 Tainted: G        W            syzkaller #0 PREEMPT(full) 
+Tainted: [W]=WARN
+Hardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 12/15/2026
+Call Trace:
+ <IRQ>
+ dump_stack_lvl+0xe8/0x150 lib/dump_stack.c:120
+ __might_resched+0x36a/0x4c0 kernel/sched/core.c:9324
+ __mutex_lock_common kernel/locking/mutex.c:623 [inline]
+ __mutex_lock+0x117/0x15a0 kernel/locking/mutex.c:821
+ roccat_report_event+0xc6/0x3f0 drivers/hid/hid-roccat.c:285
+ savu_report_to_chrdev drivers/hid/hid-roccat-savu.c:168 [inline]
+ savu_raw_event+0x21f/0x340 drivers/hid/hid-roccat-savu.c:189
+ __hid_input_report+0x41c/0x580 drivers/hid/hid-core.c:2174
+ hid_ctrl+0x204/0x580 drivers/hid/usbhid/hid-core.c:485
+ __usb_hcd_giveback_urb+0x378/0x540 drivers/usb/core/hcd.c:1657
+ dummy_timer+0xa9a/0x4ce0 drivers/usb/gadget/udc/dummy_hcd.c:2051
+ __run_hrtimer kernel/time/hrtimer.c:2109 [inline]
+ __hrtimer_run_queues+0x3bc/0xa10 kernel/time/hrtimer.c:2166
+ hrtimer_run_softirq+0x1e3/0x2e0 kernel/time/hrtimer.c:2183
+ handle_softirqs+0x265/0x8d0 kernel/softirq.c:669
+ __do_softirq kernel/softirq.c:703 [inline]
+ invoke_softirq kernel/softirq.c:542 [inline]
+ __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+ irq_exit_rcu+0x9/0x30 kernel/softirq.c:817
+ instr_sysvec_apic_timer_interrupt arch/x86/kernel/apic/apic.c:1073 [inline]
+ sysvec_apic_timer_interrupt+0xa6/0xc0 arch/x86/kernel/apic/apic.c:1073
+ </IRQ>
+ <TASK>
+ asm_sysvec_apic_timer_interrupt+0x1a/0x20 arch/x86/include/asm/idtentry.h:674
+RIP: 0010:native_save_fl arch/x86/include/asm/irqflags.h:26 [inline]
+RIP: 0010:arch_local_save_flags arch/x86/include/asm/irqflags.h:109 [inline]
+RIP: 0010:arch_irqs_disabled arch/x86/include/asm/irqflags.h:151 [inline]
+RIP: 0010:__schedule+0x2ca/0x5c80 kernel/sched/core.c:7350
+Code: c1 e8 03 42 0f b6 04 28 84 c0 0f 85 b3 1c 00 00 83 3d e9 7c ab 05 02 0f 84 78 16 00 00 0f 1f 44 00 00 4d 8d a6 80 6c 10 95 9c <58> fa a9 00 02 00 00 74 05 e8 68 0e 9e f5 31 ff 83 7c 24 20 00 40
+RSP: 0018:ffffc90002d7f498 EFLAGS: 00000293
+RAX: 0000000000000000 RBX: ffff88802d784a38 RCX: 8000000000000001
+RDX: 0000000000000001 RSI: ffffffff8eb59abc RDI: ffffffff8cb079c0
+RBP: ffffc90002d7f698 R08: ffffffff91e055bf R09: 1ffffffff23c0ab7
+R10: dffffc0000000000 R11: fffffbfff23c0ab8 R12: ffff8880b833cc80
+R13: dffffc0000000000 R14: ffff888123236000 R15: 1ffff920005afeb8
+ __schedule_loop kernel/sched/core.c:7581 [inline]
+ schedule+0x164/0x2b0 kernel/sched/core.c:7596
+ schedule_timeout+0xc0/0x2c0 kernel/time/sleep_timeout.c:75
+ do_wait_for_common kernel/sched/completion.c:100 [inline]
+ __wait_for_common+0x3d7/0x700 kernel/sched/completion.c:121
+ wait_for_common kernel/sched/completion.c:132 [inline]
+ wait_for_completion_interruptible+0x1f/0x40 kernel/sched/completion.c:221
+ raw_process_ep0_io+0x39c/0x9f0 drivers/usb/gadget/legacy/raw_gadget.c:736
+ raw_ioctl_ep0_write drivers/usb/gadget/legacy/raw_gadget.c:767 [inline]
+ raw_ioctl+0x254f/0x41c0 drivers/usb/gadget/legacy/raw_gadget.c:1313
+ __do_compat_sys_ioctl fs/ioctl.c:702 [inline]
+ __se_compat_sys_ioctl fs/ioctl.c:645 [inline]
+ __ia32_compat_sys_ioctl+0x5ea/0x950 fs/ioctl.c:645
+ do_syscall_32_irqs_on arch/x86/entry/syscall_32.c:79 [inline]
+ __do_fast_syscall_32+0x28a/0x6d0 arch/x86/entry/syscall_32.c:286
+ do_fast_syscall_32+0x33/0x70 arch/x86/entry/syscall_32.c:311
+ entry_SYSENTER_compat_after_hwframe+0x84/0x8e
+RIP: 0023:0xf700ef8c
+Code: 90 85 d2 74 0a 89 ce 81 e6 ff 0f 00 00 89 32 85 c0 74 05 c1 e9 0c 89 08 31 c0 5e 5d c3 90 0f 1f 00 51 52 55 89 e5 0f 34 cd 80 <5d> 5a 59 c3 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 58 b8
+RSP: 002b:00000000f68034a4 EFLAGS: 00000206 ORIG_RAX: 0000000000000036
+RAX: ffffffffffffffda RBX: 0000000000000003 RCX: 0000000040085503
+RDX: 00000000f68034e8 RSI: 00000000f73e2ff4 RDI: 00000000f68034f4
+RBP: 00000000f68034f0 R08: 0000000000000000 R09: 0000000000000000
+R10: 0000000000000000 R11: 0000000000000206 R12: 0000000000000000
+R13: 0000000000000000 R14: 0000000000000000 R15: 0000000000000000
+ </TASK>
+BUG: sleeping function called from invalid context at kernel/locking/mutex.c:623
+in_atomic(): 1, irqs_disabled(): 1, non_block: 0, pid: 0, name: swapper/1
+preempt_count: 101, expected: 0
+RCU nest depth: 0, expected: 0
+INFO: lockdep is turned off.
+irq event stamp: 313826
+hardirqs last  enabled at (313825): [<ffffffff81bab9cc>] class_irqsave_destructor include/linux/irqflags.h:268 [inline]
+hardirqs last  enabled at (313825): [<ffffffff81bab9cc>] tick_nohz_idle_exit+0x29c/0x730 kernel/time/tick-sched.c:1430
+hardirqs last disabled at (313826): [<ffffffff8c34dac8>] __schedule+0x2d8/0x5c80 kernel/sched/core.c:7350
+softirqs last  enabled at (313820): [<ffffffff8189eaae>] __do_softirq kernel/softirq.c:703 [inline]
+softirqs last  enabled at (313820): [<ffffffff8189eaae>] invoke_softirq kernel/softirq.c:542 [inline]
+softirqs last  enabled at (313820): [<ffffffff8189eaae>] __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+softirqs last disabled at (313811): [<ffffffff8189eaae>] __do_softirq kernel/softirq.c:703 [inline]
+softirqs last disabled at (313811): [<ffffffff8189eaae>] invoke_softirq kernel/softirq.c:542 [inline]
+softirqs last disabled at (313811): [<ffffffff8189eaae>] __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+Preemption disabled at:
+[<ffffffff82460bc5>] __free_frozen_pages+0x7e5/0xe10 mm/page_alloc.c:3015
+CPU: 1 UID: 0 PID: 0 Comm: swapper/1 Tainted: G        W            syzkaller #0 PREEMPT(full) 
+Tainted: [W]=WARN
+Hardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 12/15/2026
+Call Trace:
+ <IRQ>
+ dump_stack_lvl+0xe8/0x150 lib/dump_stack.c:120
+ __might_resched+0x36a/0x4c0 kernel/sched/core.c:9324
+ __mutex_lock_common kernel/locking/mutex.c:623 [inline]
+ __mutex_lock+0x117/0x15a0 kernel/locking/mutex.c:821
+ roccat_report_event+0xb3/0x3f0 drivers/hid/hid-roccat.c:284
+ savu_report_to_chrdev drivers/hid/hid-roccat-savu.c:168 [inline]
+ savu_raw_event+0x21f/0x340 drivers/hid/hid-roccat-savu.c:189
+ __hid_input_report+0x41c/0x580 drivers/hid/hid-core.c:2174
+ hid_ctrl+0x204/0x580 drivers/hid/usbhid/hid-core.c:485
+ __usb_hcd_giveback_urb+0x378/0x540 drivers/usb/core/hcd.c:1657
+ dummy_timer+0xa9a/0x4ce0 drivers/usb/gadget/udc/dummy_hcd.c:2051
+ __run_hrtimer kernel/time/hrtimer.c:2109 [inline]
+ __hrtimer_run_queues+0x3bc/0xa10 kernel/time/hrtimer.c:2166
+ hrtimer_run_softirq+0x1e3/0x2e0 kernel/time/hrtimer.c:2183
+ handle_softirqs+0x265/0x8d0 kernel/softirq.c:669
+ __do_softirq kernel/softirq.c:703 [inline]
+ invoke_softirq kernel/softirq.c:542 [inline]
+ __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+ irq_exit_rcu+0x9/0x30 kernel/softirq.c:817
+ instr_sysvec_apic_timer_interrupt arch/x86/kernel/apic/apic.c:1073 [inline]
+ sysvec_apic_timer_interrupt+0xa6/0xc0 arch/x86/kernel/apic/apic.c:1073
+ </IRQ>
+ <TASK>
+ asm_sysvec_apic_timer_interrupt+0x1a/0x20 arch/x86/include/asm/idtentry.h:674
+RIP: 0010:pv_native_safe_halt+0xf/0x20 arch/x86/kernel/paravirt.c:64
+Code: 6b 86 02 e9 83 0a 03 00 cc cc cc 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 f3 0f 1e fa 66 90 0f 00 2d 03 a0 15 00 fb f4 <c3> cc cc cc cc cc cc cc cc cc cc cc cc cc cc cc cc 90 90 90 90 90
+RSP: 0018:ffffc900001d7e40 EFLAGS: 00000246
+RAX: ffff888123236000 RBX: ffffffff819d4870 RCX: 8000000000000001
+RDX: 0000000000000001 RSI: ffffffff8cb079a0 RDI: ffffffff819d4870
+RBP: ffffc900001d7f10 R08: ffff8880b8333fdb R09: 1ffff110170667fb
+R10: dffffc0000000000 R11: ffffed10170667fc R12: 0000000000000000
+R13: 1ffff11003a67000 R14: 1ffff9200003afd0 R15: dffffc0000000000
+ arch_safe_halt arch/x86/kernel/process.c:767 [inline]
+ default_idle+0x9/0x20 arch/x86/kernel/process.c:768
+ default_idle_call+0x72/0xb0 kernel/sched/idle.c:122
+ cpuidle_idle_call kernel/sched/idle.c:201 [inline]
+ do_idle+0x2e0/0x540 kernel/sched/idle.c:364
+ cpu_startup_entry+0x43/0x60 kernel/sched/idle.c:467
+ start_secondary+0x101/0x110 arch/x86/kernel/smpboot.c:312
+ common_startup_64+0x13e/0x157
+ </TASK>
+BUG: sleeping function called from invalid context at kernel/locking/mutex.c:623
+in_atomic(): 1, irqs_disabled(): 1, non_block: 0, pid: 0, name: swapper/1
+preempt_count: 101, expected: 0
+RCU nest depth: 0, expected: 0
+INFO: lockdep is turned off.
+irq event stamp: 313826
+hardirqs last  enabled at (313825): [<ffffffff81bab9cc>] class_irqsave_destructor include/linux/irqflags.h:268 [inline]
+hardirqs last  enabled at (313825): [<ffffffff81bab9cc>] tick_nohz_idle_exit+0x29c/0x730 kernel/time/tick-sched.c:1430
+hardirqs last disabled at (313826): [<ffffffff8c34dac8>] __schedule+0x2d8/0x5c80 kernel/sched/core.c:7350
+softirqs last  enabled at (313820): [<ffffffff8189eaae>] __do_softirq kernel/softirq.c:703 [inline]
+softirqs last  enabled at (313820): [<ffffffff8189eaae>] invoke_softirq kernel/softirq.c:542 [inline]
+softirqs last  enabled at (313820): [<ffffffff8189eaae>] __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+softirqs last disabled at (313811): [<ffffffff8189eaae>] __do_softirq kernel/softirq.c:703 [inline]
+softirqs last disabled at (313811): [<ffffffff8189eaae>] invoke_softirq kernel/softirq.c:542 [inline]
+softirqs last disabled at (313811): [<ffffffff8189eaae>] __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+Preemption disabled at:
+[<ffffffff82460bc5>] __free_frozen_pages+0x7e5/0xe10 mm/page_alloc.c:3015
+CPU: 1 UID: 0 PID: 0 Comm: swapper/1 Tainted: G        W            syzkaller #0 PREEMPT(full) 
+Tainted: [W]=WARN
+Hardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 12/15/2026
+Call Trace:
+ <IRQ>
+ dump_stack_lvl+0xe8/0x150 lib/dump_stack.c:120
+ __might_resched+0x36a/0x4c0 kernel/sched/core.c:9324
+ __mutex_lock_common kernel/locking/mutex.c:623 [inline]
+ __mutex_lock+0x117/0x15a0 kernel/locking/mutex.c:821
+ roccat_report_event+0xb3/0x3f0 drivers/hid/hid-roccat.c:284
+ savu_report_to_chrdev drivers/hid/hid-roccat-savu.c:168 [inline]
+ savu_raw_event+0x21f/0x340 drivers/hid/hid-roccat-savu.c:189
+ __hid_input_report+0x41c/0x580 drivers/hid/hid-core.c:2174
+ hid_ctrl+0x204/0x580 drivers/hid/usbhid/hid-core.c:485
+ __usb_hcd_giveback_urb+0x378/0x540 drivers/usb/core/hcd.c:1657
+ dummy_timer+0xa9a/0x4ce0 drivers/usb/gadget/udc/dummy_hcd.c:2051
+ __run_hrtimer kernel/time/hrtimer.c:2109 [inline]
+ __hrtimer_run_queues+0x3bc/0xa10 kernel/time/hrtimer.c:2166
+ hrtimer_run_softirq+0x1e3/0x2e0 kernel/time/hrtimer.c:2183
+ handle_softirqs+0x265/0x8d0 kernel/softirq.c:669
+ __do_softirq kernel/softirq.c:703 [inline]
+ invoke_softirq kernel/softirq.c:542 [inline]
+ __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+ irq_exit_rcu+0x9/0x30 kernel/softirq.c:817
+ instr_sysvec_apic_timer_interrupt arch/x86/kernel/apic/apic.c:1073 [inline]
+ sysvec_apic_timer_interrupt+0xa6/0xc0 arch/x86/kernel/apic/apic.c:1073
+ </IRQ>
+ <TASK>
+ asm_sysvec_apic_timer_interrupt+0x1a/0x20 arch/x86/include/asm/idtentry.h:674
+RIP: 0010:pv_native_safe_halt+0xf/0x20 arch/x86/kernel/paravirt.c:64
+Code: 6b 86 02 e9 83 0a 03 00 cc cc cc 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 f3 0f 1e fa 66 90 0f 00 2d 03 a0 15 00 fb f4 <c3> cc cc cc cc cc cc cc cc cc cc cc cc cc cc cc cc 90 90 90 90 90
+RSP: 0018:ffffc900001d7e40 EFLAGS: 00000246
+RAX: ffff888123236000 RBX: ffffffff819d4870 RCX: 8000000000000001
+RDX: 0000000000000001 RSI: ffffffff8cb079a0 RDI: ffffffff819d4870
+RBP: ffffc900001d7f10 R08: ffff8880b8333fdb R09: 1ffff110170667fb
+R10: dffffc0000000000 R11: ffffed10170667fc R12: 0000000000000000
+R13: 1ffff11003a67000 R14: 1ffff9200003afd0 R15: dffffc0000000000
+ arch_safe_halt arch/x86/kernel/process.c:767 [inline]
+ default_idle+0x9/0x20 arch/x86/kernel/process.c:768
+ default_idle_call+0x72/0xb0 kernel/sched/idle.c:122
+ cpuidle_idle_call kernel/sched/idle.c:201 [inline]
+ do_idle+0x2e0/0x540 kernel/sched/idle.c:364
+ cpu_startup_entry+0x43/0x60 kernel/sched/idle.c:467
+ start_secondary+0x101/0x110 arch/x86/kernel/smpboot.c:312
+ common_startup_64+0x13e/0x157
+ </TASK>
+BUG: sleeping function called from invalid context at kernel/locking/mutex.c:623
+in_atomic(): 1, irqs_disabled(): 1, non_block: 0, pid: 0, name: swapper/1
+preempt_count: 101, expected: 0
+RCU nest depth: 0, expected: 0
+INFO: lockdep is turned off.
+irq event stamp: 313826
+hardirqs last  enabled at (313825): [<ffffffff81bab9cc>] class_irqsave_destructor include/linux/irqflags.h:268 [inline]
+hardirqs last  enabled at (313825): [<ffffffff81bab9cc>] tick_nohz_idle_exit+0x29c/0x730 kernel/time/tick-sched.c:1430
+hardirqs last disabled at (313826): [<ffffffff8c34dac8>] __schedule+0x2d8/0x5c80 kernel/sched/core.c:7350
+softirqs last  enabled at (313820): [<ffffffff8189eaae>] __do_softirq kernel/softirq.c:703 [inline]
+softirqs last  enabled at (313820): [<ffffffff8189eaae>] invoke_softirq kernel/softirq.c:542 [inline]
+softirqs last  enabled at (313820): [<ffffffff8189eaae>] __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+softirqs last disabled at (313811): [<ffffffff8189eaae>] __do_softirq kernel/softirq.c:703 [inline]
+softirqs last disabled at (313811): [<ffffffff8189eaae>] invoke_softirq kernel/softirq.c:542 [inline]
+softirqs last disabled at (313811): [<ffffffff8189eaae>] __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+Preemption disabled at:
+[<ffffffff82460bc5>] __free_frozen_pages+0x7e5/0xe10 mm/page_alloc.c:3015
+CPU: 1 UID: 0 PID: 0 Comm: swapper/1 Tainted: G        W            syzkaller #0 PREEMPT(full) 
+Tainted: [W]=WARN
+Hardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 12/15/2026
+Call Trace:
+ <IRQ>
+ dump_stack_lvl+0xe8/0x150 lib/dump_stack.c:120
+ __might_resched+0x36a/0x4c0 kernel/sched/core.c:9324
+ __mutex_lock_common kernel/locking/mutex.c:623 [inline]
+ __mutex_lock+0x117/0x15a0 kernel/locking/mutex.c:821
+ roccat_report_event+0xb3/0x3f0 drivers/hid/hid-roccat.c:284
+ savu_report_to_chrdev drivers/hid/hid-roccat-savu.c:168 [inline]
+ savu_raw_event+0x21f/0x340 drivers/hid/hid-roccat-savu.c:189
+ __hid_input_report+0x41c/0x580 drivers/hid/hid-core.c:2174
+ hid_ctrl+0x204/0x580 drivers/hid/usbhid/hid-core.c:485
+ __usb_hcd_giveback_urb+0x378/0x540 drivers/usb/core/hcd.c:1657
+ dummy_timer+0xa9a/0x4ce0 drivers/usb/gadget/udc/dummy_hcd.c:2051
+ __run_hrtimer kernel/time/hrtimer.c:2109 [inline]
+ __hrtimer_run_queues+0x3bc/0xa10 kernel/time/hrtimer.c:2166
+ hrtimer_run_softirq+0x1e3/0x2e0 kernel/time/hrtimer.c:2183
+ handle_softirqs+0x265/0x8d0 kernel/softirq.c:669
+ __do_softirq kernel/softirq.c:703 [inline]
+ invoke_softirq kernel/softirq.c:542 [inline]
+ __irq_exit_rcu+0xce/0x250 kernel/softirq.c:794
+ irq_exit_rcu+0x9/0x30 kernel/softirq.c:817
+ instr_sysvec_apic_timer_interrupt arch/x86/kernel/apic/apic.c:1073 [inline]
+ sysvec_apic_timer_interrupt+0xa6/0xc0 arch/x86/kernel/apic/apic.c:1073
+ </IRQ>
+ <TASK>
+ asm_sysvec_apic_timer_interrupt+0x1a/0x20 arch/x86/include/asm/idtentry.h:674
+RIP: 0010:pv_native_safe_halt+0xf/0x20 arch/x86/kernel/paravirt.c:64
+Code: 6b 86 02 e9 83 0a 03 00 cc cc cc 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 f3 0f 1e fa 66 90 0f 00 2d 03 a0 15 00 fb f4 <c3> cc cc cc cc cc cc cc cc cc cc cc cc cc cc cc cc 90 90 90 90 90
+RSP: 0018:ffffc900001d7e40 EFLAGS: 00000246
+RAX: ffff888123236000 RBX: ffffffff819d4870 RCX: 8000000000000001
+RDX: 0000000000000001 RSI: ffffffff8cb079a0 RDI: ffffffff819d4870
+RBP: ffffc900001d7f10 R08: ffff8880b8333fdb R09: 1ffff110170667fb
+R10: dffffc0000000000 R11: ffffed10170667fc R12: 0000000000000000
+R13: 1ffff11003a67000 R14: 1ffff9200003afd0 R15: dffffc0000000000
+ arch_safe_halt arch/x86/kernel/process.c:767 [inline]
+ default_idle+0x9/0x20 arch/x86/kernel/process.c:768
+ default_idle_call+0x72/0xb0 kernel/sched/idle.c:122
+ cpuidle_idle_call kernel/sched/idle.c:201 [inline]
+ do_idle+0x2e0/0x540 kernel/sched/idle.c:364
+ cpu_startup_entry+0x43/0x60 kernel/sched/idle.c:467
+ start_secondary+0x101/0x110 arch/x86/kernel/smpboot.c:312
+ common_startup_64+0x13e/0x157
+ </TASK>
+----------------
+Code disassembly (best guess):
+   0:	c1 e8 03             	shr    $0x3,%eax
+   3:	42 0f b6 04 28       	movzbl (%rax,%r13,1),%eax
+   8:	84 c0                	test   %al,%al
+   a:	0f 85 b3 1c 00 00    	jne    0x1cc3
+  10:	83 3d e9 7c ab 05 02 	cmpl   $0x2,0x5ab7ce9(%rip)        # 0x5ab7d00
+  17:	0f 84 78 16 00 00    	je     0x1695
+  1d:	0f 1f 44 00 00       	nopl   0x0(%rax,%rax,1)
+  22:	4d 8d a6 80 6c 10 95 	lea    -0x6aef9380(%r14),%r12
+  29:	9c                   	pushf
+* 2a:	58                   	pop    %rax <-- trapping instruction
+  2b:	fa                   	cli
+  2c:	a9 00 02 00 00       	test   $0x200,%eax
+  31:	74 05                	je     0x38
+  33:	e8 68 0e 9e f5       	call   0xf59e0ea0
+  38:	31 ff                	xor    %edi,%edi
+  3a:	83 7c 24 20 00       	cmpl   $0x0,0x20(%rsp)
+  3f:	40                   	rex

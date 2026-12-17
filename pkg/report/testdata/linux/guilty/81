@@ -1,0 +1,60 @@
+FILE: kernel/smp.c
+
+==================================================================
+BUG: KCSAN: data-race in __flush_smp_call_function_queue / smp_call_function_single_async
+
+write (marked) to 0xffff888237d2cf88 of 4 bytes by interrupt on cpu 1:
+ csd_unlock kernel/smp.c:441 [inline]
+ __flush_smp_call_function_queue+0x47b/0x900 kernel/smp.c:657
+ generic_smp_call_function_single_interrupt+0x13/0x20 kernel/smp.c:544
+ __sysvec_call_function_single+0x24/0x120 arch/x86/kernel/smp.c:272
+ instr_sysvec_call_function_single arch/x86/kernel/smp.c:267 [inline]
+ sysvec_call_function_single+0x66/0x80 arch/x86/kernel/smp.c:267
+ asm_sysvec_call_function_single+0x1a/0x20 arch/x86/include/asm/idtentry.h:681
+ __filemap_get_folio include/linux/pagemap.h:758 [inline]
+ write_begin_get_folio include/linux/pagemap.h:784 [inline]
+ ext4_write_begin+0x340/0xda0 fs/ext4/inode.c:1503
+ ext4_da_write_begin+0x25b/0x790 fs/ext4/inode.c:3357
+ generic_perform_write+0x1bc/0x580 mm/filemap.c:4417
+ ext4_buffered_write_iter+0x352/0x5c0 fs/ext4/file.c:382
+ ext4_file_write_iter+0x3b8/0x10e0 fs/ext4/file.c:-1
+ iter_file_splice_write+0x6a6/0xa80 fs/splice.c:660
+ do_splice_from fs/splice.c:863 [inline]
+ direct_splice_actor+0x153/0x270 fs/splice.c:1114
+ splice_direct_to_actor+0x2f5/0x680 fs/splice.c:1023
+ do_splice_direct_actor fs/splice.c:1157 [inline]
+ do_splice_direct+0x119/0x1a0 fs/splice.c:1183
+ do_sendfile+0x37d/0x640 fs/read_write.c:1351
+ __do_sys_sendfile64 fs/read_write.c:1412 [inline]
+ __se_sys_sendfile64 fs/read_write.c:1398 [inline]
+ __x64_sys_sendfile64+0x105/0x150 fs/read_write.c:1398
+ x64_sys_call+0x1015/0x2550 arch/x86/include/generated/asm/syscalls_64.h:41
+ do_syscall_x64 arch/x86/entry/syscall_64.c:61 [inline]
+ do_syscall_64+0x11e/0x3a0 arch/x86/entry/syscall_64.c:89
+ entry_SYSCALL_64_after_hwframe+0x77/0x7f
+
+read to 0xffff888237d2cf88 of 4 bytes by task 9655 on cpu 0:
+ smp_call_function_single_async+0x28/0xb0 kernel/smp.c:825
+ enqueue_task kernel/sched/core.c:2225 [inline]
+ activate_task kernel/sched/core.c:2265 [inline]
+ ttwu_do_activate+0x65/0x210 kernel/sched/core.c:3922
+ ttwu_queue kernel/sched/core.c:4175 [inline]
+ try_to_wake_up+0x3f8/0x6b0 kernel/sched/core.c:4508
+ signal_wake_up_state kernel/signal.c:741 [inline]
+ signal_wake_up include/linux/sched/signal.h:474 [inline]
+ zap_other_threads+0x250/0x320 kernel/signal.c:1389
+ do_group_exit+0xe3/0x140 kernel/exit.c:1118
+ __do_sys_exit_group kernel/exit.c:1134 [inline]
+ __se_sys_exit_group kernel/exit.c:1132 [inline]
+ __x64_sys_exit_group+0x1f/0x20 kernel/exit.c:1132
+ x64_sys_call+0x254f/0x2550 arch/x86/include/generated/asm/syscalls_64.h:232
+ do_syscall_x64 arch/x86/entry/syscall_64.c:61 [inline]
+ do_syscall_64+0x11e/0x3a0 arch/x86/entry/syscall_64.c:89
+ entry_SYSCALL_64_after_hwframe+0x77/0x7f
+
+value changed: 0x00000001 -> 0x00000000
+
+Reported by Kernel Concurrency Sanitizer on:
+CPU: 0 UID: 0 PID: 9655 Comm: syz.2.1694 Not tainted syzkaller #0 PREEMPT(lazy) 
+Hardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 11/25/2026
+==================================================================

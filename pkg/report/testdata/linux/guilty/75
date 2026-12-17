@@ -1,0 +1,14 @@
+FILE: sound/usb/line6/pcm.c
+
+------------[ cut here ]------------
+do not call blocking ops when !TASK_RUNNING; state=1 set at [<000000008ed046ea>] do_nanosleep+0x10c/0x6a0
+WARNING: CPU: 0 PID: 5915 at kernel/sched/core.c:6136 __might_sleep+0x13a/0x190 kernel/sched/core.c:6136
+Modules linked in:
+CPU: 0 PID: 5915 Comm: syz-executor.5 Not tainted 5.1.0-rc3-319004-g43151d6 #6
+Hardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 01/01/2011
+RIP: 0010:__might_sleep+0x13a/0x190 kernel/sched/core.c:6136
+Call Trace:
+ __might_sleep+0x13a/0x190 kernel/sched/core.c:6136
+ mutex_lock_nested+0x37/0x3f0 kernel/locking/mutex.c:908
+ line6_pcm_acquire+0x120/0x300 sound/usb/line6/pcm.c:450
+ snd_line6_capture_open+0x50/0x90 sound/usb/line6/capture.c:120
