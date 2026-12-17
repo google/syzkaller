@@ -125,24 +125,7 @@ func run(configFile string, exitOnUpgrade, autoUpdate bool, syzkallerDir, name s
 	ctx, stop := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		for {
-			ok, err := s.poll(ctx)
-			if err != nil {
-				log.Error(err)
-				dash.LogError("syz-agent", "%v", err)
-			}
-			var delay time.Duration
-			if !ok {
-				// Don't poll dashboard too often, if there are no jobs,
-				// or errors are happenning.
-				delay = 10 * time.Second
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(delay):
-			}
-		}
+		s.pollLoop(ctx)
 	})
 
 	select {
@@ -208,9 +191,35 @@ type Server struct {
 	workdir         string
 	syzkallerDir    string
 	overQuotaModels map[string]time.Time
+	execute         func(context.Context, *dashapi.AIJobPollResp) (map[string]any, error)
+}
+
+func (s *Server) pollLoop(ctx context.Context) {
+	for ctx.Err() == nil {
+		ok, err := s.poll(ctx)
+		if err != nil {
+			log.Error(err)
+			s.dash.LogError("syz-agent", "%v", err)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if !ok {
+			// Don't poll dashboard too often, if there are no jobs,
+			// or errors are happenning.
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(10 * time.Second):
+			}
+		}
+	}
 }
 
 func (s *Server) poll(ctx context.Context) (bool, error) {
+	if ctx.Err() != nil {
+		return false, nil
+	}
 	s.resetModelQuota()
 	req := &dashapi.AIJobPollReq{
 		AgentName:    s.name,
@@ -242,7 +251,11 @@ func (s *Server) poll(ctx context.Context) (bool, error) {
 	doneReq := &dashapi.AIJobDoneReq{
 		ID: resp.ID,
 	}
-	results, jobErr := s.executeJob(ctx, resp)
+	execute := s.execute
+	if execute == nil {
+		execute = s.executeJob
+	}
+	results, jobErr := execute(ctx, resp)
 	doneReq.Results = results
 	if jobErr != nil {
 		// Errors may include verbose errors from running git/make/grep/etc binaries.
