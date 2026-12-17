@@ -108,6 +108,7 @@ SYZOS exposes specific APIs to fuzz privileged x86 instructions:
 * **`SYZOS_API_CPUID`:** Executes the `CPUID` instruction.
 * **`SYZOS_API_WRMSR` / `SYZOS_API_RDMSR`:** Reads/Writes Model Specific Registers.
 * **`SYZOS_API_WR_CRN` / `SYZOS_API_RD_CRN` / `SYZOS_API_WR_DRN` / `SYZOS_API_RD_DRN`:** Writes and reads Control Registers and Debug Registers.
+* **`SYZOS_API_CLTS` / `SYZOS_API_LMSW`:** Clears `CR0.TS` (`clts`) and loads the Machine Status Word (`lmsw`, `CR0[3:0]`).
 * **`SYZOS_API_IN_DX` / `SYZOS_API_OUT_DX`:** Executes I/O port operations.
 * **`SYZOS_API_HYPERCALL`:** Executes L1 hypercalls (`vmcall` / `vmmcall`) with guest register and payload buffers.
 
