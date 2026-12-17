@@ -61,7 +61,7 @@
         "count": 3,
         "cpu": 2,
         "mem": 4096,
-        "qemu_args": "-machine virt,virtualization=on -cpu max -accel tcg,thread=multi"
+        "qemu_args": "-machine virt,virtualization=on,gic-version=4 -cpu max -accel tcg,thread=multi"
       }
     },
     "linux/arm64-gce": {
@@ -97,7 +97,7 @@
         "count": 3,
         "cpu": 2,
         "mem": 4096,
-        "qemu_args": "-machine virt,virtualization=on -cpu max -accel tcg,thread=multi"
+        "qemu_args": "-machine virt,virtualization=on,gic-version=4 -cpu max -accel tcg,thread=multi"
       }
     },
     "linux/riscv64": {
