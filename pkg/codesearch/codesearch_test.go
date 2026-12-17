@@ -14,6 +14,7 @@ import (
 	"github.com/google/syzkaller/pkg/clangtool/tooltest"
 	"github.com/google/syzkaller/pkg/osutil"
 	clangtoolimpl "github.com/google/syzkaller/tools/clang/codesearch"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -243,4 +244,32 @@ func TestReadFileSymlinkEscape(t *testing.T) {
 	require.Error(t, err)
 	require.Empty(t, subdirs)
 	require.Empty(t, files)
+}
+
+func TestHasFunction(t *testing.T) {
+	index := &Index{
+		db: &Database{
+			Definitions: []*Definition{
+				{Name: "target_func", Kind: EntityKindFunction},
+				{Name: "target_struct", Kind: EntityKindStruct},
+			},
+		},
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		{name: "function_exists", input: "target_func", want: true},
+		{name: "struct_rejected", input: "target_struct", want: false},
+		{name: "missing", input: "nonexistent", want: false},
+		{name: "empty", input: "", want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, index.HasFunction(tc.input))
+		})
+	}
 }

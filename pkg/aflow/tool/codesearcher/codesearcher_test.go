@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/syzkaller/pkg/aflow"
 	"github.com/google/syzkaller/pkg/codesearch"
+	"github.com/stretchr/testify/require"
 )
 
 func TestStructLayout(t *testing.T) {
@@ -154,6 +155,53 @@ func TestExtractFunctionNotFound(t *testing.T) {
 		extractFunctionResult{},
 		"no function found at line 1 in file source0.c",
 	)
+}
+
+func TestCheckSymbolsExist(t *testing.T) {
+	idx := createIndex(t).Index
+	for _, tc := range []struct {
+		name    string
+		symbols []string
+	}{
+		{name: "nil", symbols: nil},
+		{name: "empty", symbols: []string{}},
+		{name: "single", symbols: []string{"open"}},
+		{name: "multiple", symbols: []string{"open", "close"}},
+		{name: "constprop", symbols: []string{"open.constprop.0"}},
+		{name: "isra_part", symbols: []string{"open.isra.0.part.1"}},
+		{name: "constprop_cold", symbols: []string{"open.constprop.0.cold"}},
+	} {
+		t.Run("found/"+tc.name, func(t *testing.T) {
+			aflow.TestAction(t, CheckSymbolsExist, "",
+				checkSymbolsExistArgs{Index: idx, CheckSymbols: tc.symbols},
+				struct{}{}, "",
+			)
+		})
+	}
+
+	missing := []struct {
+		name    string
+		symbols []string
+		bad     string
+	}{
+		{name: "trailing_dot", symbols: []string{"open."}, bad: "open."},
+		{name: "bad_suffix", symbols: []string{"open.bad suffix"}, bad: "open.bad suffix"},
+		{name: "nonexistent", symbols: []string{"no_such_func"}, bad: "no_such_func"},
+		{name: "second_missing", symbols: []string{"open", "no_such_func"}, bad: "no_such_func"},
+		{name: "struct_name", symbols: []string{"struct_in_c_file"}, bad: "struct_in_c_file"},
+		{name: "empty_element", symbols: []string{""}, bad: ""},
+	}
+	for _, tc := range missing {
+		t.Run("missing/"+tc.name, func(t *testing.T) {
+			aflow.TestAction(t, CheckSymbolsExist, "",
+				checkSymbolsExistArgs{Index: idx, CheckSymbols: tc.symbols},
+				struct{}{}, `symbol "`+tc.bad+`" not found in kernel index`,
+			)
+			_, err := checkSymbolsExist(aflow.NewTestContext(t),
+				checkSymbolsExistArgs{Index: idx, CheckSymbols: tc.symbols})
+			require.True(t, aflow.IsFlowError(err), "expected FlowError for %q, got %v", tc.symbols, err)
+		})
+	}
 }
 
 func createIndex(t *testing.T) prepareResult {
