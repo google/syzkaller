@@ -53,3 +53,14 @@ func TestPathMatchOrder(t *testing.T) {
 	// If we first exclude a/, then a/b/c never matches.
 	assert.Empty(t, m.Match("a/b/c"))
 }
+
+func TestPathMatcherDeterministicOrder(t *testing.T) {
+	z := &Subsystem{Name: "zeta", PathRules: []PathRule{{IncludeRegexp: `^shared/.*$`}}}
+	a := &Subsystem{Name: "alpha", PathRules: []PathRule{{IncludeRegexp: `^shared/.*$`}}}
+	m := &Subsystem{Name: "mid", PathRules: []PathRule{{IncludeRegexp: `^shared/.*$`}}}
+	matcher := MakePathMatcher([]*Subsystem{z, a, m})
+
+	for range 50 {
+		assert.Equal(t, []*Subsystem{a, m, z}, matcher.Match("shared/file.c"))
+	}
+}

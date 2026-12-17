@@ -179,6 +179,21 @@ func TestExtractFromPaths(t *testing.T) {
 	}
 }
 
+func TestExtractorDeterministicOrder(t *testing.T) {
+	a, b, z := &Subsystem{Name: "alpha"}, &Subsystem{Name: "beta"}, &Subsystem{Name: "zeta"}
+	extractor := &Extractor{
+		raw: &testRawExtractor{
+			perPath: map[string][]*Subsystem{"a.c": {a}, "b.c": {b}, "z.c": {z}},
+		},
+	}
+	tied := []*Crash{{GuiltyPath: "z.c"}, {GuiltyPath: "a.c"}, {GuiltyPath: "b.c"}}
+	weighted := []*Crash{{GuiltyPath: "a.c"}, {GuiltyPath: "z.c"}, {GuiltyPath: "z.c"}}
+	for range 50 {
+		assert.Equal(t, []*Subsystem{a, b, z}, extractor.Extract(tied))
+		assert.Equal(t, []*Subsystem{z, a}, extractor.Extract(weighted))
+	}
+}
+
 type testRawExtractor struct {
 	perPath map[string][]*Subsystem
 	perProg []progSubsystems
