@@ -443,7 +443,10 @@ func createNotification(ctx context.Context, typ dashapi.BugNotif, public bool, 
 	if public {
 		notif.Maintainers = slices.Concat(crash.Maintainers, kernelRepo.CC.Maintainers)
 	}
-	if (public || reporting.moderation) && bugReporting.CC != "" {
+	// bugReporting.CC accumulates the recipients of all emails that mentioned the bug.
+	// The upstreaming notification only tells the current reporting stage that the bug leaves it,
+	// and the next stage gets a full report anyway, so don't send the notification to these people.
+	if typ != dashapi.BugNotifUpstream && (public || reporting.moderation) && bugReporting.CC != "" {
 		notif.CC = append(notif.CC, strings.Split(bugReporting.CC, "|")...)
 	}
 	if mgr := bug.managerConfig(ctx); mgr != nil {
