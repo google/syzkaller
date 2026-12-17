@@ -1,0 +1,47 @@
+FILE: fs/select.c
+
+INFO: trying to register non-static key.
+The code is fine but needs lockdep annotation, or maybe
+you didn't initialize this object before use?
+turning off the locking correctness validator.
+CPU: 1 UID: 0 PID: 4404 Comm: dhcpcd Tainted: G             L      syzkaller #0 PREEMPT 
+Tainted: [L]=SOFTLOCKUP
+Hardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 08/14/2026
+Call trace:
+ show_stack+0x2c/0x3c arch/arm64/kernel/stacktrace.c:499 (C)
+ __dump_stack+0x30/0x40 lib/dump_stack.c:94
+ dump_stack_lvl+0xd8/0x12c lib/dump_stack.c:120
+ dump_stack+0x1c/0x28 lib/dump_stack.c:129
+ assign_lock_key+0xcc/0xdc kernel/locking/lockdep.c:1028
+ register_lock_class+0xf8/0x31c kernel/locking/lockdep.c:1343
+ __lock_acquire+0x140/0x2b08 kernel/locking/lockdep.c:5162
+ lock_acquire+0x13c/0x320 kernel/locking/lockdep.c:5942
+ __raw_spin_lock_irqsave include/linux/spinlock_api_smp.h:155 [inline]
+ _raw_spin_lock_irqsave+0x5c/0x7c kernel/locking/spinlock.c:181
+ class_raw_spinlock_irqsave_constructor include/linux/spinlock.h:595 [inline]
+ try_to_wake_up+0x64/0xfe0 kernel/sched/core.c:4365
+ default_wake_function+0x58/0x74 kernel/sched/core.c:7674
+ __pollwake fs/select.c:205 [inline]
+ pollwake+0x15c/0x208 fs/select.c:215
+ __wake_up_common+0x104/0x180 kernel/sched/wait.c:108
+ __wake_up_common_lock+0x4c/0x78 kernel/sched/wait.c:125
+ __wake_up_sync_key+0x20/0x2c kernel/sched/wait.c:188
+ sock_def_readable+0x208/0x5d0 net/core/sock.c:3739
+ unix_dgram_sendmsg+0xc18/0x10d4 net/unix/af_unix.c:2304
+ unix_seqpacket_sendmsg+0x108/0x1d0 net/unix/af_unix.c:2549
+ sock_sendmsg_nosec net/socket.c:800 [inline]
+ __sock_sendmsg+0xc8/0x188 net/socket.c:818
+ sock_write_iter+0x220/0x310 net/socket.c:1269
+ do_iter_readv_writev+0x48c/0x6f8 fs/read_write.c:-1
+ vfs_writev+0x2a8/0x630 fs/read_write.c:1058
+ do_writev+0x134/0x2a8 fs/read_write.c:1104
+ __do_sys_writev fs/read_write.c:1172 [inline]
+ __se_sys_writev fs/read_write.c:1169 [inline]
+ __arm64_sys_writev+0x88/0x9c fs/read_write.c:1169
+ __invoke_syscall arch/arm64/kernel/syscall.c:35 [inline]
+ invoke_syscall+0x98/0x244 arch/arm64/kernel/syscall.c:49
+ el0_svc_common+0xec/0x23c arch/arm64/kernel/syscall.c:121
+ do_el0_svc+0x4c/0x5c arch/arm64/kernel/syscall.c:140
+ el0_svc+0x60/0x1d8 arch/arm64/kernel/entry-common.c:796
+ el0t_64_sync_handler+0x44/0x104 arch/arm64/kernel/entry-common.c:815
+ el0t_64_sync+0x198/0x19c arch/arm64/kernel/entry.S:606
