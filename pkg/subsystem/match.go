@@ -4,6 +4,7 @@
 package subsystem
 
 import (
+	"cmp"
 	"maps"
 	"regexp"
 	"slices"
@@ -60,7 +61,9 @@ func (p *PathMatcher) Match(path string) []*Subsystem {
 		}
 		ret[m.object] = struct{}{}
 	}
-	return slices.Collect(maps.Keys(ret))
+	return slices.SortedFunc(maps.Keys(ret), func(a, b *Subsystem) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
 }
 
 func buildMatch(rule PathRule, item *Subsystem) *match {

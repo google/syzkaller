@@ -89,3 +89,14 @@ func TestRawExtractorSpecializedSyscalls(t *testing.T) {
 		assert.ElementsMatch(t, tc.want, obj.FromProg([]byte(tc.prog)), tc.prog)
 	}
 }
+
+func TestRawExtractorDeterministicOrder(t *testing.T) {
+	z := &Subsystem{Name: "zeta", Syscalls: []string{"syz_foo"}}
+	a := &Subsystem{Name: "alpha", Syscalls: []string{"syz_bar"}}
+	m := &Subsystem{Name: "mid", Syscalls: []string{"syz_baz"}}
+	obj := makeRawExtractor([]*Subsystem{z, a, m})
+	progBytes := []byte("syz_foo(0x0)\nsyz_baz(0x0)\nsyz_bar(0x0)\n")
+	for range 50 {
+		assert.Equal(t, []*Subsystem{a, m, z}, obj.FromProg(progBytes))
+	}
+}
