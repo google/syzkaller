@@ -58,6 +58,25 @@ In each iteration, the following steps are executed:
 - `ReproducedBugTitle`: Title of the reproduced crash.
 - `ReproducedCrashReport`: Full crash report.
 
+## `trigger-bug` Variant
+
+The `trigger-bug` workflow (`ai.WorkflowTriggerBug`) reuses the `repro-c` pipeline to find and trigger a bug from a general target description (such as a kernel function, subsystem, commit diff, KCSAN report, or variant-analysis lead) rather than reproducing a pre-existing crash report.
+
+### Differences from `repro-c`
+- **Inputs**: Takes `TargetDescription` and an optional `CheckSymbols` slice (`[]string`, currently supporting C function definitions only) instead of `BugDescription` and `RootCauseAnalysis`.
+- **Preprocessing**:
+  - `prepare-trigger-bug-description` validates that `TargetDescription` is non-empty and that every entry in `CheckSymbols` passes `ai.ValidKernelSymbolName` (C identifier with optional compiler clone suffixes), appends console-visible sanitizers detected from `KernelConfig` (`KASAN`, `KMSAN`, `KCSAN`, `UBSAN`), and outputs `BugDescription`.
+  - After `codesearcher.PrepareIndex`, when `CheckSymbols` is non-empty, `codesearcher.CheckSymbolsExist` verifies that every listed symbol exists as a C function in the indexed kernel before starting LLM agents, failing fast with a `FlowError` if any is absent.
+- **Loop Budget & Exhaustion**: Runs up to 5 outer `DoWhile` iterations (1 capability probe plus up to 4 reproduction attempts) and uses `onMaxAttemptsNotReproduced` so reaching the outer loop limit completes cleanly with `Reproduced: false` and clears any off-target `OtherCrashReports`.
+- **Execution & Oracle**: Sets `ConsoleOnlyCrash: true` so raw C program stderr/stdout is not parsed as a kernel crash report, treats `BugExplanation` as an initial hypothesis rather than restricting `TitleMatches`, and rejects candidates that write to `/dev/kmsg`, `/dev/console`, `/dev/tty*`, or trigger sysrq (while still allowing kernel fault injection).
+
+### v1 Limitations
+- `CheckSymbols` currently only checks C function definitions (`EntityKindFunction` with bodies) in the Clang AST index, stripping `.` compiler clone suffixes (such as `.constprop.0` or `.isra.0`) before lookup.
+- Disabled-config `static inline` header stubs pass `CheckSymbolsExist` because Clang indexes them as `EntityKindFunction` definitions with bodies, and `Index.HasFunction` matches by name across all indexed definitions.
+- Duplicated function names (e.g., same-named `static` functions in different files) are checked by name only without `SourceFile` disambiguation, so `CheckSymbolsExist` passes if any definition with that name is indexed.
+- `CONFIG_DEBUG_KMEMLEAK` is excluded: leaks are only recognized as `BUG: memory leak` printed by a user-space checker on stderr, which `ConsoleOnlyCrash` ignores, so `trigger-bug` cannot detect memory leaks.
+- Inner compile-repair `DoWhile` exhaustion still fails with an error, and preventing writes to `/dev/kmsg`, `/dev/console`, `/dev/tty*`, or sysrq triggers is guarded by the oracle prompt rather than OS-level enforcement.
+
 ---
 
 ## Potential Improvements
