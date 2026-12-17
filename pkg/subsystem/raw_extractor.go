@@ -4,6 +4,8 @@
 package subsystem
 
 import (
+	"strings"
+
 	"github.com/google/syzkaller/prog"
 )
 
@@ -36,6 +38,11 @@ func (e *rawExtractor) FromProg(progBytes []byte) []*Subsystem {
 	for call := range progCalls {
 		for _, subsystem := range e.perCall[call] {
 			calls[subsystem] = struct{}{}
+		}
+		if base, _, ok := strings.Cut(call, "$"); ok {
+			for _, subsystem := range e.perCall[base] {
+				calls[subsystem] = struct{}{}
+			}
 		}
 	}
 	list := []*Subsystem{}
