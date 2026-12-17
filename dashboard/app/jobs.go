@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/google/syzkaller/dashboard/dashapi"
 	"github.com/google/syzkaller/pkg/aflow/ai"
 	"github.com/google/syzkaller/pkg/email"
+	"github.com/google/syzkaller/pkg/report/crash"
 	"github.com/google/syzkaller/pkg/vcs"
 	db "google.golang.org/appengine/v2/datastore"
 	"google.golang.org/appengine/v2/log"
@@ -918,36 +920,41 @@ func createJobResp(ctx context.Context, job *Job, jobKey *db.Key) (*dashapi.JobP
 	if err != nil {
 		return nil, false, err
 	}
-	bugKey := jobKey.Parent()
-	crashKey := db.NewKey(ctx, "Crash", "", job.CrashID, bugKey)
-	crash := new(Crash)
-	if err := db.Get(ctx, crashKey, crash); err != nil {
-		return nil, false, fmt.Errorf("job %v: failed to get crash: %w", jobID, err)
+	var crash *Crash
+	var build *Build
+	if job.CrashID != 0 {
+		crashKey := db.NewKey(ctx, "Crash", "", job.CrashID, jobKey.Parent())
+		crash = new(Crash)
+		if err := db.Get(ctx, crashKey, crash); err != nil {
+			return nil, false, fmt.Errorf("job %v: failed to get crash: %w", jobID, err)
+		}
+		build, err = loadBuild(ctx, job.Namespace, crash.BuildID)
+	} else {
+		build, err = lastManagerBuild(ctx, job.Namespace, job.Manager)
 	}
-
-	build, err := loadBuild(ctx, job.Namespace, crash.BuildID)
 	if err != nil {
 		return nil, false, err
 	}
 
-	configRef := job.KernelConfig
-	if configRef == 0 {
-		configRef = build.KernelConfig
-	}
+	configRef := cmp.Or(job.KernelConfig, build.KernelConfig)
 	kernelConfig, _, err := getText(ctx, textKernelConfig, configRef)
 	if err != nil {
 		return nil, false, err
 	}
 
-	reproCRef := crash.ReproC
-	if job.CandidateReproC != 0 {
-		reproCRef = job.CandidateReproC
+	reproCRef := job.CandidateReproC
+	var reproSyz, reproOpts []byte
+	if crash != nil {
+		if reproCRef == 0 {
+			reproCRef = crash.ReproC
+		}
+		reproSyz, err = loadReproSyz(ctx, crash)
+		if err != nil {
+			return nil, false, err
+		}
+		reproOpts = crash.ReproOpts
 	}
 	reproC, _, err := getText(ctx, textReproC, reproCRef)
-	if err != nil {
-		return nil, false, err
-	}
-	reproSyz, err := loadReproSyz(ctx, crash)
 	if err != nil {
 		return nil, false, err
 	}
@@ -990,7 +997,7 @@ func createJobResp(ctx context.Context, job *Job, jobKey *db.Key) (*dashapi.JobP
 		KernelConfig:    kernelConfig,
 		SyzkallerCommit: build.SyzkallerCommit,
 		Patch:           patch,
-		ReproOpts:       crash.ReproOpts,
+		ReproOpts:       reproOpts,
 		ReproSyz:        reproSyz,
 		ReproC:          reproC,
 	}
@@ -1238,7 +1245,7 @@ func reportCandidateReproCrash(ctx context.Context, job *Job, jobKey *db.Key, re
 		Suppressed:  req.CrashSuppressed,
 	}
 	// Backwards-compatible fallback for older syz-ci binaries that do not send CrashRecipients.
-	if len(crashReq.Recipients) == 0 && len(crashReq.GuiltyFiles) == 0 {
+	if job.CrashID != 0 && len(crashReq.Recipients) == 0 && len(crashReq.GuiltyFiles) == 0 {
 		if bugTitle, _, _ := splitDisplayTitle(job.BugTitle); req.CrashTitle == bugTitle {
 			parent := new(Crash)
 			if err := db.Get(ctx, db.NewKey(ctx, "Crash", "", job.CrashID, jobKey.Parent()), parent); err != nil {
@@ -1249,9 +1256,55 @@ func reportCandidateReproCrash(ctx context.Context, job *Job, jobKey *db.Key, re
 			crashReq.GuiltyFiles = parent.ReportElements.GuiltyFiles
 		}
 	}
-	if _, err := reportCrash(ctx, build, crashReq); err != nil {
-		log.Errorf(ctx, "job %v: failed to report candidate repro crash: %v", req.ID, err)
+	if job.CrashID == 0 {
+		if !shouldFileStandaloneCReproCrash(ctx, job.Namespace, build, crashReq) {
+			return
+		}
 	}
+	bug, err := reportCrash(ctx, build, crashReq)
+	if err != nil {
+		log.Errorf(ctx, "job %v: failed to report candidate repro crash: %v", req.ID, err)
+		return
+	}
+	if job.CrashID == 0 {
+		tx := func(ctx context.Context) error {
+			cur := new(Job)
+			if err := db.Get(ctx, jobKey, cur); err != nil {
+				return err
+			}
+			cur.Link = bugLink(bug.keyHash(ctx))
+			cur.BugTitle = bug.displayTitle()
+			_, err := db.Put(ctx, jobKey, cur)
+			return err
+		}
+		if err := runInTransaction(ctx, tx, nil); err != nil {
+			log.Errorf(ctx, "job %v: failed to save filed bug link: %v", req.ID, err)
+		}
+	}
+}
+
+func shouldFileStandaloneCReproCrash(ctx context.Context, ns string, build *Build, req *dashapi.Crash) bool {
+	nsCfg := getNsConfig(ctx, ns)
+	if nsCfg == nil || nsCfg.Decommissioned || nsCfg.DisableTestCommand != nil ||
+		req.Corrupted || req.Suppressed {
+		return false
+	}
+	if stop, err := emergentlyStopped(ctx); err != nil || stop {
+		return false
+	}
+	if !nsCfg.TransformCrash(build, req) {
+		return false
+	}
+	title := normalizeCrashTitle(req.Title)
+	if req.Corrupted || req.Suppressed || title == "" || len(bytes.TrimSpace(req.Report)) == 0 ||
+		!crashNeedsRepro(title) {
+		return false
+	}
+	switch crash.TitleToType(title) {
+	case crash.LostConnection, crash.NoOutput, crash.UnexpectedReboot, crash.SyzFailure:
+		return false
+	}
+	return true
 }
 
 func saveJobTexts(ctx context.Context, ns string, job *Job, req *dashapi.JobDoneReq) error {
@@ -1672,21 +1725,26 @@ func activeManager(ctx context.Context, manager, ns string) (string, *ConfigMana
 }
 
 func extJobID(jobKey *db.Key) string {
+	if jobKey.Parent() == nil {
+		return fmt.Sprintf("|%v", jobKey.IntID())
+	}
 	return fmt.Sprintf("%v|%v", jobKey.Parent().StringID(), jobKey.IntID())
 }
 
 func jobID2Key(ctx context.Context, id string) (*db.Key, error) {
-	keyStr := strings.Split(id, "|")
-	if len(keyStr) != 2 {
+	bugID, idStr, ok := strings.Cut(id, "|")
+	if !ok {
 		return nil, fmt.Errorf("bad job id %q", id)
 	}
-	jobKeyID, err := strconv.ParseInt(keyStr[1], 10, 64)
-	if err != nil {
+	jobKeyID, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || jobKeyID == 0 {
 		return nil, fmt.Errorf("bad job id %q", id)
 	}
-	bugKey := db.NewKey(ctx, "Bug", keyStr[0], 0, nil)
-	jobKey := db.NewKey(ctx, "Job", "", jobKeyID, bugKey)
-	return jobKey, nil
+	var parent *db.Key
+	if bugID != "" {
+		parent = db.NewKey(ctx, "Bug", bugID, 0, nil)
+	}
+	return db.NewKey(ctx, "Job", "", jobKeyID, parent), nil
 }
 
 func fetchJob(ctx context.Context, key string) (*Job, *db.Key, error) {
@@ -1712,7 +1770,6 @@ func makeJobInfo(ctx context.Context, job *Job, jobKey *db.Key, bug *Bug, build 
 		Type:             dashapi.JobType(job.Type),
 		Flags:            job.Flags,
 		Created:          job.Created,
-		BugLink:          bugLink(jobKey.Parent().StringID()),
 		ExternalLink:     job.Link,
 		User:             job.User,
 		Reporting:        job.Reporting,
@@ -1738,6 +1795,12 @@ func makeJobInfo(ctx context.Context, job *Job, jobKey *db.Key, bug *Bug, build 
 		InvalidatedBy:    job.InvalidatedBy,
 		TreeOrigin:       job.TreeOrigin,
 		OnMergeBase:      job.MergeBaseRepo != "",
+	}
+	if jobKey.Parent() != nil {
+		info.BugLink = bugLink(jobKey.Parent().StringID())
+	} else {
+		info.BugLink = job.Link
+		info.ExternalLink = ""
 	}
 	if !job.Finished.IsZero() {
 		info.Duration = job.Finished.Sub(job.LastStarted)

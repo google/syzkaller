@@ -235,6 +235,7 @@ type uiHeader struct {
 	Namespaces          []uiNamespace
 	ShowSubsystems      bool
 	ShowCoverageMenu    bool
+	ShowCRepro          bool
 	Message             string // Show message box with this message when the page loads.
 	MessageLink         string // If set, the message box also has a link to this URL.
 }
@@ -323,6 +324,8 @@ func commonHeader(ctx context.Context, r *http.Request, w http.ResponseWriter, n
 		h.BugCounts = &cached.Total
 		h.MissingBackports = cached.MissingBackports
 		h.ShowCoverageMenu = cfg.Coverage != nil
+		h.ShowCRepro = !cfg.Decommissioned && cfg.DisableTestCommand == nil &&
+			accessLevel >= cReproAccessLevel(cfg)
 	}
 	if accessLevel >= AccessUser {
 		h.CSRFToken = generateCSRFToken(ctx)

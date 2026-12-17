@@ -758,6 +758,7 @@ type Job struct {
 	Flags       dashapi.JobDoneFlags
 
 	Reported         bool   // have we reported result back to user?
+	Standalone       bool   `datastore:",omitempty"` // standalone C reproducer job without a parent Bug
 	InvalidatedBy    string // user who marked this bug as invalid, empty by default
 	BackportedCommit Commit
 }

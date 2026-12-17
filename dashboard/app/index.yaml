@@ -241,6 +241,13 @@ indexes:
   - name: Namespace
   - name: Type
 
+- kind: Job
+  properties:
+  - name: Namespace
+  - name: Standalone
+  - name: Created
+    direction: desc
+
 - kind: ReproTask
   properties:
   - name: Namespace

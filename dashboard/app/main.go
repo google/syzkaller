@@ -84,6 +84,7 @@ func initHTTPHandlers() {
 	http.Handle("/{ns}/backports", handlerWrapper(handleBackports))
 	http.Handle("/{ns}/s/{subsystem...}", handlerWrapper(handleSubsystemPage))
 	http.Handle("/{ns}/manager/{manager...}", handlerWrapper(handleManagerPage))
+	http.Handle("/{ns}/c_repro", handlerWrapper(handleCReproPage))
 	http.Handle("/{ns}/ai", handlerWrapper(handleAIJobsPage))
 	http.HandleFunc("/cron/cache_update", cacheUpdate)
 	http.HandleFunc("/cron/dungeon_preheat", handleDungeonPreheat)
@@ -1873,6 +1874,7 @@ func handleTextImpl(ctx context.Context, w http.ResponseWriter, r *http.Request,
 		return err
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// Unfortunately filename does not work in chrome on linux due to:
 	// https://bugs.chromium.org/p/chromium/issues/detail?id=608342
 	w.Header().Set("Content-Disposition", "inline; filename="+textFilename(tag))

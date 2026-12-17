@@ -1,0 +1,41 @@
+{{/*
+Copyright 2026 syzkaller project authors. All rights reserved.
+Use of this source code is governed by Apache 2 LICENSE that can be found in the LICENSE file.
+
+Submit standalone C reproducers page.
+*/}}
+
+<!doctype html>
+<html>
+<head>
+	{{template "head" .Header}}
+	<title>syzbot - C Reproducer</title>
+</head>
+<body>
+	{{template "header" .Header}}
+	{{if .Header.ShowCRepro}}
+	<form action="/{{.Header.Namespace}}/c_repro" method="POST" class="ai-jobs-form">
+		{{template "csrf_field" .Header.CSRFToken}}
+		<b>Submit a ready-to-run C reproducer</b><br>
+		<p>
+			The C reproducer will be compiled and run by <code>syz-ci</code> on the selected manager's latest kernel build.
+			If it reproduces a crash, syzbot will automatically file a new bug (or attach the C reproducer to a matching open bug).
+			Note: crash detection scans both kernel console and program output, so avoid printing kernel crash headers from the C reproducer.
+		</p>
+		<label for="manager">Manager:</label>
+		<select name="manager" id="manager" required>
+			<option value="">Select manager...</option>
+			{{range $m := .Managers}}
+				<option value="{{$m}}">{{$m}}</option>
+			{{end}}
+		</select><br><br>
+
+		<label for="repro_c">C reproducer:</label><br>
+		<textarea name="repro_c" id="repro_c" rows="20" cols="100" required placeholder="Paste a self-contained C reproducer..."></textarea><br><br>
+
+		<input type="submit" value="Submit C Reproducer">
+	</form>
+	{{end}}
+	{{template "job_list" .Jobs}}
+</body>
+</html>
