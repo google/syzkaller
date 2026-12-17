@@ -433,23 +433,28 @@ func handleAIJobCreate(ctx context.Context, r *http.Request, hdr *uiHeader) erro
 
 	args := map[string]any{}
 
+	var mgrBuild *Build
 	if config := r.PostFormValue("KernelConfig"); config != "" {
 		args["KernelConfig"] = config
 	} else if manager := r.PostFormValue("KernelConfigManager"); manager != "" {
-		build, err := lastManagerBuild(ctx, hdr.Namespace, manager)
+		var err error
+		mgrBuild, err = lastManagerBuild(ctx, hdr.Namespace, manager)
 		if err != nil {
 			return fmt.Errorf("%w: failed to get manager build config: %w", ErrClientBadRequest, err)
 		}
-		args["KernelConfigID"] = build.KernelConfig
+		args["KernelConfigID"] = mgrBuild.KernelConfig
 		args["KernelConfigManager"] = manager
-		args["VMType"] = build.BuildEnv.VMType
+		args["TargetVMArch"] = mgrBuild.VMArch
+		args["VMType"] = mgrBuild.BuildEnv.VMType
 	} else {
 		return fmt.Errorf("%w: either a custom kernel config or a manager is required", ErrClientBadRequest)
 	}
 
+	hidden := map[string]bool{}
 	for _, field := range spec.Fields {
 		if field.Hidden {
 			args[field.ID] = field.DefaultValue
+			hidden[field.ID] = true
 			continue
 		}
 		val := r.PostFormValue(field.ID)
@@ -460,6 +465,15 @@ func handleAIJobCreate(ctx context.Context, r *http.Request, hdr *uiHeader) erro
 			continue
 		}
 		args[field.ID] = val
+	}
+
+	if mgrBuild != nil {
+		if hidden["TargetOS"] {
+			args["TargetOS"] = mgrBuild.OS
+		}
+		if hidden["TargetArch"] {
+			args["TargetArch"] = mgrBuild.Arch
+		}
 	}
 
 	externalBugID := strings.TrimSpace(r.PostFormValue("ExternalBugID"))

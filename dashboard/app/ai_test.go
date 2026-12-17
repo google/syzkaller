@@ -1322,6 +1322,98 @@ func TestAIManualJobCreate(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestAIManualJobCreateManagerTarget(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	compatBuild := testBuild(1)
+	compatBuild.Manager = "ci-qemu2-arm64-compat"
+	compatBuild.OS = targets.Linux
+	compatBuild.Arch = targets.ARM
+	compatBuild.VMArch = targets.ARM64
+	compatBuild.BuildEnv = dashapi.BuildEnv{VMType: "qemu"}
+	_, err := apiUploadBuild(c.ctx, "ains", compatBuild)
+	require.NoError(t, err)
+
+	gceArm64Build := testBuild(2)
+	gceArm64Build.Manager = "ci-upstream-gce-arm64"
+	gceArm64Build.OS = targets.Linux
+	gceArm64Build.Arch = targets.ARM64
+	gceArm64Build.VMArch = targets.ARM64
+	gceArm64Build.BuildEnv = dashapi.BuildEnv{VMType: "gce"}
+	_, err = apiUploadBuild(c.ctx, "ains", gceArm64Build)
+	require.NoError(t, err)
+
+	// Register agent workflows before polling.
+	c.pollAIJob(t, "agent-manager",
+		dashapi.AIWorkflow{Type: "repro-c", Name: "repro-c"},
+		dashapi.AIWorkflow{Type: "patching", Name: "patching"},
+	)
+
+	// Manual repro-c with a compat arm-on-arm64 manager preserves TargetVMArch.
+	body, err := c.POSTForm("/ains/ai", url.Values{
+		"ai-job-create":       []string{"repro-c"},
+		"KernelRepo":          []string{"https://repo.test"},
+		"KernelCommit":        []string{"123456"},
+		"KernelConfigManager": []string{"ci-qemu2-arm64-compat"},
+		"BugDescription":      []string{"compat bug"},
+		"TargetArch":          []string{"arm"},
+	})
+	require.NoError(t, err)
+	require.Contains(t, string(body), "AI workflow repro-c is created")
+
+	job := c.pollAIJob(t, "agent-manager", dashapi.AIWorkflow{Type: "repro-c", Name: "repro-c"})
+	assert.Equal(t, "ci-qemu2-arm64-compat", job.Args["KernelConfigManager"])
+	assert.Equal(t, targets.Linux, job.Args["TargetOS"])
+	assert.Equal(t, targets.ARM, job.Args["TargetArch"])
+	assert.Equal(t, targets.ARM64, job.Args["TargetVMArch"])
+	assert.Equal(t, "qemu", job.Args["VMType"])
+	require.NoError(t, c.agentClient.AIJobDone(&dashapi.AIJobDoneReq{
+		ID:      job.ID,
+		Results: map[string]any{"status": "success"},
+	}))
+
+	// Manual patching has hidden TargetOS/TargetArch and inherits arch/vmarch/vmtype from the manager.
+	for _, tc := range []struct {
+		manager    string
+		wantArch   string
+		wantVMArch string
+		wantVMType string
+	}{
+		{
+			manager:    "ci-upstream-gce-arm64",
+			wantArch:   targets.ARM64,
+			wantVMArch: targets.ARM64,
+			wantVMType: "gce",
+		},
+		{
+			manager:    "ci-qemu2-arm64-compat",
+			wantArch:   targets.ARM,
+			wantVMArch: targets.ARM64,
+			wantVMType: "qemu",
+		},
+	} {
+		body, err := c.POSTForm("/ains/ai", url.Values{
+			"ai-job-create":       []string{"patching"},
+			"ReproC":              []string{"int main() {}"},
+			"KernelConfigManager": []string{tc.manager},
+		})
+		require.NoError(t, err)
+		require.Contains(t, string(body), "AI workflow patching is created")
+
+		job := c.pollAIJob(t, "agent-manager", dashapi.AIWorkflow{Type: "patching", Name: "patching"})
+		assert.Equal(t, tc.manager, job.Args["KernelConfigManager"])
+		assert.Equal(t, targets.Linux, job.Args["TargetOS"])
+		assert.Equal(t, tc.wantArch, job.Args["TargetArch"])
+		assert.Equal(t, tc.wantVMArch, job.Args["TargetVMArch"])
+		assert.Equal(t, tc.wantVMType, job.Args["VMType"])
+		require.NoError(t, c.agentClient.AIJobDone(&dashapi.AIJobDoneReq{
+			ID:      job.ID,
+			Results: map[string]any{"status": "success"},
+		}))
+	}
+}
+
 func TestAIReproCJobCreateFromBugPage(t *testing.T) {
 	c := NewSpannerCtx(t)
 	defer c.Close()
