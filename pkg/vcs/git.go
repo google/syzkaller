@@ -1368,25 +1368,12 @@ func (git Git) Reset() error {
 
 // Commit extracts the information about the particular git commit.
 func (git Git) Commit(hash string) (*Commit, error) {
-	const patchSeparator = "---===syzkaller-patch-separator===---"
-	output, err := git.Run("log", "--format=%H%n%s%n%ae%n%an%n%ad%n%P%n%cd%n%b"+patchSeparator,
-		"-n", "1", "-p", "-U0", "--end-of-options", hash, "--")
+	output, err := git.Run("log", "--format=%H%n%s%n%ae%n%an%n%ad%n%P%n%cd%n%b",
+		"-n", "1", "--end-of-options", hash, "--")
 	if err != nil {
 		return nil, err
 	}
-	before, after, ok := bytes.Cut(output, []byte(patchSeparator))
-	if !ok {
-		return nil, fmt.Errorf("git log output does not contain patch separator")
-	}
-	commit, err := gitParseCommit(before, nil, nil, git.ignoreCC)
-	if err != nil {
-		return nil, err
-	}
-	commit.Patch = after
-	for len(commit.Patch) != 0 && commit.Patch[0] == '\n' {
-		commit.Patch = commit.Patch[1:]
-	}
-	return commit, nil
+	return gitParseCommit(output, nil, nil, git.ignoreCC)
 }
 
 func (git Git) fetchCommits(since, base, user, domain string, greps []string, fixedStrings bool) ([]*Commit, error) {
