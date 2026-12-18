@@ -64,6 +64,7 @@ typedef enum {
 	SYZOS_API_NESTED_AMD_VMRUN_PAGING32 = 391,
 	SYZOS_API_CLTS = 392,
 	SYZOS_API_LMSW = 393,
+	SYZOS_API_SMM_STATE_WRITE_MASK = 394,
 	SYZOS_API_STOP, // Must be the last one
 } syzos_api_id;
 
@@ -499,6 +500,14 @@ struct syzos_boot_args {
 	struct mem_region regions[];
 };
 
+struct syzos_smm_state_patch {
+	uint32 state_offset;
+	uint32 reserved;
+	uint64 set_mask;
+	uint64 and_mask;
+	uint64 flip_mask;
+};
+
 struct syzos_globals {
 	uint64 alloc_offset;
 	uint64 total_size;
@@ -521,6 +530,7 @@ struct syzos_globals {
 	uint8 npt32_vm_id[KVM_MAX_VCPU];
 	uint8 npt32_mode[KVM_MAX_VCPU];
 	uint64 npt32_flags[KVM_MAX_VCPU];
+	struct syzos_smm_state_patch smm_patch;
 };
 
 #ifdef __cplusplus
@@ -600,6 +610,7 @@ GUEST_CODE static void guest_handle_nested_amd_virt_intr(struct api_call_5* cmd,
 GUEST_CODE static void guest_handle_nested_amd_vmrun_paging32(struct api_call_3* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_clts(void);
 GUEST_CODE static void guest_handle_lmsw(struct api_call_1* cmd);
+GUEST_CODE static void guest_handle_smm_state_write_mask(struct api_call_4* cmd);
 
 typedef enum {
 	UEXIT_END = (uint64)-1,
@@ -888,6 +899,9 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_LMSW) {
 			// Load Machine Status Word (CR0[3:0]).
 			guest_handle_lmsw((struct api_call_1*)cmd);
+		} else if (call == SYZOS_API_SMM_STATE_WRITE_MASK) {
+			// Install an SMM stub that mutates a 64-bit SMRAM state-save field before RSM.
+			guest_handle_smm_state_write_mask((struct api_call_4*)cmd);
 		}
 		addr += cmd->size;
 		size -= cmd->size;
@@ -935,7 +949,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 		return sizeof(struct api_call_3);
 	if ((call == SYZOS_API_NESTED_INTEL_MSR_LIST_ADD) ||
 	    (call == SYZOS_API_NESTED_INTEL_POST_INTR) ||
-	    (call == SYZOS_API_NESTED_AMD_SET_INTERCEPT))
+	    (call == SYZOS_API_NESTED_AMD_SET_INTERCEPT) ||
+	    (call == SYZOS_API_SMM_STATE_WRITE_MASK))
 		return sizeof(struct api_call_4);
 	if ((call == SYZOS_API_NESTED_MAP_PAGES) ||
 	    (call == SYZOS_API_NESTED_INTEL_VMWRITE_MASK) ||
@@ -4578,6 +4593,75 @@ guest_handle_nested_amd_vmrun_paging32(struct api_call_3* cmd, uint64 cpu_id)
 
 	uint64 exit_code = vmcb_read64((volatile uint8*)vmcb_addr, VMCB_EXIT_CODE);
 	amd_report_vmexit(cpu_id, vm_id, exit_code, l2_regs->rax);
+}
+
+GUEST_CODE static noinline void
+guest_handle_smm_state_write_mask(struct api_call_4* cmd)
+{
+	uint64 offset = cmd->args[0];
+	if (offset > X86_SYZOS_SMM_STATE_SIZE - sizeof(uint64))
+		return;
+
+	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
+	globals->smm_patch.state_offset = (uint32)(X86_SYZOS_SMM_STATE_OFFSET + offset);
+	globals->smm_patch.reserved = 0;
+	globals->smm_patch.set_mask = cmd->args[1];
+	globals->smm_patch.and_mask = ~cmd->args[2];
+	globals->smm_patch.flip_mask = cmd->args[3];
+
+	uint64 stub_start = 0;
+	uint64 stub_end = 0;
+	// Copy a real-mode 16-bit SMM stub into SMRAM at SMBASE + 0x8000.
+	// enter_smm() sets CS.base = SMBASE, CS.selector = SMBASE >> 4, and DS.base = 0
+	// with a 4 GiB limit, so 32-bit register-relative [ebx]/[esi] operands access
+	// linear RAM directly without 16-bit [di] ModRM (0x05), which 64-bit objdump
+	// in tools/check-syzos.sh decodes as (%rip).
+	asm volatile(R"(
+		leaq 1f(%%rip), %[start]
+		leaq 2f(%%rip), %[end]
+		jmp 2f
+		.code16
+	1:
+		movw %%cs, %%ax
+		movzwl %%ax, %%ebx
+		shll $4, %%ebx
+		movl $%c[patch_addr], %%esi
+		addl %c[off_state](%%esi), %%ebx
+		movl (%%ebx), %%eax
+		andl %c[off_and_lo](%%esi), %%eax
+		orl %c[off_set_lo](%%esi), %%eax
+		xorl %c[off_flip_lo](%%esi), %%eax
+		movl %%eax, (%%ebx)
+		movl 4(%%ebx), %%eax
+		andl %c[off_and_hi](%%esi), %%eax
+		orl %c[off_set_hi](%%esi), %%eax
+		xorl %c[off_flip_hi](%%esi), %%eax
+		movl %%eax, 4(%%ebx)
+		rsm
+		.code64
+	2:
+	)"
+		     : [start] "=r"(stub_start), [end] "=r"(stub_end)
+		     : [patch_addr] "i"(X86_SYZOS_ADDR_GLOBALS +
+					__builtin_offsetof(struct syzos_globals, smm_patch)),
+		       [off_state] "i"(__builtin_offsetof(struct syzos_smm_state_patch, state_offset)),
+		       [off_set_lo] "i"(__builtin_offsetof(struct syzos_smm_state_patch, set_mask)),
+		       [off_set_hi] "i"(__builtin_offsetof(struct syzos_smm_state_patch, set_mask) + 4),
+		       [off_and_lo] "i"(__builtin_offsetof(struct syzos_smm_state_patch, and_mask)),
+		       [off_and_hi] "i"(__builtin_offsetof(struct syzos_smm_state_patch, and_mask) + 4),
+		       [off_flip_lo] "i"(__builtin_offsetof(struct syzos_smm_state_patch, flip_mask)),
+		       [off_flip_hi] "i"(__builtin_offsetof(struct syzos_smm_state_patch, flip_mask) + 4)
+		     : "memory");
+
+	if (stub_end <= stub_start)
+		return;
+	uint64 stub_size = stub_end - stub_start;
+	if (stub_size > X86_SYZOS_SMM_STATE_OFFSET - X86_SYZOS_SMM_ENTRY_OFFSET)
+		return;
+
+	volatile uint8* entry =
+	    (volatile uint8*)(X86_SYZOS_ADDR_SMRAM + X86_SYZOS_SMM_ENTRY_OFFSET);
+	guest_memcpy((void*)entry, (void*)stub_start, (int)stub_size);
 }
 
 #endif // EXECUTOR_COMMON_KVM_AMD64_SYZOS_H
