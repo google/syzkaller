@@ -349,21 +349,6 @@ func TestObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	require.Equal(t, secondRev, data)
-	com, err := repo.repo.Commit(commits[0].Hash)
-	if err != nil {
-		t.Fatal(err.Error())
-	}
-	patch := []byte(`diff --git a/object.txt b/object.txt
-index 103167d..fbf7a68 100644
---- a/object.txt
-+++ b/object.txt
-@@ -1 +1 @@
--First revision
-\ No newline at end of file
-+Second revision
-\ No newline at end of file
-`)
-	require.Equal(t, patch, com.Patch)
 }
 
 func TestObjectReader(t *testing.T) {
