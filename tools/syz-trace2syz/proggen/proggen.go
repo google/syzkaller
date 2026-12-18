@@ -339,6 +339,12 @@ func (ctx *context) genBuffer(syzType *prog.BufferType, dir prog.Dir, traceType 
 		bArr := make([]byte, 8)
 		binary.LittleEndian.PutUint64(bArr, val)
 		bufVal = bArr
+	case *parser.GroupType:
+		// strace can decode an untyped byte buffer (for example, iov_base)
+		// as a nested group of structured values. The IR does not retain the
+		// original byte sequence, so use a default buffer instead of failing.
+		log.Logf(2, "cannot reconstruct buffer %q from structured trace data, using default", syzType.Name())
+		return syzType.DefaultArg(dir)
 	default:
 		log.Fatalf("unsupported type for buffer: %#v", traceType)
 	}
