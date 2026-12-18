@@ -753,8 +753,13 @@ func (p *parser) parseArgArray(typ Type, dir Dir) (Arg, error) {
 		p.Parse(']')
 		return typ.DefaultArg(dir), nil
 	}
+	fixedLen := t1.Kind == ArrayRangeLen && t1.RangeBegin == t1.RangeEnd
 	var inner []Arg
 	for i := 0; p.Char() != ']'; i++ {
+		if fixedLen && uint64(i) >= t1.RangeBegin {
+			p.eatExcessive(false, "excessive array elements")
+			break
+		}
 		arg, err := p.parseArg(t1.Elem, dir)
 		if err != nil {
 			return nil, err
@@ -765,12 +770,11 @@ func (p *parser) parseArgArray(typ Type, dir Dir) (Arg, error) {
 		}
 	}
 	p.Parse(']')
-	if t1.Kind == ArrayRangeLen && t1.RangeBegin == t1.RangeEnd {
+	if fixedLen {
 		for uint64(len(inner)) < t1.RangeBegin {
 			p.strictFailf("missing array elements")
 			inner = append(inner, t1.Elem.DefaultArg(dir))
 		}
-		inner = inner[:t1.RangeBegin]
 	}
 	return MakeGroupArg(typ, dir, inner), nil
 }
@@ -815,7 +819,7 @@ func (p *parser) parseArgUnion(typ Type, dir Dir) (Arg, error) {
 	return MakeUnionArg(typ, dir, opt, index), nil
 }
 
-// Eats excessive call arguments and struct fields to recover after description changes.
+// Eats excessive call arguments, struct fields, and array elements to recover after description changes.
 func (p *parser) eatExcessive(stopAtComma bool, what string, args ...any) {
 	p.strictFailf(what, args...)
 	paren, brack, brace := 0, 0, 0
