@@ -110,6 +110,7 @@ SYZOS exposes specific APIs to fuzz privileged x86 instructions:
 * **`SYZOS_API_WR_CRN` / `SYZOS_API_RD_CRN` / `SYZOS_API_WR_DRN` / `SYZOS_API_RD_DRN`:** Writes and reads Control Registers and Debug Registers.
 * **`SYZOS_API_CLTS` / `SYZOS_API_LMSW`:** Clears `CR0.TS` (`clts`) and loads the Machine Status Word (`lmsw`, `CR0[3:0]`).
 * **`SYZOS_API_IN_DX` / `SYZOS_API_OUT_DX`:** Executes I/O port operations.
+* **`SYZOS_API_SMM_LOAD_CODE` / `SYZOS_API_SMM_STATE_WRITE_MASK`:** Installs 16-bit SMM payloads or masks 64-bit SMRAM state-save fields before `rsm`.
 * **`SYZOS_API_HYPERCALL`:** Executes L1 hypercalls (`vmcall` / `vmmcall`) with guest register and payload buffers.
 
 #### Nested Virtualization (NV) Engine
