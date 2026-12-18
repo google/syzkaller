@@ -519,6 +519,27 @@ syzos_api_smm_state_write_mask {
 	flip_mask	int64
 }
 
+# XCR0 feature masks for SYZOS_API_XSETBV (bit 0 = x87, bit 1 = SSE, bit 2 = AVX,
+# bits 4:3 = MPX BNDREGS/BNDCSR, bits 7:5 = AVX-512 opmask/ZMM_Hi256/Hi16_ZMM, bit 9 = PKRU).
+x86_xcr0_flags = 0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x200
+
+syzos_api_xsetbv {
+	xcr	int64[0:1]
+	value	flags[x86_xcr0_flags, int64]
+}
+
+# Flags for SYZOS_API_MEM_AVX (must match executor/common_kvm_amd64_syzos.h):
+# 1: store (reg -> mem) instead of load (mem -> reg),
+# 2: 256-bit YMM transfer (VEX.L=1) instead of 128-bit XMM (VEX.L=0).
+syzos_avx_mem_flags = 1, 2
+
+syzos_api_mem_avx {
+	base	flags[kvm_guest_addrs, int64]
+	offset	int64
+	reg	int64[0:15]
+	flags	flags[syzos_avx_mem_flags, int64]
+}
+
 # IDs here must match those in executor/common_kvm_amd64_syzos.h.
 syzos_api_call$x86 [
 	uexit				syzos_api$x86[0, intptr]
@@ -569,6 +590,8 @@ syzos_api_call$x86 [
 	clts				syzos_api$x86[392, void]
 	lmsw				syzos_api$x86[393, int64]
 	smm_state_write_mask		syzos_api$x86[394, syzos_api_smm_state_write_mask]
+	xsetbv				syzos_api$x86[395, syzos_api_xsetbv]
+	mem_avx				syzos_api$x86[396, syzos_api_mem_avx]
 ] [varlen]
 
 kvm_text_x86 [

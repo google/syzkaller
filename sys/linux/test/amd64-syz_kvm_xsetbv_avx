@@ -1,0 +1,47 @@
+#
+# requires: arch=amd64 -threaded
+#
+r0 = openat$kvm(0, &AUTO='/dev/kvm\x00', 0x0, 0x0)
+r1 = ioctl$KVM_CREATE_VM(r0, AUTO, 0x0)
+r2 = syz_kvm_setup_syzos_vm$x86(r1, &(0x7f0000c00000/0x400000)=nil)
+r3 = ioctl$KVM_GET_VCPU_MMAP_SIZE(r0, AUTO)
+
+# vCPU 0: enable CR4.OSXSAVE (0x40220), configure XCR0 via @xsetbv (0x7, 0x3, 0x7),
+# perform a 256-bit AVX RAM round-trip on 0x58000, and execute a 256-bit MMIO load on 0x40200.
+#
+r4 = syz_kvm_add_vcpu$x86(r2, &AUTO={0x0, &AUTO=[@wr_crn={AUTO, AUTO, {0x4, 0x40220}}, @xsetbv={AUTO, AUTO, {0x0, 0x7}}, @xsetbv={AUTO, AUTO, {0x0, 0x3}}, @xsetbv={AUTO, AUTO, {0x0, 0x7}}, @memwrite={AUTO, AUTO, {0x58000, 0x0, 0x1122334455667788, 0x8}}, @mem_avx={AUTO, AUTO, {0x58000, 0x0, 0x0, 0x2}}, @mem_avx={AUTO, AUTO, {0x58000, 0x20, 0x0, 0x3}}, @mem_avx={AUTO, AUTO, {0x40000, 0x200, 0x0, 0x2}}, @uexit={AUTO, AUTO, 0xface}], AUTO})
+r5 = mmap$KVM_VCPU(&(0x7f0000009000/0x1000)=nil, r3, 0x3, 0x1, r4, 0x0)
+
+# vCPU 1: @xsetbv with CR4.OSXSAVE=0 raises #UD (0xe2ec0006).
+#
+r6 = syz_kvm_add_vcpu$x86(r2, &AUTO={0x0, &AUTO=[@xsetbv={AUTO, AUTO, {0x0, 0x7}}], AUTO})
+r7 = mmap$KVM_VCPU(&(0x7f000000a000/0x1000)=nil, r3, 0x3, 0x1, r6, 0x0)
+
+# vCPU 2: @xsetbv with AVX set without SSE (XCR0=0x4) raises #GP (0xe2ec000d).
+#
+r8 = syz_kvm_add_vcpu$x86(r2, &AUTO={0x0, &AUTO=[@wr_crn={AUTO, AUTO, {0x4, 0x40220}}, @xsetbv={AUTO, AUTO, {0x0, 0x4}}], AUTO})
+r9 = mmap$KVM_VCPU(&(0x7f000000b000/0x1000)=nil, r3, 0x3, 0x1, r8, 0x0)
+
+# vCPU 3: @xsetbv with non-zero XCR index (XCR=1) raises #GP (0xe2ec000d).
+#
+r10 = syz_kvm_add_vcpu$x86(r2, &AUTO={0x0, &AUTO=[@wr_crn={AUTO, AUTO, {0x4, 0x40220}}, @xsetbv={AUTO, AUTO, {0x1, 0x7}}], AUTO})
+r11 = mmap$KVM_VCPU(&(0x7f000000c000/0x1000)=nil, r3, 0x3, 0x1, r10, 0x0)
+
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r4, r5, 0xface)
+
+ioctl$KVM_RUN(r4, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r4, r5, 0xffffffffffffffff)
+
+ioctl$KVM_RUN(r6, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r6, r7, 0xe2ec0006)
+
+ioctl$KVM_RUN(r8, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r8, r9, 0xe2ec000d)
+
+ioctl$KVM_RUN(r10, AUTO, 0x0)
+syz_kvm_assert_syzos_uexit$x86(r10, r11, 0xe2ec000d)

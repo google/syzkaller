@@ -65,6 +65,8 @@ typedef enum {
 	SYZOS_API_CLTS = 392,
 	SYZOS_API_LMSW = 393,
 	SYZOS_API_SMM_STATE_WRITE_MASK = 394,
+	SYZOS_API_XSETBV = 395,
+	SYZOS_API_MEM_AVX = 396,
 	SYZOS_API_STOP, // Must be the last one
 } syzos_api_id;
 
@@ -134,6 +136,10 @@ typedef enum {
 	NESTED_INTEL_INJECT_BLOCK_MOV_SS = 1 << 5,
 	NESTED_INTEL_INJECT_BLOCK_NMI = 1 << 6,
 } nested_intel_inject_flags;
+
+// Flags for SYZOS_API_MEM_AVX.
+#define SYZOS_AVX_MEM_STORE (1ULL << 0)
+#define SYZOS_AVX_MEM_256 (1ULL << 1)
 
 // Architectural CPUID, APIC, RFLAGS, and VMCS/VMCB event-injection constants.
 #define X86_CPUID_1_ECX_VMX (1U << 5)
@@ -611,6 +617,8 @@ GUEST_CODE static void guest_handle_nested_amd_vmrun_paging32(struct api_call_3*
 GUEST_CODE static void guest_handle_clts(void);
 GUEST_CODE static void guest_handle_lmsw(struct api_call_1* cmd);
 GUEST_CODE static void guest_handle_smm_state_write_mask(struct api_call_4* cmd);
+GUEST_CODE static void guest_handle_xsetbv(struct api_call_2* cmd);
+GUEST_CODE static void guest_handle_mem_avx(struct api_call_4* cmd);
 
 typedef enum {
 	UEXIT_END = (uint64)-1,
@@ -902,6 +910,12 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_SMM_STATE_WRITE_MASK) {
 			// Install an SMM stub that mutates a 64-bit SMRAM state-save field before RSM.
 			guest_handle_smm_state_write_mask((struct api_call_4*)cmd);
+		} else if (call == SYZOS_API_XSETBV) {
+			// Execute XSETBV to update XCR0 (or trigger #UD/#GP on invalid state).
+			guest_handle_xsetbv((struct api_call_2*)cmd);
+		} else if (call == SYZOS_API_MEM_AVX) {
+			// Execute a VEX-encoded 128-bit or 256-bit AVX memory load/store.
+			guest_handle_mem_avx((struct api_call_4*)cmd);
 		}
 		addr += cmd->size;
 		size -= cmd->size;
@@ -941,7 +955,7 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	    (call == SYZOS_API_NESTED_INTEL_INVEPT) || (call == SYZOS_API_NESTED_INTEL_VMFUNC) ||
 	    (call == SYZOS_API_NESTED_INTEL_VMWRITE) ||
 	    (call == SYZOS_API_NESTED_INTEL_EVMCS_ENABLE) ||
-	    (call == SYZOS_API_NESTED_AMD_INVLPGA))
+	    (call == SYZOS_API_NESTED_AMD_INVLPGA) || (call == SYZOS_API_XSETBV))
 		return sizeof(struct api_call_2);
 	if ((call == SYZOS_API_OUT_DX) || (call == SYZOS_API_NESTED_SET_STATE_PAGES) ||
 	    (call == SYZOS_API_NESTED_INTEL_INVVPID) || (call == SYZOS_API_NESTED_INTEL_EPTP_LIST_SET) ||
@@ -950,7 +964,7 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	if ((call == SYZOS_API_NESTED_INTEL_MSR_LIST_ADD) ||
 	    (call == SYZOS_API_NESTED_INTEL_POST_INTR) ||
 	    (call == SYZOS_API_NESTED_AMD_SET_INTERCEPT) ||
-	    (call == SYZOS_API_SMM_STATE_WRITE_MASK))
+	    (call == SYZOS_API_SMM_STATE_WRITE_MASK) || (call == SYZOS_API_MEM_AVX))
 		return sizeof(struct api_call_4);
 	if ((call == SYZOS_API_NESTED_MAP_PAGES) ||
 	    (call == SYZOS_API_NESTED_INTEL_VMWRITE_MASK) ||
@@ -1297,6 +1311,76 @@ GUEST_CODE static noinline void guest_handle_memwrite(struct api_call_memwrite* 
 		    : "xmm0", "memory");
 		return;
 	}
+}
+
+// Execute XSETBV (ECX = XCR index, EDX:EAX = new value) to configure XCR0.
+// Raises #UD when CR4.OSXSAVE == 0, or #GP(0) on unsupported XCR/bit combinations.
+GUEST_CODE static noinline void guest_handle_xsetbv(struct api_call_2* cmd)
+{
+	uint32 xcr = (uint32)cmd->args[0];
+	uint64 val = cmd->args[1];
+	asm volatile("xsetbv"
+		     :
+		     : "c"(xcr), "a"((uint32)val), "d"((uint32)(val >> 32))
+		     : "memory");
+}
+
+// Execute a VEX-encoded 128-bit or 256-bit vmovdqu load/store on xmm0..15/ymm0..15.
+// Targeting unbacked/MMIO GPAs forces KVM instruction emulation through x86_decode_avx()
+// and _kvm_write_avx_reg() / _kvm_read_avx_reg() without requiring -mavx at compile time.
+GUEST_CODE static noinline void guest_handle_mem_avx(struct api_call_4* cmd)
+{
+	uint64 addr = cmd->args[0] + cmd->args[1];
+	// Volatile index + if/else chain avoids .rodata jump tables in the guest section.
+	volatile uint64 reg = cmd->args[2] & 15;
+	bool store = !!(cmd->args[3] & SYZOS_AVX_MEM_STORE);
+	bool is_256 = !!(cmd->args[3] & SYZOS_AVX_MEM_256);
+
+#define SYZOS_AVX_MEM_CASE(idx)                                            \
+	if (reg == (idx)) {                                                \
+		if (store) {                                               \
+			if (is_256)                                        \
+				asm volatile("vmovdqu %%ymm" #idx ", (%0)" \
+					     :                             \
+					     : "r"(addr)                   \
+					     : "memory");                  \
+			else                                               \
+				asm volatile("vmovdqu %%xmm" #idx ", (%0)" \
+					     :                             \
+					     : "r"(addr)                   \
+					     : "memory");                  \
+		} else {                                                   \
+			if (is_256)                                        \
+				asm volatile("vmovdqu (%0), %%ymm" #idx    \
+					     :                             \
+					     : "r"(addr)                   \
+					     : "xmm" #idx, "memory");      \
+			else                                               \
+				asm volatile("vmovdqu (%0), %%xmm" #idx    \
+					     :                             \
+					     : "r"(addr)                   \
+					     : "xmm" #idx, "memory");      \
+		}                                                          \
+		return;                                                    \
+	}
+
+	SYZOS_AVX_MEM_CASE(0)
+	SYZOS_AVX_MEM_CASE(1)
+	SYZOS_AVX_MEM_CASE(2)
+	SYZOS_AVX_MEM_CASE(3)
+	SYZOS_AVX_MEM_CASE(4)
+	SYZOS_AVX_MEM_CASE(5)
+	SYZOS_AVX_MEM_CASE(6)
+	SYZOS_AVX_MEM_CASE(7)
+	SYZOS_AVX_MEM_CASE(8)
+	SYZOS_AVX_MEM_CASE(9)
+	SYZOS_AVX_MEM_CASE(10)
+	SYZOS_AVX_MEM_CASE(11)
+	SYZOS_AVX_MEM_CASE(12)
+	SYZOS_AVX_MEM_CASE(13)
+	SYZOS_AVX_MEM_CASE(14)
+	SYZOS_AVX_MEM_CASE(15)
+#undef SYZOS_AVX_MEM_CASE
 }
 
 // Load 16-bit SMM code at the default SMBASE + 0x8000 entry point and terminate it with RSM.
