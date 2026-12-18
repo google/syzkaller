@@ -540,6 +540,17 @@ syzos_api_mem_avx {
 	flags	flags[syzos_avx_mem_flags, int64]
 }
 
+# Modes and flags for SYZOS_API_TASK_SWITCH (must match executor/common_kvm_amd64_syzos.h):
+# mode: 0 = CALL (lcall + iret), 1 = JMP (ljmp), 2 = GATE (int 0x20 via 32-bit IDT Task Gate).
+# flags: 1 = BAD_DPL, 2 = BAD_LIMIT, 4 = BAD_SEL, 8 = NOT_PRESENT.
+syzos_task_switch_modes = 0, 1, 2
+syzos_task_switch_flags = 1, 2, 4, 8
+
+syzos_api_task_switch {
+	mode	flags[syzos_task_switch_modes, int64]
+	flags	flags[syzos_task_switch_flags, int64]
+}
+
 # IDs here must match those in executor/common_kvm_amd64_syzos.h.
 syzos_api_call$x86 [
 	uexit				syzos_api$x86[0, intptr]
@@ -592,6 +603,7 @@ syzos_api_call$x86 [
 	smm_state_write_mask		syzos_api$x86[394, syzos_api_smm_state_write_mask]
 	xsetbv				syzos_api$x86[395, syzos_api_xsetbv]
 	mem_avx				syzos_api$x86[396, syzos_api_mem_avx]
+	task_switch			syzos_api$x86[397, syzos_api_task_switch]
 ] [varlen]
 
 kvm_text_x86 [

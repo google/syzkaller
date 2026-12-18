@@ -47,6 +47,11 @@
 #define X86_SYZOS_ADDR_PDP 0x3000
 #define X86_SYZOS_ADDR_VAR_IDT 0x25000
 #define X86_SYZOS_ADDR_VAR_TSS 0x26000
+// Per-vCPU scratch page for 32-bit hardware task-switch structures (GDT, IDT, TSS1/2, stacks),
+// inside the 10-page X86_SYZOS_ADDR_VAR_IDT region (0x25000..0x2efff).
+#define X86_SYZOS_ADDR_TASK_SWITCH_BASE 0x27000
+#define X86_SYZOS_ADDR_TASK_SWITCH(cpu) \
+	(X86_SYZOS_ADDR_TASK_SWITCH_BASE + (cpu) * KVM_PAGE_SIZE)
 // Dedicated page for passing configuration (memory map) to L1.
 #define X86_SYZOS_ADDR_BOOT_ARGS 0x2F000
 
