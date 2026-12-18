@@ -615,6 +615,14 @@ Use of this source code is governed by Apache 2 LICENSE that can be found in the
 						<br>marked invalid by {{$job.InvalidatedBy}}
 					{{end}}
 					{{if $job.InvalidateJobKey}}<br>{{template "bisect_invalidate_buttons" $job}}{{end}}
+					{{if $job.CancelJobKey}}<br>
+						<form action="/{{$job.Namespace}}/c_repro" method="POST" class="inline-form">
+							{{template "csrf_field" $job.CSRFToken}}
+							<input type="hidden" name="action" value="cancel">
+							<input type="hidden" name="key" value="{{$job.CancelJobKey}}">
+							<button type="submit" class="link-button">cancel</button>
+						</form>
+					{{end}}
 				</td>
 			</tr>
 		{{end}}

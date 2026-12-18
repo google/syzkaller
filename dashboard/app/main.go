@@ -487,9 +487,10 @@ type uiCrashTable struct {
 type uiJob struct {
 	*dashapi.JobInfo
 	Crash *uiCrash
-	// InvalidateJobKey and CSRFToken are set only for bisection jobs
-	// that the admin can invalidate on the bug page.
+	// InvalidateJobKey, CancelJobKey, and CSRFToken are set only for jobs
+	// that the current user can invalidate or cancel.
 	InvalidateJobKey string `json:"-"`
+	CancelJobKey     string `json:"-"`
 	CSRFToken        string `json:"-"`
 	FixCandidate     bool
 	// AIBisection is set if this is not a syz-ci job, but a result of an AI bisection job.

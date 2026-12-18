@@ -1802,7 +1802,7 @@ func makeJobInfo(ctx context.Context, job *Job, jobKey *db.Key, bug *Bug, build 
 		info.BugLink = job.Link
 		info.ExternalLink = ""
 	}
-	if !job.Finished.IsZero() {
+	if !job.Finished.IsZero() && !job.LastStarted.IsZero() {
 		info.Duration = job.Finished.Sub(job.LastStarted)
 	}
 	if job.Type == JobBisectCause || job.Type == JobBisectFix {

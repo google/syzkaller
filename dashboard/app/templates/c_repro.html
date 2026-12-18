@@ -14,6 +14,7 @@ Submit standalone C reproducers page.
 <body>
 	{{template "header" .Header}}
 	{{if .Header.ShowCRepro}}
+	{{if .Managers}}
 	<form action="/{{.Header.Namespace}}/c_repro" method="POST" class="ai-jobs-form">
 		{{template "csrf_field" .Header.CSRFToken}}
 		<b>Submit a ready-to-run C reproducer</b><br>
@@ -35,6 +36,9 @@ Submit standalone C reproducers page.
 
 		<input type="submit" value="Submit C Reproducer">
 	</form>
+	{{else}}
+	<p>No active managers are currently accepting test jobs in this namespace.</p>
+	{{end}}
 	{{end}}
 	{{template "job_list" .Jobs}}
 </body>
