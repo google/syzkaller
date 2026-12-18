@@ -14,6 +14,7 @@ import (
 	"github.com/google/syzkaller/dashboard/dashapi"
 	"github.com/google/syzkaller/pkg/email"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestEmailNotifUpstreamEmbargo(t *testing.T) {
@@ -112,6 +113,40 @@ func TestEmailNotifUpstreamSkip(t *testing.T) {
 	c.expectEQ(notifUpstream.Body, "Sending this report to the next reporting stage.")
 	c.expectNE(upstreamReport.Sender, report.Sender)
 	c.expectEQ(upstreamReport.To, []string{"bugs@syzkaller.com", "default@maintainers.com"})
+}
+
+// The upstreaming notification is only of interest to the reporting stage the bug is leaving.
+// It must not be sent to everybody who was Cc'd on the emails about the bug.
+func TestEmailNotifUpstreamCC(t *testing.T) {
+	c := NewCtx(t)
+	defer c.Close()
+
+	build := testBuild(1)
+	require.NoError(t, c.client2.UploadBuild(build))
+
+	crash := testCrash(build, 1)
+	crash.Maintainers = []string{"maintainer@kernel.org"}
+	_, err := c.client2.ReportCrash(crash)
+	require.NoError(t, err)
+	report := c.pollEmailBug()
+	require.Equal(t, []string{"test@syzkaller.com"}, report.To)
+
+	// Somebody discusses the bug with other people while it is still in moderation.
+	c.incomingEmail(report.Sender, "I have a patch for this bug",
+		EmailOptFrom("developer@kernel.org"),
+		EmailOptCC([]string{"maintainer@kernel.org", "list@kernel.org", "bugs@syzkaller.com"}))
+	c.expectNoEmail()
+
+	c.advanceTime(15 * 24 * time.Hour)
+	notifUpstream := c.pollEmailBug()
+	upstreamReport := c.pollEmailBug()
+	assert.Equal(t, "Sending this report to the next reporting stage.", notifUpstream.Body)
+	assert.Equal(t, report.Sender, notifUpstream.Sender)
+	assert.Equal(t, []string{"test@syzkaller.com"}, notifUpstream.To)
+	// The report in the next reporting stage is sent to the maintainers as usual.
+	assert.Equal(t, "[syzbot] "+crash.Title, upstreamReport.Subject)
+	assert.Equal(t, []string{"bugs@syzkaller.com", "default@maintainers.com", "maintainer@kernel.org"},
+		upstreamReport.To)
 }
 
 func TestEmailNotifBadFix(t *testing.T) {

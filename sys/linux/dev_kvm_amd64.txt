@@ -500,6 +500,25 @@ syzos_api_nested_amd_vmrun_paging32 {
 	flags		flags[nested_amd_npt32_flags, int64]
 }
 
+# Byte offsets within the 64-bit SMRAM state-save area at SMBASE + 0xfe00
+# (must match struct kvm_smram_state_64 in arch/x86/kvm/smm.h):
+# 0xd0: efer, 0xd8: svm_guest_flag, 0xe0: svm_guest_vmcb_gpa,
+# 0x100: smbase (32-bit), 0x148: cr4, 0x150: cr3, 0x158: cr0,
+# 0x160: dr7, 0x168: dr6, 0x170: rflags, 0x178: rip.
+smm_state_64_offsets = 0xd0, 0xd8, 0xe0, 0x100, 0x148, 0x150, 0x158, 0x160, 0x168, 0x170, 0x178
+
+smm_state_offset [
+	field		flags[smm_state_64_offsets, int64]
+	arbitrary	int64[0x0:0x1f8]
+]
+
+syzos_api_smm_state_write_mask {
+	offset		smm_state_offset
+	set_mask	int64
+	unset_mask	int64
+	flip_mask	int64
+}
+
 # IDs here must match those in executor/common_kvm_amd64_syzos.h.
 syzos_api_call$x86 [
 	uexit				syzos_api$x86[0, intptr]
@@ -547,6 +566,9 @@ syzos_api_call$x86 [
 	rd_crn				syzos_api$x86[389, syzos_api_rd_crn]
 	rd_drn				syzos_api$x86[390, syzos_api_rd_drn]
 	nested_amd_vmrun_paging32	syzos_api$x86[391, syzos_api_nested_amd_vmrun_paging32]
+	clts				syzos_api$x86[392, void]
+	lmsw				syzos_api$x86[393, int64]
+	smm_state_write_mask		syzos_api$x86[394, syzos_api_smm_state_write_mask]
 ] [varlen]
 
 kvm_text_x86 [

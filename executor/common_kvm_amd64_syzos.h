@@ -62,6 +62,9 @@ typedef enum {
 	SYZOS_API_RD_CRN = 389,
 	SYZOS_API_RD_DRN = 390,
 	SYZOS_API_NESTED_AMD_VMRUN_PAGING32 = 391,
+	SYZOS_API_CLTS = 392,
+	SYZOS_API_LMSW = 393,
+	SYZOS_API_SMM_STATE_WRITE_MASK = 394,
 	SYZOS_API_STOP, // Must be the last one
 } syzos_api_id;
 
@@ -147,6 +150,12 @@ typedef enum {
 #define X86_APIC_SVR_SPURIOUS_VEC 0xffULL
 #define X86_RFLAGS_IF (1ULL << 9)
 #define X86_PI_DESC_SIZE 64
+#define X86_IDT_GATE_INTR64 0x8E
+// Little-endian 3-byte hypercall instruction followed by 1-byte `ret` (`0xc3`).
+#define X86_INSN_VMCALL_RET 0xc3c1010fU
+#define X86_INSN_VMMCALL_RET 0xc3d9010fU
+#define X86_SYZOS_UEXIT_INSN_LEN 3
+#define X86_SYZOS_L2_GUEST_STACK_TOP (X86_SYZOS_ADDR_STACK_BOTTOM + KVM_PAGE_SIZE - 8)
 #define VMX_INTR_INFO_ERRCODE (1U << 11)
 #define VMX_INTR_INFO_VALID (1U << 31)
 #define VMX_INTR_STATE_BLOCK_STI (1ULL << 0)
@@ -491,6 +500,14 @@ struct syzos_boot_args {
 	struct mem_region regions[];
 };
 
+struct syzos_smm_state_patch {
+	uint32 state_offset;
+	uint32 reserved;
+	uint64 set_mask;
+	uint64 and_mask;
+	uint64 flip_mask;
+};
+
 struct syzos_globals {
 	uint64 alloc_offset;
 	uint64 total_size;
@@ -513,6 +530,7 @@ struct syzos_globals {
 	uint8 npt32_vm_id[KVM_MAX_VCPU];
 	uint8 npt32_mode[KVM_MAX_VCPU];
 	uint64 npt32_flags[KVM_MAX_VCPU];
+	struct syzos_smm_state_patch smm_patch;
 };
 
 #ifdef __cplusplus
@@ -567,8 +585,7 @@ GUEST_CODE static void guest_handle_nested_load_code(struct api_call_nested_load
 GUEST_CODE static void guest_handle_nested_load_syzos(struct api_call_nested_load_syzos* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_set_state_pages(struct api_call_3* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_map_pages(struct api_call_5* cmd, uint64 cpu_id);
-GUEST_CODE static void guest_handle_nested_vmlaunch(struct api_call_1* cmd, uint64 cpu_id);
-GUEST_CODE static void guest_handle_nested_vmresume(struct api_call_1* cmd, uint64 cpu_id);
+GUEST_CODE static void guest_handle_nested_vmentry(struct api_call_1* cmd, uint64 cpu_id, bool is_launch);
 GUEST_CODE static void guest_handle_nested_intel_vmwrite_mask(struct api_call_5* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_intel_msr_list_add(struct api_call_4* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_intel_invept(struct api_call_2* cmd);
@@ -591,6 +608,9 @@ GUEST_CODE static void guest_handle_nested_amd_vmload(struct api_call_1* cmd, ui
 GUEST_CODE static void guest_handle_nested_amd_vmsave(struct api_call_1* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_amd_virt_intr(struct api_call_5* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_amd_vmrun_paging32(struct api_call_3* cmd, uint64 cpu_id);
+GUEST_CODE static void guest_handle_clts(void);
+GUEST_CODE static void guest_handle_lmsw(struct api_call_1* cmd);
+GUEST_CODE static void guest_handle_smm_state_write_mask(struct api_call_4* cmd);
 
 typedef enum {
 	UEXIT_END = (uint64)-1,
@@ -797,10 +817,10 @@ guest_main(uint64 cpu)
 			guest_handle_nested_map_pages((struct api_call_5*)cmd, cpu);
 		} else if (call == SYZOS_API_NESTED_VMLAUNCH) {
 			// Launch the nested VM.
-			guest_handle_nested_vmlaunch((struct api_call_1*)cmd, cpu);
+			guest_handle_nested_vmentry((struct api_call_1*)cmd, cpu, true);
 		} else if (call == SYZOS_API_NESTED_VMRESUME) {
 			// Resume a nested VM.
-			guest_handle_nested_vmresume((struct api_call_1*)cmd, cpu);
+			guest_handle_nested_vmentry((struct api_call_1*)cmd, cpu, false);
 		} else if (call == SYZOS_API_NESTED_INTEL_VMWRITE_MASK) {
 			// Write to a VMCS field using masks.
 			guest_handle_nested_intel_vmwrite_mask((struct api_call_5*)cmd, cpu);
@@ -873,6 +893,15 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_NESTED_AMD_VMRUN_PAGING32) {
 			// Run VMRUN from 32-bit non-PAE or PAE L1 paging mode with 32-bit/PAE NPT.
 			guest_handle_nested_amd_vmrun_paging32((struct api_call_3*)cmd, cpu);
+		} else if (call == SYZOS_API_CLTS) {
+			// Clear CR0.TS (Task Switched).
+			guest_handle_clts();
+		} else if (call == SYZOS_API_LMSW) {
+			// Load Machine Status Word (CR0[3:0]).
+			guest_handle_lmsw((struct api_call_1*)cmd);
+		} else if (call == SYZOS_API_SMM_STATE_WRITE_MASK) {
+			// Install an SMM stub that mutates a 64-bit SMRAM state-save field before RSM.
+			guest_handle_smm_state_write_mask((struct api_call_4*)cmd);
 		}
 		addr += cmd->size;
 		size -= cmd->size;
@@ -904,7 +933,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	    (call == SYZOS_API_NESTED_CREATE_VM) || (call == SYZOS_API_NESTED_VMLAUNCH) ||
 	    (call == SYZOS_API_NESTED_VMRESUME) || (call == SYZOS_API_NESTED_INTEL_VMREAD) ||
 	    (call == SYZOS_API_NESTED_AMD_VMLOAD) || (call == SYZOS_API_NESTED_AMD_VMSAVE) ||
-	    (call == SYZOS_API_RD_CRN) || (call == SYZOS_API_RD_DRN))
+	    (call == SYZOS_API_RD_CRN) || (call == SYZOS_API_RD_DRN) ||
+	    (call == SYZOS_API_LMSW))
 		return sizeof(struct api_call_1);
 	if ((call == SYZOS_API_WRMSR) || (call == SYZOS_API_WR_CRN) || (call == SYZOS_API_WR_DRN) ||
 	    (call == SYZOS_API_IN_DX) || (call == SYZOS_API_SET_IRQ_HANDLER) ||
@@ -919,7 +949,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 		return sizeof(struct api_call_3);
 	if ((call == SYZOS_API_NESTED_INTEL_MSR_LIST_ADD) ||
 	    (call == SYZOS_API_NESTED_INTEL_POST_INTR) ||
-	    (call == SYZOS_API_NESTED_AMD_SET_INTERCEPT))
+	    (call == SYZOS_API_NESTED_AMD_SET_INTERCEPT) ||
+	    (call == SYZOS_API_SMM_STATE_WRITE_MASK))
 		return sizeof(struct api_call_4);
 	if ((call == SYZOS_API_NESTED_MAP_PAGES) ||
 	    (call == SYZOS_API_NESTED_INTEL_VMWRITE_MASK) ||
@@ -928,8 +959,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	    (call == SYZOS_API_NESTED_AMD_INJECT_EVENT) ||
 	    (call == SYZOS_API_NESTED_AMD_VIRT_INTR))
 		return sizeof(struct api_call_5);
-	// SYZOS_API_CODE, SYZOS_API_SMM_LOAD_CODE, SYZOS_API_NESTED_AMD_STGI and
-	// SYZOS_API_NESTED_AMD_CLGI have no fixed arguments.
+	// SYZOS_API_CODE, SYZOS_API_SMM_LOAD_CODE, SYZOS_API_NESTED_AMD_STGI,
+	// SYZOS_API_NESTED_AMD_CLGI, and SYZOS_API_CLTS have no fixed arguments.
 	return sizeof(struct api_call_header);
 }
 
@@ -1087,6 +1118,19 @@ GUEST_CODE static noinline void guest_handle_rd_crn(struct api_call_1* cmd)
 		return;
 	}
 	(void)val;
+}
+
+// Clear CR0.TS (Task Switched).
+GUEST_CODE static noinline void guest_handle_clts(void)
+{
+	asm volatile("clts" ::: "memory");
+}
+
+// Load Machine Status Word (updates CR0[3:0]; cannot clear CR0.PE once set).
+GUEST_CODE static noinline void guest_handle_lmsw(struct api_call_1* cmd)
+{
+	uint16 value = (uint16)cmd->arg;
+	asm volatile("lmsw %w0" ::"r"(value) : "memory");
 }
 
 // Write to DRn debug register.
@@ -1292,11 +1336,11 @@ guest_handle_hypercall(struct api_call_hypercall* cmd, uint64 cpu_id)
 	} else if (mode <= SYZOS_HCALL_INSN_VMMCALL) {
 		uint32 opcode = 0;
 		if (mode == SYZOS_HCALL_INSN_AUTO) {
-			opcode = (get_cpu_vendor() == CPU_VENDOR_AMD) ? 0xc3d9010fU : 0xc3c1010fU;
+			opcode = (get_cpu_vendor() == CPU_VENDOR_AMD) ? X86_INSN_VMMCALL_RET : X86_INSN_VMCALL_RET;
 		} else if (mode == SYZOS_HCALL_INSN_VMCALL) {
-			opcode = 0xc3c1010fU;
+			opcode = X86_INSN_VMCALL_RET;
 		} else {
-			opcode = 0xc3d9010fU;
+			opcode = X86_INSN_VMMCALL_RET;
 		}
 		call_target = X86_SYZOS_ADDR_HCALL_STUB(cpu_id);
 		*(volatile uint32*)call_target = opcode;
@@ -1409,19 +1453,24 @@ struct idt_entry_64 {
 	uint32 reserved;
 } __attribute__((packed));
 
-// IDT gate setup should be similar to syzos_setup_idt() in the host code.
-GUEST_CODE static void set_idt_gate(uint8 vector, uint64 handler)
+// Populate a 64-bit interrupt gate in the IDT (shared by host setup and guest IRQ handler updates).
+static always_inline void syzos_write_idt_entry(volatile struct idt_entry_64* idt, uint8 vector, uint64 handler)
 {
-	volatile struct idt_entry_64* idt =
-	    (volatile struct idt_entry_64*)(X86_SYZOS_ADDR_VAR_IDT);
 	volatile struct idt_entry_64* idt_entry = &idt[vector];
 	idt_entry->offset_low = (uint16)handler;
 	idt_entry->offset_mid = (uint16)(handler >> 16);
 	idt_entry->offset_high = (uint32)(handler >> 32);
 	idt_entry->selector = X86_SYZOS_SEL_CODE;
-	idt_entry->type_attr = 0x8E;
+	idt_entry->type_attr = X86_IDT_GATE_INTR64;
 	idt_entry->ist = 0;
 	idt_entry->reserved = 0;
+}
+
+GUEST_CODE static void set_idt_gate(uint8 vector, uint64 handler)
+{
+	volatile struct idt_entry_64* idt =
+	    (volatile struct idt_entry_64*)(X86_SYZOS_ADDR_VAR_IDT);
+	syzos_write_idt_entry(idt, vector, handler);
 }
 
 GUEST_CODE static noinline void guest_handle_set_irq_handler(struct api_call_2* cmd)
@@ -1955,6 +2004,14 @@ GUEST_CODE static uint64 guest_alloc_page()
 #define L2_PA_MASK GENMASK_ULL(51, 12)
 #define L2_2M_PA_MASK GENMASK_ULL(51, 21)
 #define L2_1G_PA_MASK GENMASK_ULL(51, 30)
+#define L2_PT_INDEX_MASK 0x1FFULL
+#define L2_PAGE_OFFSET_MASK 0xFFFULL
+#define L2_1G_OFFSET_MASK ((1ULL << 30) - 1)
+#define L2_PT_NONLEAF_FLAGS (X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_USER)
+// EPT leaf flags: RWX [2:0], memory type [5:3], IPAT [6], accessed/dirty [9:8] (excludes PS bit 7).
+#define EPT_ENTRY_FLAGS_MASK 0x37FULL
+// NPT leaf flags: P/RW/US [2:0] and NX bit 63.
+#define NPT_ENTRY_FLAGS_MASK (X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_USER | (1ULL << 63))
 
 GUEST_CODE static inline bool l2_entry_present(uint64 entry, cpu_vendor_id vendor)
 {
@@ -1967,17 +2024,17 @@ GUEST_CODE static uint64 l2_walk_to_pd(uint64 cpu_id, uint64 vm_id, uint64 gpa, 
 {
 	uint64 pml4_addr = X86_SYZOS_ADDR_VM_PGTABLE(cpu_id, vm_id);
 	volatile uint64* pml4 = (volatile uint64*)pml4_addr;
-	uint64 pml4_idx = (gpa >> 39) & 0x1FF;
+	uint64 pml4_idx = (gpa >> 39) & L2_PT_INDEX_MASK;
 	if (!l2_entry_present(pml4[pml4_idx], vendor)) {
 		uint64 page = guest_alloc_page();
-		pml4[pml4_idx] = page | X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_USER;
+		pml4[pml4_idx] = page | L2_PT_NONLEAF_FLAGS;
 	}
 
 	volatile uint64* pdpt = (volatile uint64*)(pml4[pml4_idx] & L2_PA_MASK);
-	uint64 pdpt_idx = (gpa >> 30) & 0x1FF;
+	uint64 pdpt_idx = (gpa >> 30) & L2_PT_INDEX_MASK;
 	if (!l2_entry_present(pdpt[pdpt_idx], vendor)) {
 		uint64 page = guest_alloc_page();
-		pdpt[pdpt_idx] = page | X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_USER;
+		pdpt[pdpt_idx] = page | L2_PT_NONLEAF_FLAGS;
 	} else if (pdpt[pdpt_idx] & X86_PDE64_PS)
 		return 0;
 
@@ -1993,23 +2050,23 @@ GUEST_CODE static void l2_map_page(cpu_vendor_id vendor, uint64 cpu_id, uint64 v
 		return;
 	volatile uint64* pd = (volatile uint64*)pd_addr;
 
-	uint64 pd_idx = (gpa >> 21) & 0x1FF;
+	uint64 pd_idx = (gpa >> 21) & L2_PT_INDEX_MASK;
 	if (!l2_entry_present(pd[pd_idx], vendor)) {
 		uint64 page = guest_alloc_page();
-		pd[pd_idx] = page | X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_USER;
+		pd[pd_idx] = page | L2_PT_NONLEAF_FLAGS;
 	} else if (pd[pd_idx] & X86_PDE64_PS) {
 		uint64 old_pde = pd[pd_idx];
 		uint64 base_pa = old_pde & L2_2M_PA_MASK;
-		uint64 split_flags = (old_pde & (GENMASK_ULL(63, 52) | 0xFFFULL)) & ~X86_PDE64_PS;
+		uint64 split_flags = (old_pde & (GENMASK_ULL(63, 52) | L2_PAGE_OFFSET_MASK)) & ~X86_PDE64_PS;
 		uint64 pt_page = guest_alloc_page();
 		volatile uint64* new_pt = (volatile uint64*)pt_page;
 		for (uint64 i = 0; i < 512; i++)
 			new_pt[i] = (base_pa + i * KVM_PAGE_SIZE) | split_flags;
-		pd[pd_idx] = pt_page | X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_USER;
+		pd[pd_idx] = pt_page | L2_PT_NONLEAF_FLAGS;
 	}
 
 	volatile uint64* pt = (volatile uint64*)(pd[pd_idx] & L2_PA_MASK);
-	uint64 pt_idx = (gpa >> 12) & 0x1FF;
+	uint64 pt_idx = (gpa >> 12) & L2_PT_INDEX_MASK;
 	if (overwrite || !l2_entry_present(pt[pt_idx], vendor))
 		pt[pt_idx] = l2_entry_present(flags, vendor) ? ((host_pa & L2_PA_MASK) | flags) : 0;
 }
@@ -2022,7 +2079,7 @@ GUEST_CODE static void l2_map_huge_page(cpu_vendor_id vendor, uint64 cpu_id, uin
 	if (!pd_addr)
 		return;
 	volatile uint64* pd = (volatile uint64*)pd_addr;
-	uint64 pd_idx = (gpa >> 21) & 0x1FF;
+	uint64 pd_idx = (gpa >> 21) & L2_PT_INDEX_MASK;
 	pd[pd_idx] = l2_entry_present(flags, vendor) ? ((host_pa & L2_2M_PA_MASK) | flags | X86_PDE64_PS) : 0;
 }
 
@@ -2150,7 +2207,7 @@ GUEST_CODE static noinline void init_vmcs_control_fields(uint64 cpu_id, uint64 v
 	// - Memory Type = 6 (Write-Back)
 	// - Page-Walk Length = 3 (meaning 4 levels: PML4, PDPT, PD, PT)
 	// - Address of the PML4 table
-	uint64 eptp = (X86_SYZOS_ADDR_VM_PGTABLE(cpu_id, vm_id) & ~0xFFF) | (6 << 0) | (3 << 3);
+	uint64 eptp = (X86_SYZOS_ADDR_VM_PGTABLE(cpu_id, vm_id) & ~L2_PAGE_OFFSET_MASK) | (6 << 0) | (3 << 3);
 	vmwrite(VMCS_EPT_POINTER, eptp);
 
 	// Set CR0/CR4 masks and shadows.
@@ -2305,16 +2362,16 @@ nested_vm_exit_handler_intel(struct l2_guest_regs* regs)
 	if ((exit_reason >> 16) == 0 && basic_reason == EXIT_REASON_EPT_VIOLATION) {
 		uint64 gpa = nested_vmread(cpu_id, vm_id, VMCS_GUEST_PHYSICAL_ADDRESS);
 		// Only handle violations on the specific UEXIT page.
-		if ((gpa & ~0xFFF) == X86_SYZOS_ADDR_EXIT) {
+		if ((gpa & ~L2_PAGE_OFFSET_MASK) == X86_SYZOS_ADDR_EXIT) {
 			// This is a uexit from L2.
 			// We enforced usage of RAX in guest_uexit.
 			// Read RAX from the saved L2 guest registers.
 			// Note: On Intel exit, guest registers are NOT saved to VMCS.
 			// They are saved to 'regs' by our asm wrapper.
 			handle_nested_uexit(regs->rax);
-			// Advance L2 RIP by 3 bytes (movq %rax, (%rdx) is 3 bytes).
+			// Advance L2 RIP past the 3-byte `movq %rax, (%rdx)` in guest_uexit().
 			nested_vmwrite(cpu_id, vm_id, VMCS_GUEST_RIP,
-				       nested_vmread(cpu_id, vm_id, VMCS_GUEST_RIP) + 3);
+				       nested_vmread(cpu_id, vm_id, VMCS_GUEST_RIP) + X86_SYZOS_UEXIT_INSN_LEN);
 			return;
 		}
 	}
@@ -2475,11 +2532,11 @@ GUEST_CODE static void amd_report_vmexit(uint64 cpu_id, uint64 vm_id, uint64 exi
 		uint64 vmcb_addr = X86_SYZOS_ADDR_VMCS_VMCB(cpu_id, vm_id);
 		// EXITINFO2 contains the faulting GPA.
 		uint64 fault_gpa = vmcb_read64((volatile uint8*)vmcb_addr, VMCB_EXITINFO2);
-		if ((fault_gpa & ~0xFFFULL) == X86_SYZOS_ADDR_EXIT) {
+		if ((fault_gpa & ~L2_PAGE_OFFSET_MASK) == X86_SYZOS_ADDR_EXIT) {
 			handle_nested_uexit(l2_rax);
 			// Advance L2 RIP past the 3-byte `movq %rax, (%rdx)` in guest_uexit().
 			uint64 rip = vmcb_read64((volatile uint8*)vmcb_addr, VMCB_GUEST_RIP);
-			vmcb_write64(vmcb_addr, VMCB_GUEST_RIP, rip + 3);
+			vmcb_write64(vmcb_addr, VMCB_GUEST_RIP, rip + X86_SYZOS_UEXIT_INSN_LEN);
 			return;
 		}
 	}
@@ -2720,11 +2777,11 @@ GUEST_CODE static noinline void init_vmcb_guest_state(uint64 cpu_id, uint64 vm_i
 	// Write '1' to the NPT Enable field (0x090).
 	vmcb_write64(vmcb_addr, VMCB_CTRL_NP_ENABLE, (1 << VMCB_CTRL_NPT_ENABLE_BIT));
 
-	// 2Write the NPT root address to N_CR3 (0x098)
+	// Write the NPT root address to N_CR3 (VMCB_CTRL_N_CR3).
 	// Unlike Intel's EPTP, AMD's N_CR3 field is *only* the
 	// 4K-aligned physical address of the PML4 table.
 	// It does not contain any control bits.
-	uint64 npt_pointer = (npt_pml4_addr & ~0xFFF);
+	uint64 npt_pointer = (npt_pml4_addr & ~L2_PAGE_OFFSET_MASK);
 	vmcb_write64(vmcb_addr, VMCB_CTRL_N_CR3, npt_pointer);
 
 	// Set Guest ASID.
@@ -2771,30 +2828,46 @@ GUEST_CODE static uint64 l2_gpa_to_pa(uint64 cpu_id, uint64 vm_id, uint64 gpa)
 	cpu_vendor_id vendor = get_cpu_vendor();
 	uint64 pml4_addr = X86_SYZOS_ADDR_VM_PGTABLE(cpu_id, vm_id);
 	volatile uint64* pml4 = (volatile uint64*)pml4_addr;
-	uint64 pml4e = pml4[(gpa >> 39) & 0x1FF];
+	uint64 pml4e = pml4[(gpa >> 39) & L2_PT_INDEX_MASK];
 	if (!l2_entry_present(pml4e, vendor))
 		return 0;
 
 	volatile uint64* pdpt = (volatile uint64*)(pml4e & L2_PA_MASK);
-	uint64 pdpte = pdpt[(gpa >> 30) & 0x1FF];
+	uint64 pdpte = pdpt[(gpa >> 30) & L2_PT_INDEX_MASK];
 	if (!l2_entry_present(pdpte, vendor))
 		return 0;
 	if (pdpte & X86_PDE64_PS)
-		return (pdpte & L2_1G_PA_MASK) + (gpa & ((1ULL << 30) - 1));
+		return (pdpte & L2_1G_PA_MASK) + (gpa & L2_1G_OFFSET_MASK);
 
 	volatile uint64* pd = (volatile uint64*)(pdpte & L2_PA_MASK);
-	uint64 pde = pd[(gpa >> 21) & 0x1FF];
+	uint64 pde = pd[(gpa >> 21) & L2_PT_INDEX_MASK];
 	if (!l2_entry_present(pde, vendor))
 		return 0;
 	if (pde & X86_PDE64_PS)
 		return (pde & L2_2M_PA_MASK) + (gpa & (SZ_2M - 1));
 
 	volatile uint64* pt = (volatile uint64*)(pde & L2_PA_MASK);
-	uint64 pte = pt[(gpa >> 12) & 0x1FF];
+	uint64 pte = pt[(gpa >> 12) & L2_PT_INDEX_MASK];
 	if (!l2_entry_present(pte, vendor))
 		return 0;
 
-	return (pte & L2_PA_MASK) + (gpa & 0xFFF);
+	return (pte & L2_PA_MASK) + (gpa & L2_PAGE_OFFSET_MASK);
+}
+
+// Configure an L2 VM's initial RIP and RSP before VMLAUNCH/VMRUN.
+GUEST_CODE static noinline void
+nested_set_guest_entry(cpu_vendor_id vendor, uint64 cpu_id, uint64 vm_id, uint64 entry_rip)
+{
+	if (vendor == CPU_VENDOR_INTEL) {
+		if (!nested_select_vm_intel(cpu_id, vm_id))
+			return;
+		nested_vmwrite(cpu_id, vm_id, VMCS_GUEST_RIP, entry_rip);
+		nested_vmwrite(cpu_id, vm_id, VMCS_GUEST_RSP, X86_SYZOS_L2_GUEST_STACK_TOP);
+	} else {
+		uint64 vmcb = X86_SYZOS_ADDR_VMCS_VMCB(cpu_id, vm_id);
+		vmcb_write64(vmcb, VMCB_GUEST_RIP, entry_rip);
+		vmcb_write64(vmcb, VMCB_GUEST_RSP, X86_SYZOS_L2_GUEST_STACK_TOP);
+	}
 }
 
 GUEST_CODE static noinline void
@@ -2819,18 +2892,7 @@ guest_handle_nested_load_code(struct api_call_nested_load_code* cmd, uint64 cpu_
 	guest_memcpy((void*)l2_code_backing, (void*)cmd->insns,
 		     l2_code_size);
 
-	if (get_cpu_vendor() == CPU_VENDOR_INTEL) {
-		if (!nested_select_vm_intel(cpu_id, vm_id))
-			return;
-		// Start execution at the User Code address.
-		nested_vmwrite(cpu_id, vm_id, VMCS_GUEST_RIP, l2_code_gpa);
-		// Stack is mapped at X86_SYZOS_ADDR_STACK_BOTTOM
-		nested_vmwrite(cpu_id, vm_id, VMCS_GUEST_RSP,
-			       X86_SYZOS_ADDR_STACK_BOTTOM + KVM_PAGE_SIZE - 8);
-	} else {
-		vmcb_write64(X86_SYZOS_ADDR_VMCS_VMCB(cpu_id, vm_id), VMCB_GUEST_RIP, l2_code_gpa);
-		vmcb_write64(X86_SYZOS_ADDR_VMCS_VMCB(cpu_id, vm_id), VMCB_GUEST_RSP, X86_SYZOS_ADDR_STACK_BOTTOM + KVM_PAGE_SIZE - 8);
-	}
+	nested_set_guest_entry(get_cpu_vendor(), cpu_id, vm_id, l2_code_gpa);
 }
 
 GUEST_CODE static noinline void
@@ -2860,7 +2922,7 @@ guest_handle_nested_load_syzos(struct api_call_nested_load_syzos* cmd, uint64 cp
 	// code page of L2 that is backed by the VM's code buffer, and the per-vCPU memory regions
 	// it may touch are those of this L1 vCPU. Note that l2_ctx[] is indexed by the L1 vCPU, so
 	// only the entry of this vCPU belongs to the VM.
-	uint64 vendor = get_cpu_vendor();
+	cpu_vendor_id vendor = get_cpu_vendor();
 	l2_globals->text_sizes[cpu_id] = prog_size;
 	// Pass the cached CPU vendor so L2 SYZOS handlers do not trigger CPUID VM exits.
 	l2_globals->vendor = vendor;
@@ -2870,18 +2932,7 @@ guest_handle_nested_load_syzos(struct api_call_nested_load_syzos* cmd, uint64 cp
 	// since the shims load them if we wanted. But currently they are in VMCB/VMCS.
 
 	// Set RIP to guest_main.
-	uint64 entry_rip = executor_fn_guest_addr(guest_main);
-	if (vendor == CPU_VENDOR_INTEL) {
-		if (!nested_select_vm_intel(cpu_id, vm_id))
-			return;
-		nested_vmwrite(cpu_id, vm_id, VMCS_GUEST_RIP, entry_rip);
-		nested_vmwrite(cpu_id, vm_id, VMCS_GUEST_RSP,
-			       X86_SYZOS_ADDR_STACK_BOTTOM + KVM_PAGE_SIZE - 8);
-	} else {
-		uint64 vmcb = X86_SYZOS_ADDR_VMCS_VMCB(cpu_id, vm_id);
-		vmcb_write64(vmcb, VMCB_GUEST_RIP, entry_rip);
-		vmcb_write64(vmcb, VMCB_GUEST_RSP, X86_SYZOS_ADDR_STACK_BOTTOM + KVM_PAGE_SIZE - 8);
-	}
+	nested_set_guest_entry(vendor, cpu_id, vm_id, executor_fn_guest_addr(guest_main));
 }
 
 GUEST_CODE static noinline void
@@ -3045,7 +3096,7 @@ guest_run_amd_vm(uint64 cpu_id, uint64 vm_id)
 		// because the compiler may allocate %[vmcb_addr] or %[l2_regs] in rbx.
 		mov 0(%%rax), %%rdx
 		mov 48(%%rsp), %%rcx
-		mov %%rdx, 0x5f8(%%rcx)
+		mov %%rdx, %c[vmcb_rax_off](%%rcx)
 
 		mov 8(%%rax), %%rbx
 		mov 16(%%rax), %%rcx
@@ -3078,7 +3129,7 @@ guest_run_amd_vm(uint64 cpu_id, uint64 vm_id)
 
 		// 6. Save L2's GPRs.
 		// exit_code (it will be at Index 15)
-		pushq 0x70(%%rax)
+		pushq %c[vmcb_exit_code_off](%%rax)
 
 		// Save L2 GPRs (Index 14 down to 1).
 		push %%r15
@@ -3098,7 +3149,7 @@ guest_run_amd_vm(uint64 cpu_id, uint64 vm_id)
 
 		// Save L2 RAX from VMCB (Index 0). VMRUN does not save the guest RAX in a register, it
 		// is only stored in the VMCB. RAX still holds vmcb_addr loaded after VMRUN.
-		pushq 0x5f8(%%rax)
+		pushq %c[vmcb_rax_off](%%rax)
 
 		// 7. Call the C handler.
 		// arg1 (RDI) = exit reason (at Index 15: 15 * 8 = 120 bytes)
@@ -3134,31 +3185,19 @@ guest_run_amd_vm(uint64 cpu_id, uint64 vm_id)
 		after_vmentry_label_amd:
 	)"
 		     :
-		     : [cpu_id] "r"(cpu_id), [vmcb_addr] "r"(vmcb_addr), [l2_regs] "r"(l2_regs)
+		     : [cpu_id] "r"(cpu_id), [vmcb_addr] "r"(vmcb_addr), [l2_regs] "r"(l2_regs),
+		       [vmcb_rax_off] "i"(VMCB_RAX), [vmcb_exit_code_off] "i"(VMCB_EXIT_CODE)
 		     : "cc", "memory", "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11");
 }
 
 GUEST_CODE static noinline void
-guest_handle_nested_vmlaunch(struct api_call_1* cmd, uint64 cpu_id)
+guest_handle_nested_vmentry(struct api_call_1* cmd, uint64 cpu_id, bool is_launch)
 {
 	uint64 vm_id = cmd->arg;
 	if (!nested_vm_id_valid(vm_id))
 		return;
 	if (get_cpu_vendor() == CPU_VENDOR_INTEL) {
-		guest_handle_nested_vmentry_intel(vm_id, cpu_id, true);
-	} else {
-		guest_run_amd_vm(cpu_id, vm_id);
-	}
-}
-
-GUEST_CODE static noinline void
-guest_handle_nested_vmresume(struct api_call_1* cmd, uint64 cpu_id)
-{
-	uint64 vm_id = cmd->arg;
-	if (!nested_vm_id_valid(vm_id))
-		return;
-	if (get_cpu_vendor() == CPU_VENDOR_INTEL) {
-		guest_handle_nested_vmentry_intel(vm_id, cpu_id, false);
+		guest_handle_nested_vmentry_intel(vm_id, cpu_id, is_launch);
 	} else {
 		guest_run_amd_vm(cpu_id, vm_id);
 	}
@@ -3358,9 +3397,9 @@ guest_handle_nested_map_pages(struct api_call_5* cmd, uint64 cpu_id)
 	cpu_vendor_id vendor = get_cpu_vendor();
 	uint64 entry_flags = 0;
 	if (vendor == CPU_VENDOR_INTEL)
-		entry_flags = flags & 0x37FULL;
+		entry_flags = flags & EPT_ENTRY_FLAGS_MASK;
 	else
-		entry_flags = (flags & 0x7ULL) | (flags & (1ULL << 63));
+		entry_flags = flags & NPT_ENTRY_FLAGS_MASK;
 
 	for (uint64 off = 0; off < size; off += page_size) {
 		if (is_huge)
@@ -4103,14 +4142,14 @@ GUEST_CODE static void amd_npt32_map_pae_4k(struct npt32_page_pool* pool, volati
 {
 	if (gpa >= (1ULL << 30))
 		return;
-	uint64 pde_idx = (gpa >> 21) & 0x1FFULL;
-	uint64 pte_idx = (gpa >> 12) & 0x1FFULL;
+	uint64 pde_idx = (gpa >> 21) & L2_PT_INDEX_MASK;
+	uint64 pte_idx = (gpa >> 12) & L2_PT_INDEX_MASK;
 	uint64 pde = pd[pde_idx];
 	if ((pde & X86_PDE64_PRESENT) == 0) {
 		uint64 pt_page = npt32_pool_alloc(pool);
 		if (!pt_page)
 			return;
-		pde = pt_page | X86_PDE64_PRESENT | X86_PDE64_RW | X86_PDE64_USER;
+		pde = pt_page | L2_PT_NONLEAF_FLAGS;
 		pd[pde_idx] = pde;
 	}
 	if (pde & X86_PDE64_PS)
@@ -4554,6 +4593,75 @@ guest_handle_nested_amd_vmrun_paging32(struct api_call_3* cmd, uint64 cpu_id)
 
 	uint64 exit_code = vmcb_read64((volatile uint8*)vmcb_addr, VMCB_EXIT_CODE);
 	amd_report_vmexit(cpu_id, vm_id, exit_code, l2_regs->rax);
+}
+
+GUEST_CODE static noinline void
+guest_handle_smm_state_write_mask(struct api_call_4* cmd)
+{
+	uint64 offset = cmd->args[0];
+	if (offset > X86_SYZOS_SMM_STATE_SIZE - sizeof(uint64))
+		return;
+
+	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
+	globals->smm_patch.state_offset = (uint32)(X86_SYZOS_SMM_STATE_OFFSET + offset);
+	globals->smm_patch.reserved = 0;
+	globals->smm_patch.set_mask = cmd->args[1];
+	globals->smm_patch.and_mask = ~cmd->args[2];
+	globals->smm_patch.flip_mask = cmd->args[3];
+
+	uint64 stub_start = 0;
+	uint64 stub_end = 0;
+	// Copy a real-mode 16-bit SMM stub into SMRAM at SMBASE + 0x8000.
+	// enter_smm() sets CS.base = SMBASE, CS.selector = SMBASE >> 4, and DS.base = 0
+	// with a 4 GiB limit, so 32-bit register-relative [ebx]/[esi] operands access
+	// linear RAM directly without 16-bit [di] ModRM (0x05), which 64-bit objdump
+	// in tools/check-syzos.sh decodes as (%rip).
+	asm volatile(R"(
+		leaq 1f(%%rip), %[start]
+		leaq 2f(%%rip), %[end]
+		jmp 2f
+		.code16
+	1:
+		movw %%cs, %%ax
+		movzwl %%ax, %%ebx
+		shll $4, %%ebx
+		movl $%c[patch_addr], %%esi
+		addl %c[off_state](%%esi), %%ebx
+		movl (%%ebx), %%eax
+		andl %c[off_and_lo](%%esi), %%eax
+		orl %c[off_set_lo](%%esi), %%eax
+		xorl %c[off_flip_lo](%%esi), %%eax
+		movl %%eax, (%%ebx)
+		movl 4(%%ebx), %%eax
+		andl %c[off_and_hi](%%esi), %%eax
+		orl %c[off_set_hi](%%esi), %%eax
+		xorl %c[off_flip_hi](%%esi), %%eax
+		movl %%eax, 4(%%ebx)
+		rsm
+		.code64
+	2:
+	)"
+		     : [start] "=r"(stub_start), [end] "=r"(stub_end)
+		     : [patch_addr] "i"(X86_SYZOS_ADDR_GLOBALS +
+					__builtin_offsetof(struct syzos_globals, smm_patch)),
+		       [off_state] "i"(__builtin_offsetof(struct syzos_smm_state_patch, state_offset)),
+		       [off_set_lo] "i"(__builtin_offsetof(struct syzos_smm_state_patch, set_mask)),
+		       [off_set_hi] "i"(__builtin_offsetof(struct syzos_smm_state_patch, set_mask) + 4),
+		       [off_and_lo] "i"(__builtin_offsetof(struct syzos_smm_state_patch, and_mask)),
+		       [off_and_hi] "i"(__builtin_offsetof(struct syzos_smm_state_patch, and_mask) + 4),
+		       [off_flip_lo] "i"(__builtin_offsetof(struct syzos_smm_state_patch, flip_mask)),
+		       [off_flip_hi] "i"(__builtin_offsetof(struct syzos_smm_state_patch, flip_mask) + 4)
+		     : "memory");
+
+	if (stub_end <= stub_start)
+		return;
+	uint64 stub_size = stub_end - stub_start;
+	if (stub_size > X86_SYZOS_SMM_STATE_OFFSET - X86_SYZOS_SMM_ENTRY_OFFSET)
+		return;
+
+	volatile uint8* entry =
+	    (volatile uint8*)(X86_SYZOS_ADDR_SMRAM + X86_SYZOS_SMM_ENTRY_OFFSET);
+	guest_memcpy((void*)entry, (void*)stub_start, (int)stub_size);
 }
 
 #endif // EXECUTOR_COMMON_KVM_AMD64_SYZOS_H

@@ -2265,6 +2265,38 @@ func TestPendingWorkflowsForBugAbortedJob(t *testing.T) {
 	pending, err = pendingWorkflowsForBug(c.ctx, bug, bugKey)
 	require.NoError(t, err)
 	require.Contains(t, pending, string(ai.WorkflowReproC))
+
+	// A non-aborted failure brings total attempts to 2 (48h backoff),
+	// but only 1 non-aborted failure, so it must not exhaust maxAutoReproCAttempts (2).
+	createFailedJob := func(errMsg string) {
+		_, err = aidb.CreateJob(c.ctx, &aidb.Job{
+			Type:      ai.WorkflowReproC,
+			Workflow:  string(ai.WorkflowReproC),
+			Namespace: "ains",
+			BugID:     spanner.NullString{StringVal: bug.keyHash(c.ctx), Valid: true},
+			Started:   spanner.NullTime{Time: timeNow(c.ctx), Valid: true},
+			Finished:  spanner.NullTime{Time: timeNow(c.ctx), Valid: true},
+			Error:     errMsg,
+		})
+		require.NoError(t, err)
+	}
+	createFailedJob("repro failed")
+	c.advanceTime(25 * time.Hour)
+	pending, err = pendingWorkflowsForBug(c.ctx, bug, bugKey)
+	require.NoError(t, err)
+	require.NotContains(t, pending, string(ai.WorkflowReproC))
+
+	c.advanceTime(24 * time.Hour)
+	pending, err = pendingWorkflowsForBug(c.ctx, bug, bugKey)
+	require.NoError(t, err)
+	require.Contains(t, pending, string(ai.WorkflowReproC))
+
+	// A 2nd non-aborted failure reaches maxAutoReproCAttempts (2) and caps retries permanently.
+	createFailedJob("repro failed again")
+	c.advanceTime(100 * time.Hour)
+	pending, err = pendingWorkflowsForBug(c.ctx, bug, bugKey)
+	require.NoError(t, err)
+	require.NotContains(t, pending, string(ai.WorkflowReproC))
 }
 
 func TestAutoCreateReproCLimit(t *testing.T) {

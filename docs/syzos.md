@@ -48,7 +48,7 @@ The ARM64 implementation relies on a static physical memory layout to ensure the
 
 ### x86 Memory Map
 While the exact addresses may vary by implementation, the x86 layout follows similar principles:
-* **Guest Code:** Allocated via `KVM_SET_USER_MEMORY_REGION` (typically 1 page).
+* **Guest Code:** Allocated via `KVM_SET_USER_MEMORY_REGION` (16 pages for executor SYZOS code, 1 page per vCPU for user command payloads).
 * **Page Tables:** Setup by the Host to allow virtual-to-physical translation required for long mode.
 * **IDT (Interrupt Descriptor Table):** Setup by the Host to handle exceptions within the Guest.
 
@@ -108,7 +108,9 @@ SYZOS exposes specific APIs to fuzz privileged x86 instructions:
 * **`SYZOS_API_CPUID`:** Executes the `CPUID` instruction.
 * **`SYZOS_API_WRMSR` / `SYZOS_API_RDMSR`:** Reads/Writes Model Specific Registers.
 * **`SYZOS_API_WR_CRN` / `SYZOS_API_RD_CRN` / `SYZOS_API_WR_DRN` / `SYZOS_API_RD_DRN`:** Writes and reads Control Registers and Debug Registers.
+* **`SYZOS_API_CLTS` / `SYZOS_API_LMSW`:** Clears `CR0.TS` (`clts`) and loads the Machine Status Word (`lmsw`, `CR0[3:0]`).
 * **`SYZOS_API_IN_DX` / `SYZOS_API_OUT_DX`:** Executes I/O port operations.
+* **`SYZOS_API_SMM_LOAD_CODE` / `SYZOS_API_SMM_STATE_WRITE_MASK`:** Installs 16-bit SMM payloads or masks 64-bit SMRAM state-save fields before `rsm`.
 * **`SYZOS_API_HYPERCALL`:** Executes L1 hypercalls (`vmcall` / `vmmcall`) with guest register and payload buffers.
 
 #### Nested Virtualization (NV) Engine
@@ -172,7 +174,7 @@ Note: make sure to choose the optimal api_call_N structure that exactly matches 
 ### Step 2: Implement Guest Logic and Dispatch
 In the same file (or corresponding source), implement the guest logic.
 
-1.  **Add Dispatch Case:** Update `guest_main`.
+1.  **Add Dispatch & Size Cases:** Update `guest_main()` and `api_call_min_size()`.
     ```c
     } else if (call == SYZOS_API_NESTED_AMD_VMCB_WRITE_MASK) {
         guest_handle_nested_amd_vmcb_write_mask((struct api_call_5*)cmd, cpu);

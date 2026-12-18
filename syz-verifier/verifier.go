@@ -44,7 +44,8 @@ type Verifier struct {
 	firstConnect atomic.Int64 // unix time, or 0 if not connected.
 
 	// Corpus management - load once at startup from the first config's workdir.
-	programs []*prog.Prog
+	programs     []*prog.Prog
+	corpusLoaded chan struct{}
 }
 
 // Kernel represents a single kernel configuration in the verification process.
@@ -103,8 +104,10 @@ func (vrf *Verifier) RunVerifierFuzzer(ctx context.Context) error {
 			}
 		}
 	}
+	vrf.corpusLoaded = make(chan struct{})
 	eg.Go(func() error {
 		vrf.preloadCorpus()
+		close(vrf.corpusLoaded)
 		return nil
 	})
 	eg.Go(func() error {
@@ -171,6 +174,12 @@ func (vrf *Verifier) verifierLoop(ctx context.Context) {
 	statSyscalls := stat.New("syscalls", "Number of enabled syscalls", stat.Simple, stat.NoGraph, stat.Link("/syscalls"))
 	statSyscalls.Add(len(totalEnabledSyscalls))
 
+	// Waiting for the corpus to finish loading.
+	select {
+	case <-ctx.Done():
+		return
+	case <-vrf.corpusLoaded:
+	}
 	// Log enabled syscalls.
 	log.Logf(1, "starting to compare %d programs from given corpus", len(vrf.programs))
 

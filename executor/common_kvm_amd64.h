@@ -298,17 +298,8 @@ static void syzos_setup_idt(struct kvm_syz_vm* vm)
 {
 	volatile struct idt_entry_64* idt =
 	    (volatile struct idt_entry_64*)(uint64)gpa_to_hva(vm, X86_SYZOS_ADDR_VAR_IDT);
-	for (int i = 0; i < X86_NUM_IDT_ENTRIES; i++) {
-		uint64 handler_addr = syzos_default_idt_handler(i);
-		idt[i].offset_low = (uint16)(handler_addr & 0xFFFF);
-		idt[i].selector = X86_SYZOS_SEL_CODE;
-		idt[i].ist = 0;
-		// 0x8E is a 64-bit interrupt gate: P=1, DPL=0, type=0xE.
-		idt[i].type_attr = 0x8E;
-		idt[i].offset_mid = (uint16)((handler_addr >> 16) & 0xFFFF);
-		idt[i].offset_high = (uint32)((handler_addr >> 32) & 0xFFFFFFFF);
-		idt[i].reserved = 0;
-	}
+	for (int i = 0; i < X86_NUM_IDT_ENTRIES; i++)
+		syzos_write_idt_entry(idt, (uint8)i, syzos_default_idt_handler(i));
 }
 #endif
 
