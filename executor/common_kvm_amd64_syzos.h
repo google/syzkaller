@@ -67,6 +67,7 @@ typedef enum {
 	SYZOS_API_SMM_STATE_WRITE_MASK = 394,
 	SYZOS_API_XSETBV = 395,
 	SYZOS_API_MEM_AVX = 396,
+	SYZOS_API_TASK_SWITCH = 397,
 	SYZOS_API_STOP, // Must be the last one
 } syzos_api_id;
 
@@ -140,6 +141,19 @@ typedef enum {
 // Flags for SYZOS_API_MEM_AVX.
 #define SYZOS_AVX_MEM_STORE (1ULL << 0)
 #define SYZOS_AVX_MEM_256 (1ULL << 1)
+
+typedef enum {
+	SYZOS_TASK_SWITCH_CALL = 0,
+	SYZOS_TASK_SWITCH_JMP = 1,
+	SYZOS_TASK_SWITCH_GATE = 2,
+} syzos_task_switch_mode;
+
+typedef enum {
+	SYZOS_TASK_SWITCH_BAD_DPL = 1 << 0,
+	SYZOS_TASK_SWITCH_BAD_LIMIT = 1 << 1,
+	SYZOS_TASK_SWITCH_BAD_SEL = 1 << 2,
+	SYZOS_TASK_SWITCH_NOT_PRESENT = 1 << 3,
+} syzos_task_switch_flags;
 
 // Architectural CPUID, APIC, RFLAGS, and VMCS/VMCB event-injection constants.
 #define X86_CPUID_1_ECX_VMX (1U << 5)
@@ -619,6 +633,7 @@ GUEST_CODE static void guest_handle_lmsw(struct api_call_1* cmd);
 GUEST_CODE static void guest_handle_smm_state_write_mask(struct api_call_4* cmd);
 GUEST_CODE static void guest_handle_xsetbv(struct api_call_2* cmd);
 GUEST_CODE static void guest_handle_mem_avx(struct api_call_4* cmd);
+GUEST_CODE static void guest_handle_task_switch(struct api_call_2* cmd, uint64 cpu_id);
 
 typedef enum {
 	UEXIT_END = (uint64)-1,
@@ -916,6 +931,9 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_MEM_AVX) {
 			// Execute a VEX-encoded 128-bit or 256-bit AVX memory load/store.
 			guest_handle_mem_avx((struct api_call_4*)cmd);
+		} else if (call == SYZOS_API_TASK_SWITCH) {
+			// Execute a 32-bit hardware task switch (CALL, JMP, or IDT Task Gate).
+			guest_handle_task_switch((struct api_call_2*)cmd, cpu);
 		}
 		addr += cmd->size;
 		size -= cmd->size;
@@ -955,7 +973,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	    (call == SYZOS_API_NESTED_INTEL_INVEPT) || (call == SYZOS_API_NESTED_INTEL_VMFUNC) ||
 	    (call == SYZOS_API_NESTED_INTEL_VMWRITE) ||
 	    (call == SYZOS_API_NESTED_INTEL_EVMCS_ENABLE) ||
-	    (call == SYZOS_API_NESTED_AMD_INVLPGA) || (call == SYZOS_API_XSETBV))
+	    (call == SYZOS_API_NESTED_AMD_INVLPGA) || (call == SYZOS_API_XSETBV) ||
+	    (call == SYZOS_API_TASK_SWITCH))
 		return sizeof(struct api_call_2);
 	if ((call == SYZOS_API_OUT_DX) || (call == SYZOS_API_NESTED_SET_STATE_PAGES) ||
 	    (call == SYZOS_API_NESTED_INTEL_INVVPID) || (call == SYZOS_API_NESTED_INTEL_EPTP_LIST_SET) ||
@@ -4746,6 +4765,388 @@ guest_handle_smm_state_write_mask(struct api_call_4* cmd)
 	volatile uint8* entry =
 	    (volatile uint8*)(X86_SYZOS_ADDR_SMRAM + X86_SYZOS_SMM_ENTRY_OFFSET);
 	guest_memcpy((void*)entry, (void*)stub_start, (int)stub_size);
+}
+
+#define SYZOS_TASK_SWITCH_GDT_ENTRIES 10
+// Selectors 0x30 and 0x38 exist only in the per-vCPU 32-bit scratch GDT (not the L1 GDT).
+#define X86_SYZOS_SEL_TSS32_1 0x30
+#define X86_SYZOS_SEL_TSS32_2 0x38
+#define SYZOS_TASK_SWITCH_IDT_ENTRIES 64
+#define SYZOS_TASK_SWITCH_IDT_VEC 0x20
+#define SYZOS_TASK_SWITCH_BAD_SELECTOR 0x100
+#define SYZOS_TASK_SWITCH_STACK_SIZE 0x500
+
+struct syzos_gdt_entry32 {
+	uint16 limit_low;
+	uint16 base_low;
+	uint8 base_mid;
+	uint8 access;
+	uint8 limit_high_and_flags;
+	uint8 base_high;
+} __attribute__((packed));
+
+struct syzos_idt_entry32 {
+	uint16 offset_low;
+	uint16 selector;
+	uint8 zero;
+	uint8 type_attr;
+	uint16 offset_high;
+} __attribute__((packed));
+
+struct syzos_tss32 {
+	uint16 prev_task_link, prev_rsvd;
+	uint32 esp0;
+	uint16 ss0, ss0_rsvd;
+	uint32 esp1;
+	uint16 ss1, ss1_rsvd;
+	uint32 esp2;
+	uint16 ss2, ss2_rsvd;
+	uint32 cr3;
+	uint32 eip;
+	uint32 eflags;
+	uint32 eax;
+	uint32 ecx;
+	uint32 edx;
+	uint32 ebx;
+	uint32 esp;
+	uint32 ebp;
+	uint32 esi;
+	uint32 edi;
+	uint16 es, es_rsvd;
+	uint16 cs, cs_rsvd;
+	uint16 ss, ss_rsvd;
+	uint16 ds, ds_rsvd;
+	uint16 fs, fs_rsvd;
+	uint16 gs, gs_rsvd;
+	uint16 ldt_selector, ldt_rsvd;
+	uint16 trace;
+	uint16 iomap_base;
+} __attribute__((packed));
+
+struct syzos_dtable_64 {
+	uint16 limit;
+	uint64 base;
+} __attribute__((packed));
+
+struct syzos_dtable_32 {
+	uint16 limit;
+	uint32 base;
+} __attribute__((packed));
+
+struct syzos_far_ptr32 {
+	uint32 offset;
+	uint16 sel;
+} __attribute__((packed));
+
+struct syzos_task_switch_ctx {
+	uint64 saved_rsp;
+	uint64 saved_cr3;
+	uint64 saved_cr4;
+	uint64 saved_cr0;
+	uint64 saved_efer;
+	uint64 ret64_rip;
+	struct syzos_dtable_64 saved_gdtr;
+	struct syzos_dtable_64 saved_idtr;
+	struct syzos_dtable_32 gdt32_ptr;
+	struct syzos_dtable_32 idt32_ptr;
+	struct syzos_far_ptr32 far_ptr;
+	uint32 mode;
+};
+
+struct syzos_task_switch_page {
+	struct syzos_gdt_entry32 gdt[SYZOS_TASK_SWITCH_GDT_ENTRIES];
+	struct syzos_tss32 tss1;
+	struct syzos_tss32 tss2;
+	struct syzos_task_switch_ctx ctx;
+	struct syzos_idt_entry32 idt[SYZOS_TASK_SWITCH_IDT_ENTRIES];
+	uint8 stack1[SYZOS_TASK_SWITCH_STACK_SIZE];
+	uint8 stack2[SYZOS_TASK_SWITCH_STACK_SIZE];
+} __attribute__((packed));
+
+SYZOS_STATIC_ASSERT(sizeof(struct syzos_tss32) == 0x68, "syzos_tss32 must be 104 bytes");
+SYZOS_STATIC_ASSERT(sizeof(struct syzos_task_switch_page) <= KVM_PAGE_SIZE,
+		    "syzos_task_switch_page must fit in one page");
+SYZOS_STATIC_ASSERT(X86_SYZOS_ADDR_TASK_SWITCH_BASE + KVM_MAX_VCPU * KVM_PAGE_SIZE <=
+			X86_SYZOS_ADDR_BOOT_ARGS,
+		    "task-switch pages must fit before X86_SYZOS_ADDR_BOOT_ARGS");
+
+GUEST_CODE static void setup_gdt_entry32(volatile struct syzos_gdt_entry32* desc, uint32 base,
+					 uint16 limit, uint8 access, uint8 limit_high_and_flags)
+{
+	desc->limit_low = limit;
+	desc->base_low = (uint16)(base & 0xffff);
+	desc->base_mid = (uint8)((base >> 16) & 0xff);
+	desc->access = access;
+	desc->limit_high_and_flags = limit_high_and_flags;
+	desc->base_high = (uint8)((base >> 24) & 0xff);
+}
+
+// Execute a 32-bit hardware task switch (CALL, JMP, or IDT Task Gate) by temporarily
+// dropping out of long mode (CR0.PG=0, EFER.LME=0) inside the < 32 MiB identity map.
+// Keeping CR0.PG=0 is required because x86-64 raises #GP on any task switch while
+// IA32_EFER.LMA=1, and keeps all 32-bit memory operands register-relative (%esi).
+GUEST_CODE static noinline void task_switch_trampoline(struct syzos_task_switch_page* page)
+{
+	asm volatile(R"(
+		sub $128, %%rsp
+		pushfq
+		pushq $2
+		popfq
+		push %%rbx
+		push %%rbp
+		push %%r12
+		push %%r13
+		push %%r14
+		push %%r15
+
+		mov %%rsp, %c[saved_rsp_off](%[page])
+		sgdt %c[saved_gdtr_off](%[page])
+		sidt %c[saved_idtr_off](%[page])
+
+		leaq 2f(%%rip), %%rax
+		mov %%rax, %c[ret64_rip_off](%[page])
+		leaq 3f(%%rip), %%rax
+		movl %%eax, %c[tss2_eip_off](%[page])
+
+		// Populate 32-bit IDT exception vectors 0..31 with the fault recovery stub.
+		leaq 4f(%%rip), %%rax
+		movl %%eax, %%edx
+		shrl $16, %%eax
+		xorl %%ecx, %%ecx
+	10:
+		movw %%dx, %c[idt_off](%[page], %%rcx, 8)
+		movw %%ax, %c[idt_off]+6(%[page], %%rcx, 8)
+		incq %%rcx
+		cmpq $32, %%rcx
+		jb 10b
+
+		mov %[page], %%rsi
+		leaq 1f(%%rip), %%rcx
+		pushq $%c[sel_code32]
+		pushq %%rcx
+		lretq
+
+		.code32
+	1:
+		movw $%c[sel_data], %%ax
+		movw %%ax, %%ds
+		movw %%ax, %%es
+		movw %%ax, %%ss
+		movw %%ax, %%fs
+		movw %%ax, %%gs
+
+		// Disable paging then clear EFER.LME so hardware/KVM allows 32-bit task switches.
+		movl %%cr0, %%eax
+		andl $%c[cr0_pg_mask], %%eax
+		movl %%eax, %%cr0
+
+		movl $%c[msr_efer], %%ecx
+		rdmsr
+		andl $%c[efer_lme_mask], %%eax
+		wrmsr
+
+		lgdtl %c[gdt32_ptr_off](%%esi)
+		lidtl %c[idt32_ptr_off](%%esi)
+		leal %c[stack1_top_off](%%esi), %%esp
+		movw $%c[sel_tss1], %%ax
+		ltr %%ax
+
+		movl %c[mode_off](%%esi), %%eax
+		cmpl $0, %%eax
+		je 6f
+		cmpl $1, %%eax
+		je 7f
+		int $%c[idt_vec]
+		jmp 5f
+	6:
+		lcalll *%c[far_ptr_off](%%esi)
+		jmp 5f
+	7:
+		ljmpl *%c[far_ptr_off](%%esi)
+		jmp 5f
+
+	3:
+		// Task 2 entry: in JMP mode (1) NT=0 so jump to recovery; in CALL/GATE iretl
+		// exercises TASK_SWITCH_IRET back to TSS1.
+		cmpl $1, %c[mode_off](%%esi)
+		je 5f
+		iretl
+		jmp 5f
+
+	4:
+		// Fault stub for #TS/#GP/#NP/#SS/#UD/#PF injected during negative task-switch tests.
+	5:
+		movw $%c[sel_data], %%ax
+		movw %%ax, %%ds
+		movw %%ax, %%es
+		movw %%ax, %%ss
+		movw %%ax, %%fs
+		movw %%ax, %%gs
+
+		movl %c[saved_cr4_off](%%esi), %%eax
+		movl %%eax, %%cr4
+		movl %c[saved_cr3_off](%%esi), %%eax
+		movl %%eax, %%cr3
+		movl $%c[msr_efer], %%ecx
+		movl %c[saved_efer_off]+4(%%esi), %%edx
+		movl %c[saved_efer_off](%%esi), %%eax
+		wrmsr
+		movl %c[saved_cr0_off](%%esi), %%eax
+		movl %%eax, %%cr0
+
+		leal %c[stack1_top_off](%%esi), %%esp
+		pushl $%c[sel_code64]
+		pushl %c[ret64_rip_off](%%esi)
+		lretl
+
+		.code64
+	2:
+		movl %%esi, %%esi
+		lgdt %c[saved_gdtr_off](%%rsi)
+		lidt %c[saved_idtr_off](%%rsi)
+		movw $%c[sel_data], %%ax
+		movw %%ax, %%ds
+		movw %%ax, %%es
+		movw %%ax, %%ss
+		movw %%ax, %%fs
+		movw %%ax, %%gs
+		mov %c[saved_rsp_off](%%rsi), %%rsp
+
+		pop %%r15
+		pop %%r14
+		pop %%r13
+		pop %%r12
+		pop %%rbp
+		pop %%rbx
+		popfq
+		add $128, %%rsp
+	)"
+		     :
+		     : [page] "r"(page),
+		       [saved_rsp_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, ctx.saved_rsp)),
+		       [saved_cr3_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, ctx.saved_cr3)),
+		       [saved_cr4_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, ctx.saved_cr4)),
+		       [saved_cr0_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, ctx.saved_cr0)),
+		       [saved_efer_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, ctx.saved_efer)),
+		       [ret64_rip_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, ctx.ret64_rip)),
+		       [saved_gdtr_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, ctx.saved_gdtr)),
+		       [saved_idtr_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, ctx.saved_idtr)),
+		       [gdt32_ptr_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, ctx.gdt32_ptr)),
+		       [idt32_ptr_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, ctx.idt32_ptr)),
+		       [far_ptr_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, ctx.far_ptr)),
+		       [mode_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, ctx.mode)),
+		       [tss2_eip_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, tss2.eip)),
+		       [idt_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, idt)),
+		       [stack1_top_off] "i"(__builtin_offsetof(struct syzos_task_switch_page, stack1) +
+					    SYZOS_TASK_SWITCH_STACK_SIZE - 16),
+		       [msr_efer] "i"(X86_MSR_IA32_EFER),
+		       [sel_code64] "i"(X86_SYZOS_SEL_CODE),
+		       [sel_code32] "i"(X86_SYZOS_SEL_CODE32),
+		       [sel_data] "i"(X86_SYZOS_SEL_DATA),
+		       [sel_tss1] "i"(X86_SYZOS_SEL_TSS32_1),
+		       [idt_vec] "i"(SYZOS_TASK_SWITCH_IDT_VEC),
+		       [cr0_pg_mask] "i"((int)~(uint32)X86_CR0_PG),
+		       [efer_lme_mask] "i"((int)~(uint32)X86_EFER_LME)
+		     : "cc", "memory", "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11");
+}
+
+GUEST_CODE static noinline void
+guest_handle_task_switch(struct api_call_2* cmd, uint64 cpu_id)
+{
+	uint64 mode = cmd->args[0];
+	uint64 flags = cmd->args[1];
+	if (mode > SYZOS_TASK_SWITCH_GATE || cpu_id >= KVM_MAX_VCPU)
+		return;
+
+	// Guard against dirty L1 control-register state from prior fuzzed commands.
+	uint64 saved_efer = rdmsr(X86_MSR_IA32_EFER);
+	uint64 saved_cr0 = read_cr0();
+	uint64 saved_cr3 = read_cr3();
+	uint64 saved_cr4 = read_cr4();
+	if (!(saved_efer & X86_EFER_LMA) || !(saved_cr0 & X86_CR0_PE) || !(saved_cr0 & X86_CR0_PG))
+		return;
+	if ((saved_cr4 & (X86_CR4_PCIDE | X86_CR4_CET | X86_CR4_VMXE)) ||
+	    ((saved_cr0 | saved_cr3 | saved_cr4) >> 32))
+		return;
+
+	uint64 page_addr = X86_SYZOS_ADDR_TASK_SWITCH(cpu_id);
+	struct syzos_task_switch_page* page = (struct syzos_task_switch_page*)page_addr;
+	guest_memset(page, 0, KVM_PAGE_SIZE);
+
+	// 64-bit CS (0x08), flat 32/64-bit DS (0x10), and flat 32-bit CS (0x28).
+	// Write GDT/IDT fields explicitly so Clang does not vectorize constant stores into .rodata movaps.
+	setup_gdt_entry32(&page->gdt[X86_SYZOS_SEL_CODE >> 3], 0, 0xffff, 0x9a, 0xaf);
+	setup_gdt_entry32(&page->gdt[X86_SYZOS_SEL_DATA >> 3], 0, 0xffff, 0x92, 0xcf);
+	setup_gdt_entry32(&page->gdt[X86_SYZOS_SEL_CODE32 >> 3], 0, 0xffff, 0x9b, 0xcf);
+
+	uint32 tss1_base = (uint32)(page_addr + __builtin_offsetof(struct syzos_task_switch_page, tss1));
+	uint32 tss2_base = (uint32)(page_addr + __builtin_offsetof(struct syzos_task_switch_page, tss2));
+	uint16 tss2_limit = (flags & SYZOS_TASK_SWITCH_BAD_LIMIT) ? 0x20 : (sizeof(struct syzos_tss32) - 1);
+	uint8 tss2_access = (flags & SYZOS_TASK_SWITCH_NOT_PRESENT) ? 0x09 : 0x89;
+	setup_gdt_entry32(&page->gdt[X86_SYZOS_SEL_TSS32_1 >> 3], tss1_base,
+			  sizeof(struct syzos_tss32) - 1, 0x89, 0);
+	setup_gdt_entry32(&page->gdt[X86_SYZOS_SEL_TSS32_2 >> 3], tss2_base,
+			  tss2_limit, tss2_access, 0);
+
+	page->tss1.iomap_base = sizeof(struct syzos_tss32);
+	page->tss2.esp = (uint32)(page_addr + __builtin_offsetof(struct syzos_task_switch_page, stack2) +
+				  SYZOS_TASK_SWITCH_STACK_SIZE - 16);
+	page->tss2.esi = (uint32)page_addr;
+	page->tss2.eflags = RFLAGS_1_BIT;
+	page->tss2.cs = X86_SYZOS_SEL_CODE32;
+	page->tss2.es = X86_SYZOS_SEL_DATA;
+	page->tss2.ss = X86_SYZOS_SEL_DATA;
+	page->tss2.ds = X86_SYZOS_SEL_DATA;
+	page->tss2.fs = X86_SYZOS_SEL_DATA;
+	page->tss2.gs = X86_SYZOS_SEL_DATA;
+	page->tss2.iomap_base = sizeof(struct syzos_tss32);
+
+	volatile struct syzos_idt_entry32* idt = page->idt;
+	for (uint32 i = 0; i < 32; i++) {
+		idt[i].selector = X86_SYZOS_SEL_CODE32;
+		idt[i].type_attr = 0x8e;
+	}
+
+	uint16 target_sel = X86_SYZOS_SEL_TSS32_2;
+	if (flags & SYZOS_TASK_SWITCH_BAD_SEL)
+		target_sel = SYZOS_TASK_SWITCH_BAD_SELECTOR;
+	else if (flags & SYZOS_TASK_SWITCH_BAD_DPL)
+		target_sel |= 3;
+
+	if (mode == SYZOS_TASK_SWITCH_GATE) {
+		page->idt[SYZOS_TASK_SWITCH_IDT_VEC].selector = target_sel;
+		page->idt[SYZOS_TASK_SWITCH_IDT_VEC].type_attr = 0x85; // Present, DPL=0, 32-bit Task Gate.
+	}
+
+	page->ctx.saved_cr3 = saved_cr3;
+	page->ctx.saved_cr4 = saved_cr4;
+	page->ctx.saved_cr0 = saved_cr0;
+	page->ctx.saved_efer = saved_efer & ~X86_EFER_LMA;
+	page->ctx.gdt32_ptr.limit = sizeof(page->gdt) - 1;
+	page->ctx.gdt32_ptr.base = (uint32)page_addr;
+	page->ctx.idt32_ptr.limit = sizeof(page->idt) - 1;
+	page->ctx.idt32_ptr.base = (uint32)(page_addr + __builtin_offsetof(struct syzos_task_switch_page, idt));
+	page->ctx.far_ptr.offset = 0;
+	page->ctx.far_ptr.sel = target_sel;
+	page->ctx.mode = (uint32)mode;
+
+	task_switch_trampoline(page);
+
+	// Restore L1's 64-bit TSS selector in TR after switching back to the original GDT.
+	// Serialize shared X86_SYZOS_ADDR_GDT busy-bit clear + ltr across concurrent L1 vCPUs.
+	if (page->ctx.saved_gdtr.base == X86_SYZOS_ADDR_GDT &&
+	    page->ctx.saved_gdtr.limit >= X86_SYZOS_SEL_TSS64 + 15) {
+		volatile struct syzos_globals* globals =
+		    (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
+		unused_lock_acquire(globals);
+		volatile uint8* tss64_desc =
+		    (volatile uint8*)(X86_SYZOS_ADDR_GDT + X86_SYZOS_SEL_TSS64);
+		// Clear the busy bit (bit 1 of access byte at +5) before reloading TR.
+		tss64_desc[5] = 0x89;
+		uint16 tss64_sel = X86_SYZOS_SEL_TSS64;
+		asm volatile("ltr %w0" : : "r"(tss64_sel) : "memory");
+		unused_lock_release(globals);
+	}
 }
 
 #endif // EXECUTOR_COMMON_KVM_AMD64_SYZOS_H

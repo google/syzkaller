@@ -112,6 +112,7 @@ SYZOS exposes specific APIs to fuzz privileged x86 instructions:
 * **`SYZOS_API_IN_DX` / `SYZOS_API_OUT_DX`:** Executes I/O port operations.
 * **`SYZOS_API_SMM_LOAD_CODE` / `SYZOS_API_SMM_STATE_WRITE_MASK`:** Installs 16-bit SMM payloads or masks 64-bit SMRAM state-save fields before `rsm`.
 * **`SYZOS_API_HYPERCALL`:** Executes L1 hypercalls (`vmcall` / `vmmcall`) with guest register and payload buffers.
+* **`SYZOS_API_TASK_SWITCH`:** Switches between 32-bit hardware tasks (`CALL`, `JMP`, IDT task gate), exercises KVM task-gate DPL rejection (`BAD_DPL`), and tests recovery from faulted task switches (`BAD_LIMIT`, `BAD_SEL`, `NOT_PRESENT`).
 
 #### Nested Virtualization (NV) Engine
 SYZOS acts as a lightweight L1 hypervisor to fuzz L2 guests, abstracting the architectural differences between Intel VMX and AMD SVM. It provides a uniform API for the VM lifecycle while offering architecture-specific commands for state mutation.
