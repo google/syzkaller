@@ -1,0 +1,30 @@
+FILE: net/netfilter/nf_conntrack_core.c
+
+=============================
+WARNING: suspicious RCU usage
+5.9.0-12994-gf9893351acae #15 Not tainted
+-----------------------------
+kernel/sched/core.c:7264 Illegal context switch in RCU-sched read-side critical section!
+
+other info that might help us debug this:
+
+rcu_scheduler_active = 2, debug_locks = 1
+2 locks held by kworker/u4:4/178:
+ #0: ffff00004002a138 ((wq_completion)events_power_efficient){+.+.}-{0:0}, at: process_one_work+0x76c/0x1af8 kernel/workqueue.c:2269
+ #1: ffff000040ecfd40 ((work_completion)(&(&gc_work->dwork)->work)){+.+.}-{0:0}, at: process_one_work+0x76c/0x1af8 kernel/workqueue.c:2269
+
+stack backtrace:
+CPU: 1 PID: 178 Comm: kworker/u4:4 Not tainted 5.9.0-12994-gf9893351acae #15
+Hardware name: linux,dummy-virt (DT)
+Workqueue: events_power_efficient gc_worker
+Call trace:
+ dump_backtrace+0x0/0x4d0 arch/arm64/kernel/stacktrace.c:130
+ show_stack+0x2c/0x80 arch/arm64/kernel/stacktrace.c:196
+ dump_stack+0x1b0/0x254 lib/dump_stack.c:120
+ lockdep_rcu_suspicious+0x134/0x14c kernel/locking/lockdep.c:6168
+ ___might_sleep+0x440/0x4d8 kernel/sched/core.c:7264
+ gc_worker+0x4bc/0xaa0 net/netfilter/nf_conntrack_core.c:1400
+ process_one_work+0x898/0x1af8 kernel/workqueue.c:2269
+ worker_thread+0x3e8/0xc28 kernel/workqueue.c:2415
+ kthread+0x30c/0x408 kernel/kthread.c:292
+ ret_from_fork+0x10/0x30 arch/arm64/kernel/entry.S:1005

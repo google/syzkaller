@@ -1,0 +1,41 @@
+FILE: kernel/futex/waitwake.c
+
+wireguard: wg1: Handshake for peer 23 (127.0.0.1:20003) did not complete after 5 seconds, retrying (try 9)
+net_ratelimit: 18 callbacks suppressed
+wireguard: wg2: Sending keepalive packet to peer 24 ([::1]:20001/0%0)
+watchdog: BUG: soft lockup - CPU#1 stuck for 430s! [syz.4.3583:19805]
+Modules linked in:
+CPU: 1 UID: 0 PID: 19805 Comm: syz.4.3583 Not tainted syzkaller #0 PREEMPT 
+Hardware name: ARM-Versatile Express
+PC is at arch_spin_lock arch/arm/include/asm/spinlock.h:74 [inline]
+PC is at do_raw_spin_lock include/linux/spinlock.h:188 [inline]
+PC is at __raw_spin_lock include/linux/spinlock_api_smp.h:191 [inline]
+PC is at _raw_spin_lock+0x40/0x58 kernel/locking/spinlock.c:173
+LR is at get_lock_parent_ip include/linux/ftrace.h:1184 [inline]
+LR is at preempt_latency_start kernel/sched/core.c:6066 [inline]
+LR is at preempt_count_add+0x12c/0x150 kernel/sched/core.c:6096
+pc : [<81c25624>]    lr : [<80293b5c>]    psr: 80000013
+sp : dfae5ea8  ip : dfae5e80  fp : dfae5ebc
+r10: 00000000  r9 : 8797d900  r8 : dfae5ec8
+r7 : ffffffff  r6 : 00000000  r5 : 000f4240  r4 : 8797d904
+r3 : 000000a1  r2 : 000000a2  r1 : 00000000  r0 : 00000000
+Flags: Nzcv  IRQs on  FIQs on  Mode SVC_32  ISA ARM  Segment none
+Control: 30c5387d  Table: 88db1180  DAC: 00000000
+Call trace: 
+[<81c255e4>] (_raw_spin_lock) from [<8036102c>] (spin_lock include/linux/spinlock.h:347 [inline])
+[<81c255e4>] (_raw_spin_lock) from [<8036102c>] (futex_wake+0x160/0x25c kernel/futex/waitwake.c:205)
+ r5:000f4240 r4:00000001
+[<80360ecc>] (futex_wake) from [<8035d9cc>] (do_futex+0x194/0x1d0 kernel/futex/syscalls.c:138)
+ r10:000000f0 r9:00000001 r8:83d93fc0 r7:000f4240 r6:003562f4 r5:00000081
+ r4:000f4240
+[<8035d838>] (do_futex) from [<8035e2a0>] (__do_sys_futex_time32 kernel/futex/syscalls.c:524 [inline])
+[<8035d838>] (do_futex) from [<8035e2a0>] (sys_futex_time32+0x11c/0x1bc kernel/futex/syscalls.c:507)
+ r4:00000000
+[<8035e184>] (sys_futex_time32) from [<80200060>] (ret_fast_syscall+0x0/0x1c arch/arm/mm/proc-v7.S:67)
+Exception stack(0xdfae5fa8 to 0xdfae5ff0)
+5fa0:                   00139c28 ffffffff 003562f4 00000081 000f4240 00000000
+5fc0: 00139c28 ffffffff 76fca7d4 000000f0 00340000 00000000 00000001 76fca0dc
+5fe0: 76fc9f38 76fc9f28 00022bf4 00138890
+ r9:83d93fc0 r8:8020029c r7:000000f0 r6:76fca7d4 r5:ffffffff r4:00139c28
+Sending NMI from CPU 1 to CPUs 0:
+After 10 seconds, these CPUS still haven't responded to the NMI: 0
