@@ -185,6 +185,7 @@ var (
 	ErrClientBadRequest       = &ErrClient{errors.New("bad request")}
 	ErrClientForbidden        = &ErrClient{errors.New("forbidden")}
 	ErrClientMethodNotAllowed = &ErrClient{errors.New("method not allowed")}
+	ErrClientTooManyRequests  = &ErrClient{errors.New("too many requests")}
 )
 
 func (ce *ErrClient) HTTPStatus() int {
@@ -197,6 +198,8 @@ func (ce *ErrClient) HTTPStatus() int {
 		return http.StatusForbidden
 	case ErrClientMethodNotAllowed:
 		return http.StatusMethodNotAllowed
+	case ErrClientTooManyRequests:
+		return http.StatusTooManyRequests
 	}
 	return http.StatusInternalServerError
 }
@@ -235,6 +238,7 @@ type uiHeader struct {
 	Namespaces          []uiNamespace
 	ShowSubsystems      bool
 	ShowCoverageMenu    bool
+	ShowCRepro          bool
 	Message             string // Show message box with this message when the page loads.
 	MessageLink         string // If set, the message box also has a link to this URL.
 }
@@ -323,6 +327,8 @@ func commonHeader(ctx context.Context, r *http.Request, w http.ResponseWriter, n
 		h.BugCounts = &cached.Total
 		h.MissingBackports = cached.MissingBackports
 		h.ShowCoverageMenu = cfg.Coverage != nil
+		h.ShowCRepro = !cfg.Decommissioned && cfg.DisableTestCommand == nil &&
+			accessLevel >= cReproAccessLevel(cfg)
 	}
 	if accessLevel >= AccessUser {
 		h.CSRFToken = generateCSRFToken(ctx)
