@@ -8,7 +8,10 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,18 +57,38 @@ func DecompileOpcodes(rawOpcodes []byte, flags DecompilerFlagMask, target *targe
 }
 
 func objdumpExecutor(rawOpcodes []byte, args []string, target *targets.Target) ([]byte, error) {
-	fileName, err := osutil.TempFile("syz-opcode-decompiler")
+	tempBase := ""
+	if runtime.GOOS == "linux" {
+		// Avoid $TMPDIR values that bwrap forbids (e.g. /var/tmp) or cannot traverse as syzkaller.
+		tempBase = "/tmp"
+	}
+	fileName, err := osutil.TempFileIn(tempBase, "syz-opcode-decompiler")
 	if err != nil {
-		return nil, fmt.Errorf("failed to create temp file: %w", err)
+		return nil, err
 	}
 	defer os.Remove(fileName)
 
-	err = osutil.WriteFile(fileName, rawOpcodes)
-	if err != nil {
+	if err := osutil.WriteFile(fileName, rawOpcodes); err != nil {
 		return nil, fmt.Errorf("failed to write to temp file: %w", err)
 	}
+	if err := osutil.SandboxChown(fileName); err != nil {
+		return nil, fmt.Errorf("failed to change ownership of temp file: %w", err)
+	}
+	absFile, err := filepath.Abs(fileName)
+	if err != nil {
+		return nil, err
+	}
+	if resolved, err := filepath.EvalSymlinks(absFile); err == nil {
+		absFile = resolved
+	}
 
-	return osutil.RunCmd(objdumpCallTimeout, "", target.Objdump, append(args, fileName)...)
+	cmd := osutil.Command(target.Objdump, slices.Concat(args, []string{absFile})...)
+	if err := osutil.Sandbox(cmd,
+		osutil.SandboxMountRO(absFile),
+		osutil.SandboxMountRO(target.ToolchainDirs()...)); err != nil {
+		return nil, err
+	}
+	return osutil.Run(objdumpCallTimeout, cmd)
 }
 
 // nolint: lll
