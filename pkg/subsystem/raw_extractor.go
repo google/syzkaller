@@ -4,6 +4,11 @@
 package subsystem
 
 import (
+	"cmp"
+	"maps"
+	"slices"
+	"strings"
+
 	"github.com/google/syzkaller/prog"
 )
 
@@ -37,10 +42,13 @@ func (e *rawExtractor) FromProg(progBytes []byte) []*Subsystem {
 		for _, subsystem := range e.perCall[call] {
 			calls[subsystem] = struct{}{}
 		}
+		if base, _, ok := strings.Cut(call, "$"); ok {
+			for _, subsystem := range e.perCall[base] {
+				calls[subsystem] = struct{}{}
+			}
+		}
 	}
-	list := []*Subsystem{}
-	for key := range calls {
-		list = append(list, key)
-	}
-	return list
+	return slices.SortedFunc(maps.Keys(calls), func(a, b *Subsystem) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
 }

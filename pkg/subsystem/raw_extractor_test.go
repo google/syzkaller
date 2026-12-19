@@ -66,3 +66,37 @@ io_uring_enter(r0, 0x2ff, 0x0, 0x0, 0x0, 0x0)`)),
 openat$incfs(0xffffffffffffff9c, &(0x7f0000000000)='.pending_reads\x00', 0x4040, 0x0)`)),
 		[]*Subsystem{})
 }
+
+func TestRawExtractorSpecializedSyscalls(t *testing.T) {
+	kvm := &Subsystem{Name: "kvm", Syscalls: []string{"syz_kvm_setup_syzos_vm", "syz_kvm_add_vcpu"}}
+	usb := &Subsystem{Name: "usb", Syscalls: []string{"syz_usb_connect"}}
+	input := &Subsystem{Name: "input", Syscalls: []string{"syz_usb_connect$hid"}}
+	ext4 := &Subsystem{Name: "ext4", Syscalls: []string{"syz_mount_image$ext4"}}
+	obj := makeRawExtractor([]*Subsystem{kvm, usb, input, ext4})
+
+	tests := []struct {
+		prog string
+		want []*Subsystem
+	}{
+		{"syz_kvm_setup_syzos_vm$arm64(r1, 0x0)\nsyz_kvm_add_vcpu$arm64(r0, 0x0)", []*Subsystem{kvm}},
+		{"syz_usb_connect$uac2(0x0, 0x24, 0x0, 0x0)", []*Subsystem{usb}},
+		{"syz_usb_connect$hid(0x0, 0x24, 0x0, 0x0)", []*Subsystem{input, usb}},
+		{"syz_mount_image$ext4(0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0)", []*Subsystem{ext4}},
+		{"syz_mount_image$xfs(0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0)", nil},
+		{"syz_mount_image(0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0)", nil},
+	}
+	for _, tc := range tests {
+		assert.ElementsMatch(t, tc.want, obj.FromProg([]byte(tc.prog)), tc.prog)
+	}
+}
+
+func TestRawExtractorDeterministicOrder(t *testing.T) {
+	z := &Subsystem{Name: "zeta", Syscalls: []string{"syz_foo"}}
+	a := &Subsystem{Name: "alpha", Syscalls: []string{"syz_bar"}}
+	m := &Subsystem{Name: "mid", Syscalls: []string{"syz_baz"}}
+	obj := makeRawExtractor([]*Subsystem{z, a, m})
+	progBytes := []byte("syz_foo(0x0)\nsyz_baz(0x0)\nsyz_bar(0x0)\n")
+	for range 50 {
+		assert.Equal(t, []*Subsystem{a, m, z}, obj.FromProg(progBytes))
+	}
+}

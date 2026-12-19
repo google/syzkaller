@@ -8,7 +8,9 @@
 package subsystem
 
 import (
+	"cmp"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/google/syzkaller/pkg/debugtracer"
@@ -174,6 +176,9 @@ func mostVoted(counts map[*Subsystem]int, share float64) []*Subsystem {
 		}
 		ret = append(ret, entry)
 	}
+	slices.SortFunc(ret, func(a, b *Subsystem) int {
+		return cmp.Or(cmp.Compare(counts[b], counts[a]), cmp.Compare(a.Name, b.Name))
+	})
 	return ret
 }
 

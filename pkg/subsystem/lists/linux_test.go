@@ -233,6 +233,17 @@ syz_mount_image$ntfs(&AUTO, &AUTO, AUTO, &AUTO, AUTO, AUTO, &AUTO)`),
 			},
 			expect: []string{"v9fs"},
 		},
+		{
+			name: "kvm bug with specialized syzos calls",
+			crashes: []*subsystem.Crash{
+				{GuiltyPath: `kernel/smp.c`},
+				{
+					GuiltyPath: `kernel/smp.c`,
+					SyzRepro:   []byte("r0 = syz_kvm_setup_syzos_vm$arm64(r1, 0x0)\nsyz_kvm_add_vcpu$arm64(r0, 0x0)\n"),
+				},
+			},
+			expect: []string{"kvm"},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
