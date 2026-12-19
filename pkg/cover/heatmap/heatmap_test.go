@@ -4,6 +4,7 @@
 package heatmap
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -154,6 +155,37 @@ func TestFilesCoverageToTemplateData(t *testing.T) {
 			assert.EqualExportedValues(t, test.want, got)
 		})
 	}
+}
+
+func TestFileCoverageLinkEscaping(t *testing.T) {
+	// The file path comes from the coverage database, i.e. from the debug info of the
+	// built kernel, and is formatted into the onShowFileContent() argument.
+	data := FilesCoverageToTemplateData([]*coveragedb.FileCoverageWithDetails{
+		{
+			Filepath:     "dir/evil');alert(document.domain);//.c",
+			Instrumented: 1,
+			Covered:      1,
+			TimePeriod:   makeTimePeriod(t, civil.Date{Year: 2024, Month: time.July, Day: 1}, coveragedb.DayPeriod),
+			Commit:       "commit1",
+		},
+	}, "test-ns")
+	_, body, _, err := stylesBodyJSTemplate(data)
+	assert.NoError(t, err)
+	var link string
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.Contains(line, "onShowFileContent") {
+			link = strings.TrimSpace(line)
+		}
+	}
+	// A javascript: URL is percent-decoded by the browser before it's evaluated, so the
+	// percent-encoding html/template applies to URLs does not keep the path in the literal.
+	assert.NotContains(t, link, "javascript:")
+	// In an event handler attribute the path is escaped as a JS string instead.
+	assert.Equal(t,
+		`<a href="#" onclick="onShowFileContent('\/test-ns\/coverage\/file?dateto=2024-07-01`+
+			`\u0026period=day\u0026commit=commit1\u0026filepath=dir\/evil\u0027);`+
+			`alert(document.domain);\/\/.c'); return false;">100%</a>`,
+		link)
 }
 
 // nolint: dupl
