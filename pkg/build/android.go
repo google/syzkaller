@@ -17,9 +17,12 @@ import (
 
 	"github.com/google/syzkaller/pkg/config"
 	"github.com/google/syzkaller/pkg/osutil"
+	"github.com/google/syzkaller/pkg/vcs"
 )
 
 type android struct{}
+
+const maxAndroidEmbedImageSize = 4 << 30 // 4 GiB per embedded image
 
 type BuildParams struct {
 	BuildScript      string   `json:"build_script"`
@@ -41,6 +44,9 @@ func parseConfig(conf []byte) (*BuildParams, error) {
 	if buildCfg.BuildScript == "" {
 		return nil, fmt.Errorf("build script not specified for Android build")
 	}
+	if !filepath.IsLocal(filepath.Clean(buildCfg.BuildScript)) {
+		return nil, fmt.Errorf("invalid android build script path %q", buildCfg.BuildScript)
+	}
 
 	if buildCfg.ConfigPath == "" {
 		return nil, fmt.Errorf("kernel config path not specified for Android build")
@@ -49,14 +55,14 @@ func parseConfig(conf []byte) (*BuildParams, error) {
 	return buildCfg, nil
 }
 
-func (a android) readCompiler(path string) (string, error) {
-	bytes, err := os.ReadFile(path)
+func (a android) readCompiler(root *osutil.SandboxRoot, relPath string) (string, error) {
+	bytes, err := root.ReadFile(relPath)
 	if err != nil {
 		return "", err
 	}
 	result := ccCompilerRegexp.FindSubmatch(bytes)
 	if result == nil {
-		return "", fmt.Errorf("%s does not contain build information", path)
+		return "", fmt.Errorf("%s does not contain build information", relPath)
 	}
 	return string(result[1]), nil
 }
@@ -75,30 +81,41 @@ func (a android) build(params Params) (ImageDetails, error) {
 		return details, fmt.Errorf("error parsing android configs: %w", err)
 	}
 
-	// Build kernel.
-	cmd := osutil.Command(fmt.Sprintf("./%v", buildCfg.BuildScript), buildCfg.Flags...)
+	// Build kernel inside sandbox with read-only .git mounts.
+	cmd := osutil.Command(fmt.Sprintf("./%v", filepath.Clean(buildCfg.BuildScript)), buildCfg.Flags...)
 	cmd.Dir = params.KernelDir
-	cmd.Env = append(cmd.Env, buildCfg.EnvVars...)
-
+	opts := []osutil.SandboxOption{osutil.SandboxMountRW(params.KernelDir)}
+	if roDirs := vcs.GitReadOnlyDirs(params.KernelDir); len(roDirs) > 0 {
+		opts = append(opts, osutil.SandboxMountRO(roDirs...))
+	}
+	if len(buildCfg.EnvVars) > 0 {
+		opts = append(opts, osutil.SandboxEnv(buildCfg.EnvVars...))
+	}
+	if err := osutil.Sandbox(cmd, opts...); err != nil {
+		return details, &InfraError{Title: fmt.Sprintf("failed to sandbox android build: %v", err)}
+	}
 	if _, err := osutil.Run(time.Hour, cmd); err != nil {
-		return details, fmt.Errorf("failed to build kernel: %w", err)
+		return details, fmt.Errorf("failed to build kernel: %w", BwrapInfraError(err))
 	}
 
-	buildDistDir := filepath.Join(params.KernelDir, "dist")
-
-	vmlinux := filepath.Join(buildDistDir, "vmlinux")
+	root, err := osutil.OpenSandboxRoot(params.KernelDir)
+	if err != nil {
+		return details, err
+	}
+	defer root.Close()
 
 	if buildCfg.AutoconfPath != "" {
-		details.CompilerID, err = a.readCompiler(filepath.Join(params.KernelDir, buildCfg.AutoconfPath))
+		details.CompilerID, err = a.readCompiler(root, buildCfg.AutoconfPath)
 		if err != nil {
 			return details, fmt.Errorf("failed to read compiler: %w", err)
 		}
 	}
 
-	if err := osutil.CopyFile(vmlinux, filepath.Join(params.OutputDir, "obj", "vmlinux")); err != nil {
+	outputVmlinux := filepath.Join(params.OutputDir, "obj", "vmlinux")
+	if err := root.CopyFileTo(filepath.Join("dist", "vmlinux"), outputVmlinux); err != nil {
 		return details, fmt.Errorf("failed to copy vmlinux: %w", err)
 	}
-	if err := osutil.CopyFile(filepath.Join(params.KernelDir, buildCfg.ConfigPath),
+	if err := root.CopyFileTo(buildCfg.ConfigPath,
 		filepath.Join(params.OutputDir, "obj", "kernel.config")); err != nil {
 		return details, fmt.Errorf("failed to copy kernel config: %w", err)
 	}
@@ -109,16 +126,16 @@ func (a android) build(params Params) (ImageDetails, error) {
 	}
 	defer imageFile.Close()
 
-	if err := copyModuleFiles(filepath.Join(params.KernelDir, "out"), params.OutputDir); err != nil {
+	if err := copyModuleFiles(root, "out", params.OutputDir); err != nil {
 		return details, fmt.Errorf("failed copying module files: %w", err)
 	}
 
 	images := append(slices.Clone(buildCfg.AdditionalImages), "boot.img")
-	if err := a.embedImages(imageFile, buildDistDir, images...); err != nil {
+	if err := a.embedImages(imageFile, root, "dist", images...); err != nil {
 		return details, fmt.Errorf("failed to embed images: %w", err)
 	}
 
-	details.Signature, err = elfBinarySignature(vmlinux, params.Tracer)
+	details.Signature, err = elfBinarySignature(outputVmlinux, params.Tracer)
 	if err != nil {
 		return details, fmt.Errorf("failed to generate signature: %w", err)
 	}
@@ -126,8 +143,8 @@ func (a android) build(params Params) (ImageDetails, error) {
 	return details, nil
 }
 
-func copyModuleFiles(srcDir, dstDir string) error {
-	err := filepath.WalkDir(srcDir,
+func copyModuleFiles(root *osutil.SandboxRoot, relDir, dstDir string) error {
+	err := root.WalkDir(relDir,
 		func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return fmt.Errorf("error walking out dir: %w", err)
@@ -136,9 +153,11 @@ func copyModuleFiles(srcDir, dstDir string) error {
 			if strings.Contains(path, "staging") {
 				return nil
 			}
-
+			if !d.Type().IsRegular() {
+				return nil
+			}
 			if filepath.Ext(path) == ".ko" {
-				if err := osutil.CopyFile(path, filepath.Join(dstDir, d.Name())); err != nil {
+				if err := root.CopyFileTo(path, filepath.Join(dstDir, d.Name())); err != nil {
 					return fmt.Errorf("error copying file: %w", err)
 				}
 			}
@@ -150,28 +169,40 @@ func copyModuleFiles(srcDir, dstDir string) error {
 	return nil
 }
 
-func (a android) embedImages(w io.Writer, srcDir string, imageNames ...string) error {
+func (a android) embedImages(w io.Writer, root *osutil.SandboxRoot, relDir string, imageNames ...string) error {
 	tw := tar.NewWriter(w)
 	defer tw.Close()
 
 	for _, name := range imageNames {
-		path := filepath.Join(srcDir, name)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("failed to read %q: %w", name, err)
+		if !filepath.IsLocal(filepath.Clean(name)) {
+			return fmt.Errorf("invalid embedded image name %q", name)
 		}
-
+		f, err := root.Open(filepath.Join(relDir, name))
+		if err != nil {
+			return fmt.Errorf("failed to open %q: %w", name, err)
+		}
+		info, err := f.Stat()
+		if err != nil {
+			f.Close()
+			return fmt.Errorf("failed to stat %q: %w", name, err)
+		}
+		if info.Size() > maxAndroidEmbedImageSize {
+			f.Close()
+			return fmt.Errorf("image %q exceeds maximum size of %d bytes", name, maxAndroidEmbedImageSize)
+		}
 		if err := tw.WriteHeader(&tar.Header{
 			Name: name,
 			Mode: 0600,
-			Size: int64(len(data)),
+			Size: info.Size(),
 		}); err != nil {
+			f.Close()
 			return fmt.Errorf("failed to write header for %q: %w", name, err)
 		}
-
-		if _, err := tw.Write(data); err != nil {
+		if _, err := io.CopyN(tw, f, info.Size()); err != nil {
+			f.Close()
 			return fmt.Errorf("failed to write data for %q: %w", name, err)
 		}
+		f.Close()
 	}
 
 	if err := tw.Close(); err != nil {
