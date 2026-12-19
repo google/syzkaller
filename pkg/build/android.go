@@ -109,7 +109,12 @@ func (a android) build(params Params) (ImageDetails, error) {
 	}
 	defer imageFile.Close()
 
-	if err := copyModuleFiles(filepath.Join(params.KernelDir, "out"), params.OutputDir); err != nil {
+	root, err := osutil.OpenSandboxRoot(params.KernelDir)
+	if err != nil {
+		return details, err
+	}
+	defer root.Close()
+	if err := copyModuleFiles(root, "out", params.OutputDir); err != nil {
 		return details, fmt.Errorf("failed copying module files: %w", err)
 	}
 
@@ -126,8 +131,8 @@ func (a android) build(params Params) (ImageDetails, error) {
 	return details, nil
 }
 
-func copyModuleFiles(srcDir, dstDir string) error {
-	err := filepath.WalkDir(srcDir,
+func copyModuleFiles(root *osutil.SandboxRoot, relDir, dstDir string) error {
+	err := root.WalkDir(relDir,
 		func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return fmt.Errorf("error walking out dir: %w", err)
@@ -136,9 +141,11 @@ func copyModuleFiles(srcDir, dstDir string) error {
 			if strings.Contains(path, "staging") {
 				return nil
 			}
-
+			if !d.Type().IsRegular() {
+				return nil
+			}
 			if filepath.Ext(path) == ".ko" {
-				if err := osutil.CopyFile(path, filepath.Join(dstDir, d.Name())); err != nil {
+				if err := root.CopyFileTo(path, filepath.Join(dstDir, d.Name())); err != nil {
 					return fmt.Errorf("error copying file: %w", err)
 				}
 			}
