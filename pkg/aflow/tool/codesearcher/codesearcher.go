@@ -7,8 +7,10 @@ package codesearcher
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/google/syzkaller/pkg/aflow"
+	"github.com/google/syzkaller/pkg/aflow/ai"
 	"github.com/google/syzkaller/pkg/clangtool"
 	"github.com/google/syzkaller/pkg/codesearch"
 	"github.com/google/syzkaller/pkg/hash"
@@ -299,3 +301,27 @@ func extractFunction(ctx *aflow.Context, args extractFunctionArgs) (extractFunct
 }
 
 var ActionExtractFunction = aflow.NewFuncAction("codesearch-extract-function", extractFunction)
+
+type checkSymbolsExistArgs struct {
+	Index        index
+	CheckSymbols []string
+}
+
+func checkSymbolsExist(ctx *aflow.Context, args checkSymbolsExistArgs) (struct{}, error) {
+	for _, sym := range args.CheckSymbols {
+		if !ai.ValidKernelSymbolName(sym) {
+			return struct{}{}, aflow.FlowError(fmt.Errorf("symbol %q not found in kernel index", sym))
+		}
+		baseName, _, _ := strings.Cut(sym, ".")
+		if !args.Index.HasFunction(baseName) {
+			return struct{}{}, aflow.FlowError(fmt.Errorf("symbol %q not found in kernel index", sym))
+		}
+	}
+	return struct{}{}, nil
+}
+
+// CheckSymbolsExist verifies that every symbol in CheckSymbols (after stripping
+// compiler clone suffixes such as .constprop.0 or .isra.0) exists in the indexed kernel.
+// For now it only checks C function definitions (EntityKindFunction); this will
+// eventually be generalized to other kernel symbol kinds (e.g. globals).
+var CheckSymbolsExist = aflow.NewFuncAction("codesearch-check-symbols", checkSymbolsExist)
