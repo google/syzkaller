@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/google/syzkaller/pkg/osutil"
 	"github.com/google/syzkaller/sys/targets"
@@ -242,4 +243,113 @@ func TestSymbolizeSandbox(t *testing.T) {
 	require.NoError(t, os.Chmod(secretBin, 0600))
 	_, err = symb.Symbolize(secretBin, 0x400507)
 	require.Error(t, err)
+}
+
+func TestSymbolizeTimeout(t *testing.T) {
+	inR, inW, err := os.Pipe()
+	require.NoError(t, err)
+	defer inR.Close()
+	defer inW.Close()
+
+	outR, outW, err := os.Pipe()
+	require.NoError(t, err)
+	defer outR.Close()
+	defer outW.Close()
+
+	killed := false
+	var interner Interner
+	_, err = symbolizeWithTimeout(
+		&interner,
+		bufio.NewWriter(inW),
+		bufio.NewScanner(outR),
+		[]uint64{0x1234},
+		100*time.Millisecond,
+		func() {
+			killed = true
+			inW.Close()
+			outW.Close()
+			outR.Close()
+		},
+	)
+	require.ErrorContains(t, err, "timed out")
+	require.True(t, killed)
+}
+
+func TestSymbolizeEarlyReadError(t *testing.T) {
+	inR, inW, err := os.Pipe()
+	require.NoError(t, err)
+	defer inR.Close()
+	defer inW.Close()
+
+	outR, outW, err := os.Pipe()
+	require.NoError(t, err)
+	defer outR.Close()
+	defer outW.Close()
+
+	// Send enough PCs to block the writer on the OS stdin pipe buffer (~64 KiB).
+	pcs := make([]uint64, 20000)
+	for i := range pcs {
+		pcs[i] = 0x1000 + uint64(i)
+	}
+	_, err = outW.WriteString("not-a-pc\n")
+	require.NoError(t, err)
+
+	aborted := false
+	var interner Interner
+	start := time.Now()
+	_, err = symbolizeWithTimeout(
+		&interner,
+		bufio.NewWriter(inW),
+		bufio.NewScanner(outR),
+		pcs,
+		5*time.Second,
+		func() {
+			aborted = true
+			inW.Close()
+			outW.Close()
+			outR.Close()
+		},
+	)
+	require.ErrorContains(t, err, "failed to parse pc")
+	require.True(t, aborted)
+	require.Less(t, time.Since(start), 2*time.Second)
+}
+
+func TestSymbolizeProgressResetsTimeout(t *testing.T) {
+	inR, inW, err := os.Pipe()
+	require.NoError(t, err)
+	defer inR.Close()
+	defer inW.Close()
+
+	outR, outW, err := os.Pipe()
+	require.NoError(t, err)
+	defer outR.Close()
+	defer outW.Close()
+
+	go func() {
+		defer outW.Close()
+		sc := bufio.NewScanner(inR)
+		for sc.Scan() {
+			time.Sleep(40 * time.Millisecond)
+			if _, err := outW.WriteString(sc.Text() + "\nfoo\nfile.c:10\n"); err != nil {
+				return
+			}
+		}
+	}()
+
+	var interner Interner
+	frames, err := symbolizeWithTimeout(
+		&interner,
+		bufio.NewWriter(inW),
+		bufio.NewScanner(outR),
+		[]uint64{0x1000, 0x2000, 0x3000, 0x4000},
+		120*time.Millisecond,
+		func() {
+			inW.Close()
+			outW.Close()
+			outR.Close()
+		},
+	)
+	require.NoError(t, err)
+	require.Len(t, frames, 4)
 }
