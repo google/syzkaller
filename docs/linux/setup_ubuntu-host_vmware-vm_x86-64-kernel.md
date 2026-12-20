@@ -100,7 +100,7 @@ Create a manager config like the following, replacing the environment variables 
 	"type": "vmware",
 	"vm": {
 		"count": 4,
-		"base_vmx": "$VMPATH/debian.vmx",
+		"base_vmx": "$VMPATH/debian.vmx"
 	}
 }
 ```

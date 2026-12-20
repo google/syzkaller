@@ -211,7 +211,7 @@ For GCE, add the following instead (alter the storage bucket path as necessary):
 	"type": "gce",
 	"vm": {
 		"count": 10,
-		"instance_type": "n1-standard-4",
+		"machine_type": "n1-standard-4",
 		"gcs_path": "syzkaller"
 	}
 ```
