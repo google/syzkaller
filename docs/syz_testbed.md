@@ -20,12 +20,12 @@ other. The tool automates checking out syzkaller repos, building them, running
   "checkouts": [
     {
       "name": "first",
-      "repo": "https://github.com/google/syzkaller.git",
+      "repo": "https://github.com/google/syzkaller.git"
     },
     {
       "name": "second",
       "repo": "https://github.com/google/syzkaller.git",
-      "branch": "some-dev-branch",
+      "branch": "some-dev-branch"
     }
   ],
   "manager_config": {
@@ -44,6 +44,8 @@ other. The tool automates checking out syzkaller repos, building them, running
   }
 }
 ```
+
+Replace `some-dev-branch` with the branch you want to compare.
 
 Given such a configuration file, `syz-testbed` will do the following:
 
@@ -81,7 +83,7 @@ The directory structure looks as follows:
             ├── manager.cfg
             └── workdir
 ```
-4. After 24 hours (as `run_hours` is 24), stop those 5 instances.
+4. After 24 hours (as `run_time` is `24h`), stop those 5 instances.
 5. Create and run 2 instances of `first` and 3 instances of `second`.
 6. *Repeat those steps over and over*
 
@@ -96,7 +98,7 @@ the experiment (the number of active and finished instances, the time until
 instances are stopped, etc.) and the latest statistics collected from the
 `syz-manager`s.
 
-If the `benchmp` parameter points to the `syz-benchcmp` executable, then the web
+If the `benchcmp` parameter points to the `syz-benchcmp` executable, then the web
 interface can also generate graphs of various parameters over time or the number
 of executions.
 
@@ -108,7 +110,7 @@ port to which `syz-testbed` should bind. E.g. `"http": "0.0.0.0:50000"`.
 `syz-testbed` provides two "views" of the statistics:
 
 1. `complete` - only includes data from the finished instances (i.e. those that
-   have been running for `run_hours`).
+   have been running for `run_time`).
 2. `all` - also includes the data from the currently active instances. The
    statistics from the finished instances is winded back to match the current
    uptime of the active instances.

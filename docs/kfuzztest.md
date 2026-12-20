@@ -125,7 +125,9 @@ default.
 
 ```json
 {
-    "enable_kfuzztest": true
+    "experimental": {
+        "enable_kfuzztest": true
+    }
 }
 ```
 
@@ -135,7 +137,7 @@ You must also enable pseudo-syscall `syz_kfuzztest_run`, like so:
 {
     "enable_syscalls": [
         "syz_kfuzztest_run"
-    ],
+    ]
 }
 ```
 
