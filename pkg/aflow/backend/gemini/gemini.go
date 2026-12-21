@@ -217,16 +217,22 @@ func (c *client) GenerateContent(ctx context.Context, model string, cfg *backend
 			}
 		}
 		thinkingLevel := max(cfg.ThinkingLevel, info.MinThinkingLevel)
-		if info.Thinking && thinkingLevel != backend.ThinkingLevelMinimal {
+		if info.Thinking {
+			// Always set the level explicitly: a thinking model that gets no ThinkingConfig
+			// uses its default level, which is far from the minimal one.
 			genaiCfg.ThinkingConfig = &genai.ThinkingConfig{}
 			genaiCfg.ThinkingConfig.IncludeThoughts = cfg.IncludeThoughts
 			switch thinkingLevel {
+			case backend.ThinkingLevelMinimal:
+				genaiCfg.ThinkingConfig.ThinkingLevel = genai.ThinkingLevelMinimal
 			case backend.ThinkingLevelLow:
 				genaiCfg.ThinkingConfig.ThinkingLevel = genai.ThinkingLevelLow
 			case backend.ThinkingLevelMedium:
 				genaiCfg.ThinkingConfig.ThinkingLevel = genai.ThinkingLevelMedium
 			case backend.ThinkingLevelHigh:
 				genaiCfg.ThinkingConfig.ThinkingLevel = genai.ThinkingLevelHigh
+			default:
+				return nil, fmt.Errorf("unexpected thinking level %v", thinkingLevel)
 			}
 		}
 	}
