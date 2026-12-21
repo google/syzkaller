@@ -17,6 +17,11 @@ config:
 
  - VMAP_STACK: n
 
+ # Temporarily disable RSEQ until the irqentry_exit KMSAN false positive fix lands upstream:
+ # https://lore.kernel.org/all/20261221105919.2322182-1-glider@google.com/
+ - RSEQ: [n, weak]
+ - RSEQ_SLICE_EXTENSION: [n, weak]
+
  # Known errors. TODO(glider): fix those and enable the configs below.
  - MTD: [n, weak]
  - SND_HDA_INTEL: [n, weak]
