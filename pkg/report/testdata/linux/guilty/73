@@ -1,0 +1,33 @@
+FILE: kernel/sched/core.c
+
+------------[ cut here ]------------
+debug_locks && !(lock_is_held(&(__rq_lockp(rq))->dep_map) != 0)
+WARNING: kernel/sched/sched.h:1666 at lockdep_assert_rq_held kernel/sched/sched.h:1666 [inline], CPU#0: syz-executor251/5712
+WARNING: kernel/sched/sched.h:1666 at lockdep_assert_rq_held kernel/sched/sched.h:1663 [inline], CPU#0: syz-executor251/5712
+WARNING: kernel/sched/sched.h:1666 at update_rq_clock+0x40a/0xd20 kernel/sched/core.c:875, CPU#0: syz-executor251/5712
+Modules linked in:
+CPU: 0 UID: 0 PID: 5712 Comm: syz-executor251 Not tainted syzkaller #0 PREEMPT(full)
+Hardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 09/16/2026
+RIP: 0010:lockdep_assert_rq_held kernel/sched/sched.h:1666 [inline]
+RIP: 0010:lockdep_assert_rq_held kernel/sched/sched.h:1663 [inline]
+RIP: 0010:update_rq_clock+0x40a/0xd20 kernel/sched/core.c:875
+Code: ab c8 0b 00 00 48 83 c4 18 5b 5d 41 5c 41 5d 41 5e 41 5f e9 d8 ae fd 09 a8 04 0f 84 df fc ff ff 90 0f 0b 90 e9 d6 fc ff ff 90 <0f> 0b 90 e9 92 fc ff ff 4c 8d 83 c0 0b 00 00 48 b8 00 00 00 00 00
+RSP: 0018:ffffc9000307fb38 EFLAGS: 00010046
+RAX: 0000000000000000 RBX: ffff8880b853bf00 RCX: 0000000000000001
+RDX: 0000000000000046 RSI: ffffffff8e367a38 RDI: ffffffff8c623880
+RBP: ffffc9000307fcd8 R08: 0000000000000001 R09: 0000000000000001
+R10: ffff8880b843ca98 R11: 0000000000000000 R12: ffffffff91458704
+R13: ffff8880b853cde0 R14: ffff8880b853bf00 R15: ffff8880b853bf00
+FS:  0000555564077400(0000) GS:ffff888123b52000(0000) knlGS:0000000000000000
+CS:  0010 DS: 0000 ES: 0000 CR0: 0000000080050033
+CR2: 0000200000000000 CR3: 0000000076872000 CR4: 00000000003526f0
+Call Trace:
+ <TASK>
+ pick_next_task kernel/sched/core.c:6375 [inline]
+ __schedule+0x1c69/0x6920 kernel/sched/core.c:7199
+ preempt_schedule_irq+0x4e/0x90 kernel/sched/core.c:7606
+ irqentry_exit_to_kernel_mode_preempt include/linux/irq-entry-common.h:468 [inline]
+ irqentry_exit_to_kernel_mode include/linux/irq-entry-common.h:539 [inline]
+ irqentry_exit+0x205/0xa10 kernel/entry/common.c:167
+ asm_common_interrupt+0x26/0x40 arch/x86/include/asm/idtentry.h:665
+ </TASK>

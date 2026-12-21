@@ -1,0 +1,194 @@
+FILE: fs/ext4/super.c
+
+BUG: workqueue lockup - pool cpus=0 node=0 flags=0x0 nice=0 stuck for 5s!
+Showing busy workqueues and worker pools:
+workqueue events: flags=0x100
+  pwq 2: cpus=0 node=0 flags=0x0 nice=0 active=6 refcnt=8
+    in-flight: 4867:update_super_work for 6s
+    pending: refresh_vm_stats BAR(5070), vmstat_shepherd, 2*nsim_dev_hwstats_traffic_work, free_obj_work
+  pwq 6: cpus=1 node=0 flags=0x0 nice=0 active=1 refcnt=2
+    in-flight: 24:request_firmware_work_func for 42s
+workqueue mm_percpu_wq: flags=0x108
+  pwq 2: cpus=0 node=0 flags=0x0 nice=0 active=1 refcnt=2
+    pending: vmstat_update
+workqueue kblockd: flags=0x118
+  pwq 3: cpus=0 node=0 flags=0x0 nice=-20 active=2 refcnt=3
+    pending: 2*blk_mq_timeout_work
+pool 2: cpus=0 node=0 flags=0x0 nice=0 hung=5s workers=5 idle: 1171 10 1104 9
+pool 6: cpus=1 node=0 flags=0x0 nice=0 hung=0s workers=6 idle: 26 4849 876 4848 4769
+Showing backtraces of busy workers in stalled worker pools:
+pool 2:
+task:kworker/0:4     state:R  running task     stack:0     pid:4867  tgid:4867  ppid:2      task_flags:0x4208060 flags:0x00000010
+Workqueue: events update_super_work
+Call trace:
+ __switch_to+0x2b4/0x6e4 arch/arm64/kernel/process.c:792 (T)
+ context_switch kernel/sched/core.c:5583 [inline]
+ __schedule+0x1368/0x2b50 kernel/sched/core.c:7382
+ __schedule_loop kernel/sched/core.c:7459 [inline]
+ schedule+0x13c/0x20c kernel/sched/core.c:7474
+ io_schedule+0x1c/0xe0 kernel/sched/core.c:8146
+ bit_wait_io+0x1c/0xe8 kernel/sched/wait_bit.c:258
+ __wait_on_bit+0xb8/0x178 kernel/sched/wait_bit.c:52
+ out_of_line_wait_on_bit+0x130/0x184 kernel/sched/wait_bit.c:67
+ wait_on_bit_io include/linux/wait_bit.h:106 [inline]
+ __wait_on_buffer+0x6c/0x7c fs/buffer.c:118
+ wait_on_buffer include/linux/buffer_head.h:476 [inline]
+ ext4_commit_super+0x2b4/0x458 fs/ext4/super.c:6417
+ update_super_work+0x2dc/0x384 fs/ext4/super.c:817
+ process_one_work kernel/workqueue.c:3495 [inline]
+ process_scheduled_works+0x91c/0x1250 kernel/workqueue.c:3578
+ worker_thread+0x798/0xbd0 kernel/workqueue.c:3659
+ kthread+0x304/0x3d4 kernel/kthread.c:436
+ ret_from_fork+0x10/0x20 arch/arm64/kernel/entry.S:854
+BUG: workqueue lockup - pool cpus=0 node=0 flags=0x0 nice=0 stuck for 8s!
+BUG: workqueue lockup - pool cpus=0 node=0 flags=0x0 nice=-20 stuck for 3s!
+Showing busy workqueues and worker pools:
+workqueue events: flags=0x100
+  pwq 2: cpus=0 node=0 flags=0x0 nice=0 active=7 refcnt=9
+    in-flight: 4867:update_super_work for 9s
+    pending: refresh_vm_stats BAR(5070), vmstat_shepherd, 2*nsim_dev_hwstats_traffic_work, free_obj_work, psi_avgs_work
+  pwq 6: cpus=1 node=0 flags=0x0 nice=0 active=1 refcnt=2
+    in-flight: 24:request_firmware_work_func for 45s
+workqueue events_dfl_long: flags=0x2
+  pwq 8: cpus=0-1 flags=0x4 nice=0 active=1 refcnt=2
+    pending: defense_work_handler
+workqueue mm_percpu_wq: flags=0x108
+  pwq 2: cpus=0 node=0 flags=0x0 nice=0 active=1 refcnt=2
+    pending: vmstat_update
+workqueue kblockd: flags=0x118
+  pwq 3: cpus=0 node=0 flags=0x0 nice=-20 active=2 refcnt=3
+    pending: 2*blk_mq_timeout_work
+pool 2: cpus=0 node=0 flags=0x0 nice=0 hung=8s workers=5 idle: 1171 10 1104 9
+pool 6: cpus=1 node=0 flags=0x0 nice=0 hung=0s workers=6 idle: 4849 26 876 4848 4769
+Showing backtraces of busy workers in stalled worker pools:
+pool 2:
+task:kworker/0:4     state:R  running task     stack:0     pid:4867  tgid:4867  ppid:2      task_flags:0x4208060 flags:0x00000010
+Workqueue: events update_super_work
+Call trace:
+ __switch_to+0x2b4/0x6e4 arch/arm64/kernel/process.c:792 (T)
+ context_switch kernel/sched/core.c:5583 [inline]
+ __schedule+0x1368/0x2b50 kernel/sched/core.c:7382
+ __schedule_loop kernel/sched/core.c:7459 [inline]
+ schedule+0x13c/0x20c kernel/sched/core.c:7474
+ io_schedule+0x1c/0xe0 kernel/sched/core.c:8146
+ bit_wait_io+0x1c/0xe8 kernel/sched/wait_bit.c:258
+ __wait_on_bit+0xb8/0x178 kernel/sched/wait_bit.c:52
+ out_of_line_wait_on_bit+0x130/0x184 kernel/sched/wait_bit.c:67
+ wait_on_bit_io include/linux/wait_bit.h:106 [inline]
+ __wait_on_buffer+0x6c/0x7c fs/buffer.c:118
+ wait_on_buffer include/linux/buffer_head.h:476 [inline]
+ ext4_commit_super+0x2b4/0x458 fs/ext4/super.c:6417
+ update_super_work+0x2dc/0x384 fs/ext4/super.c:817
+ process_one_work kernel/workqueue.c:3495 [inline]
+ process_scheduled_works+0x91c/0x1250 kernel/workqueue.c:3578
+ worker_thread+0x798/0xbd0 kernel/workqueue.c:3659
+ kthread+0x304/0x3d4 kernel/kthread.c:436
+ ret_from_fork+0x10/0x20 arch/arm64/kernel/entry.S:854
+pool 3: no worker in running state, cpu=0 is busy (nr_workers=2 nr_idle=2)
+The pool might have trouble waking an idle worker.
+Backtrace of last woken worker:
+task:kworker/0:1H    state:R  running task     stack:0     pid:4368  tgid:4368  ppid:2      task_flags:0x4208060 flags:0x00000010
+Workqueue:  0x0 (kblockd)
+Call trace:
+ __switch_to+0x2b4/0x6e4 arch/arm64/kernel/process.c:792 (T)
+ context_switch kernel/sched/core.c:5583 [inline]
+ __schedule+0x1368/0x2b50 kernel/sched/core.c:7382
+ __schedule_loop kernel/sched/core.c:7459 [inline]
+ schedule+0x13c/0x20c kernel/sched/core.c:7474
+ worker_thread+0x924/0xbd0 kernel/workqueue.c:3674
+ kthread+0x304/0x3d4 kernel/kthread.c:436
+ ret_from_fork+0x10/0x20 arch/arm64/kernel/entry.S:854
+Sending NMI from CPU 1 to CPUs 0:
+NMI backtrace for cpu 0
+CPU: 0 UID: 0 PID: 5064 Comm: syz-executor298 Not tainted syzkaller #0 PREEMPT 
+Hardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 11/06/2026
+pstate: 00001000 (nzcv daif -PAN -UAO -TCO -DIT +SSBS BTYPE=--)
+pc : 0000ffff92d12354
+lr : 0000ffff92c64e84
+sp : 0000ffffd134ccf0
+x29: 0000ffffd134ccf0 x28: 0000ffff92cb3000 x27: 0000ffff92cb3000
+x26: 0000ffff92cb3000 x25: 0000ffff92cb3000 x24: 0000000000000004
+x23: 0000ffffd134cdd0 x22: 0000000000000001 x21: 0000ffff92d00000
+x20: 0000ffffd134ce90 x19: 0000ffff92d01000 x18: 0000000001503538
+x17: 0000000ca3baf921 x16: 0000000000000017 x15: 0000000000800000
+x14: 0000000ca3c7df44 x13: 0000000000002490 x12: 000000007fffffff
+x11: 0000000000000001 x10: 0000000000000001 x9 : 0000ffff92d0e010
+x8 : 0000ffff92d0e000 x7 : 0000000000000000 x6 : 0000000000000000
+x5 : 0000000000000000 x4 : 0000000000002490 x3 : 0012c684c0000000
+x2 : 0000ffff92d12310 x1 : 0000ffffd134ce90 x0 : 0000000000000001
+BUG: workqueue lockup - pool cpus=0 node=0 flags=0x0 nice=0 stuck for 11s!
+BUG: workqueue lockup - pool cpus=0 node=0 flags=0x0 nice=-20 stuck for 6s!
+Showing busy workqueues and worker pools:
+workqueue events: flags=0x100
+  pwq 2: cpus=0 node=0 flags=0x0 nice=0 active=7 refcnt=9
+    in-flight: 4867:update_super_work for 12s
+    pending: refresh_vm_stats BAR(5070), vmstat_shepherd, 2*nsim_dev_hwstats_traffic_work, free_obj_work, psi_avgs_work
+  pwq 6: cpus=1 node=0 flags=0x0 nice=0 active=1 refcnt=2
+    in-flight: 24:request_firmware_work_func for 48s
+workqueue events_unbound: flags=0x2
+  pwq 8: cpus=0-1 flags=0x4 nice=0 active=3 refcnt=4
+    pending: nsim_dev_trap_report_work, toggle_allocation_gate, nsim_dev_trap_report_work
+workqueue mm_percpu_wq: flags=0x108
+  pwq 2: cpus=0 node=0 flags=0x0 nice=0 active=1 refcnt=2
+    pending: vmstat_update
+workqueue kblockd: flags=0x118
+  pwq 3: cpus=0 node=0 flags=0x0 nice=-20 active=2 refcnt=3
+    pending: 2*blk_mq_timeout_work
+pool 2: cpus=0 node=0 flags=0x0 nice=0 hung=11s workers=5 idle: 1171 10 1104 9
+pool 6: cpus=1 node=0 flags=0x0 nice=0 hung=0s workers=6 idle: 4849 26 876 4848 4769
+Showing backtraces of busy workers in stalled worker pools:
+pool 2:
+task:kworker/0:4     state:R  running task     stack:0     pid:4867  tgid:4867  ppid:2      task_flags:0x4208060 flags:0x00000010
+Workqueue: events update_super_work
+Call trace:
+ __switch_to+0x2b4/0x6e4 arch/arm64/kernel/process.c:792 (T)
+ context_switch kernel/sched/core.c:5583 [inline]
+ __schedule+0x1368/0x2b50 kernel/sched/core.c:7382
+ __schedule_loop kernel/sched/core.c:7459 [inline]
+ schedule+0x13c/0x20c kernel/sched/core.c:7474
+ io_schedule+0x1c/0xe0 kernel/sched/core.c:8146
+ bit_wait_io+0x1c/0xe8 kernel/sched/wait_bit.c:258
+ __wait_on_bit+0xb8/0x178 kernel/sched/wait_bit.c:52
+ out_of_line_wait_on_bit+0x130/0x184 kernel/sched/wait_bit.c:67
+ wait_on_bit_io include/linux/wait_bit.h:106 [inline]
+ __wait_on_buffer+0x6c/0x7c fs/buffer.c:118
+ wait_on_buffer include/linux/buffer_head.h:476 [inline]
+ ext4_commit_super+0x2b4/0x458 fs/ext4/super.c:6417
+ update_super_work+0x2dc/0x384 fs/ext4/super.c:817
+ process_one_work kernel/workqueue.c:3495 [inline]
+ process_scheduled_works+0x91c/0x1250 kernel/workqueue.c:3578
+ worker_thread+0x798/0xbd0 kernel/workqueue.c:3659
+ kthread+0x304/0x3d4 kernel/kthread.c:436
+ ret_from_fork+0x10/0x20 arch/arm64/kernel/entry.S:854
+pool 3: no worker in running state, cpu=0 is busy (nr_workers=2 nr_idle=2)
+The pool might have trouble waking an idle worker.
+Backtrace of last woken worker:
+task:kworker/0:1H    state:R  running task     stack:0     pid:4368  tgid:4368  ppid:2      task_flags:0x4208060 flags:0x00000010
+Workqueue:  0x0 (kblockd)
+Call trace:
+ __switch_to+0x2b4/0x6e4 arch/arm64/kernel/process.c:792 (T)
+ context_switch kernel/sched/core.c:5583 [inline]
+ __schedule+0x1368/0x2b50 kernel/sched/core.c:7382
+ __schedule_loop kernel/sched/core.c:7459 [inline]
+ schedule+0x13c/0x20c kernel/sched/core.c:7474
+ worker_thread+0x924/0xbd0 kernel/workqueue.c:3674
+ kthread+0x304/0x3d4 kernel/kthread.c:436
+ ret_from_fork+0x10/0x20 arch/arm64/kernel/entry.S:854
+Sending NMI from CPU 1 to CPUs 0:
+NMI backtrace for cpu 0
+CPU: 0 UID: 0 PID: 5064 Comm: syz-executor298 Not tainted syzkaller #0 PREEMPT 
+Hardware name: Google Google Compute Engine/Google Compute Engine, BIOS Google 11/06/2026
+pstate: 00001000 (nzcv daif -PAN -UAO -TCO -DIT +SSBS BTYPE=--)
+pc : 0000ffff92d12364
+lr : 0000ffff92c64e84
+sp : 0000ffffd134ccf0
+x29: 0000ffffd134ccf0 x28: 0000ffff92cb3000 x27: 0000ffff92cb3000
+x26: 0000ffff92cb3000 x25: 0000ffff92cb3000 x24: 0000000000000004
+x23: 0000ffffd134cdd0 x22: 0000000000000001 x21: 0000ffff92d00000
+x20: 0000ffffd134ce90 x19: 0000ffff92d01000 x18: 0000000001503538
+x17: 0000000d5ab774a1 x16: 0000000000000017 x15: 0000000000800000
+x14: 0000000d5ac496d8 x13: 00000000000026f6 x12: 000000007fffffff
+x11: 0000000000000001 x10: 0000ffffd134ccf0 x9 : 0000ffff92d0e010
+x8 : 0000ffff92d0e000 x7 : 0000000000000000 x6 : 0000000000000000
+x5 : 0000000000000000 x4 : 00000000000026f6 x3 : 0014dc9380000000
+x2 : 0000ffff92d12310 x1 : 0000ffffd134ce90 x0 : 0000000000000001
