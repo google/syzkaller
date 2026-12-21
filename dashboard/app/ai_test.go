@@ -1331,7 +1331,10 @@ func TestAIManualJobCreateManagerTarget(t *testing.T) {
 	compatBuild.OS = targets.Linux
 	compatBuild.Arch = targets.ARM
 	compatBuild.VMArch = targets.ARM64
-	compatBuild.BuildEnv = dashapi.BuildEnv{VMType: "qemu"}
+	compatBuild.BuildEnv = dashapi.BuildEnv{
+		VMType:   "qemu",
+		QemuArgs: "-machine virt,virtualization=on,gic-version=4 -cpu cortex-a57 -accel tcg,thread=multi",
+	}
 	_, err := apiUploadBuild(c.ctx, "ains", compatBuild)
 	require.NoError(t, err)
 
@@ -1340,7 +1343,10 @@ func TestAIManualJobCreateManagerTarget(t *testing.T) {
 	gceArm64Build.OS = targets.Linux
 	gceArm64Build.Arch = targets.ARM64
 	gceArm64Build.VMArch = targets.ARM64
-	gceArm64Build.BuildEnv = dashapi.BuildEnv{VMType: "gce"}
+	gceArm64Build.BuildEnv = dashapi.BuildEnv{
+		VMType:      "gce",
+		MachineType: "c4a-standard-2",
+	}
 	_, err = apiUploadBuild(c.ctx, "ains", gceArm64Build)
 	require.NoError(t, err)
 
@@ -1368,6 +1374,8 @@ func TestAIManualJobCreateManagerTarget(t *testing.T) {
 	assert.Equal(t, targets.ARM, job.Args["TargetArch"])
 	assert.Equal(t, targets.ARM64, job.Args["TargetVMArch"])
 	assert.Equal(t, "qemu", job.Args["VMType"])
+	assert.Equal(t, compatBuild.BuildEnv.QemuArgs, job.Args["QemuArgs"])
+	assert.NotContains(t, job.Args, "MachineType")
 	require.NoError(t, c.agentClient.AIJobDone(&dashapi.AIJobDoneReq{
 		ID:      job.ID,
 		Results: map[string]any{"status": "success"},
@@ -1375,22 +1383,26 @@ func TestAIManualJobCreateManagerTarget(t *testing.T) {
 
 	// Manual patching has hidden TargetOS/TargetArch and inherits arch/vmarch/vmtype from the manager.
 	for _, tc := range []struct {
-		manager    string
-		wantArch   string
-		wantVMArch string
-		wantVMType string
+		manager         string
+		wantArch        string
+		wantVMArch      string
+		wantVMType      string
+		wantMachineType string
+		wantQemuArgs    string
 	}{
 		{
-			manager:    "ci-upstream-gce-arm64",
-			wantArch:   targets.ARM64,
-			wantVMArch: targets.ARM64,
-			wantVMType: "gce",
+			manager:         "ci-upstream-gce-arm64",
+			wantArch:        targets.ARM64,
+			wantVMArch:      targets.ARM64,
+			wantVMType:      "gce",
+			wantMachineType: "c4a-standard-2",
 		},
 		{
-			manager:    "ci-qemu2-arm64-compat",
-			wantArch:   targets.ARM,
-			wantVMArch: targets.ARM64,
-			wantVMType: "qemu",
+			manager:      "ci-qemu2-arm64-compat",
+			wantArch:     targets.ARM,
+			wantVMArch:   targets.ARM64,
+			wantVMType:   "qemu",
+			wantQemuArgs: compatBuild.BuildEnv.QemuArgs,
 		},
 	} {
 		body, err := c.POSTForm("/ains/ai", url.Values{
@@ -1407,6 +1419,16 @@ func TestAIManualJobCreateManagerTarget(t *testing.T) {
 		assert.Equal(t, tc.wantArch, job.Args["TargetArch"])
 		assert.Equal(t, tc.wantVMArch, job.Args["TargetVMArch"])
 		assert.Equal(t, tc.wantVMType, job.Args["VMType"])
+		if tc.wantMachineType != "" {
+			assert.Equal(t, tc.wantMachineType, job.Args["MachineType"])
+		} else {
+			assert.NotContains(t, job.Args, "MachineType")
+		}
+		if tc.wantQemuArgs != "" {
+			assert.Equal(t, tc.wantQemuArgs, job.Args["QemuArgs"])
+		} else {
+			assert.NotContains(t, job.Args, "QemuArgs")
+		}
 		require.NoError(t, c.agentClient.AIJobDone(&dashapi.AIJobDoneReq{
 			ID:      job.ID,
 			Results: map[string]any{"status": "success"},
@@ -1446,6 +1468,67 @@ func TestAIReproCJobCreateFromBugPage(t *testing.T) {
 	require.Equal(t, "manager2", resp.Args["KernelConfigManager"])
 	require.Equal(t, "config2", resp.Args["KernelConfig"])
 	require.Equal(t, "arm64", resp.Args["TargetArch"])
+}
+
+func TestAIBugJobBuildEnv(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	qemuBuild := testBuild(1)
+	qemuBuild.Arch = targets.ARM64
+	qemuBuild.VMArch = targets.ARM64
+	qemuBuild.BuildEnv = dashapi.BuildEnv{
+		VMType:   "qemu",
+		QemuArgs: "-machine virt,virtualization=on,gic-version=4,mte=on -cpu max -accel tcg,thread=multi",
+	}
+	c.aiClient.UploadBuild(qemuBuild)
+
+	gceBuild := testBuild(2)
+	gceBuild.Manager = "gce-manager"
+	gceBuild.Arch = targets.ARM64
+	gceBuild.VMArch = targets.ARM64
+	gceBuild.BuildEnv = dashapi.BuildEnv{
+		VMType:      "gce",
+		MachineType: "c4a-standard-2",
+	}
+	c.aiClient.UploadBuild(gceBuild)
+
+	crash := testCrashWithRepro(qemuBuild, 1)
+	c.aiClient.ReportCrash(crash)
+	extID := c.aiClient.pollEmailExtID()
+	bug, _, _ := c.loadBug(extID)
+
+	// Register workflow before polling created jobs.
+	c.pollAIWorkflow(t, ai.WorkflowReproC)
+
+	bugURL := fmt.Sprintf("/bug?id=%v", bug.keyHash(c.ctx))
+	_, err := c.AuthPOSTForm(AccessUser, bugURL, url.Values{
+		"ai-job-create": []string{"repro-c"},
+	})
+	require.NoError(t, err)
+
+	resp := c.pollAIWorkflow(t, ai.WorkflowReproC)
+	require.NotEmpty(t, resp.ID)
+	assert.Equal(t, "qemu", resp.Args["VMType"])
+	assert.Equal(t, qemuBuild.BuildEnv.QemuArgs, resp.Args["QemuArgs"])
+	assert.NotContains(t, resp.Args, "MachineType")
+	require.NoError(t, c.globalClient.AIJobDone(&dashapi.AIJobDoneReq{
+		ID:      resp.ID,
+		Results: map[string]any{"status": "success"},
+	}))
+
+	// Overriding KernelConfigManager clears stale QemuArgs and adopts the target manager's MachineType.
+	_, err = c.AuthPOSTForm(AccessUser, bugURL, url.Values{
+		"ai-job-create":       []string{"repro-c"},
+		"KernelConfigManager": []string{"gce-manager"},
+	})
+	require.NoError(t, err)
+
+	respOverride := c.pollAIWorkflow(t, ai.WorkflowReproC)
+	require.NotEmpty(t, respOverride.ID)
+	assert.Equal(t, "gce", respOverride.Args["VMType"])
+	assert.Equal(t, "c4a-standard-2", respOverride.Args["MachineType"])
+	assert.NotContains(t, respOverride.Args, "QemuArgs")
 }
 
 func TestAIJobRestart(t *testing.T) {
