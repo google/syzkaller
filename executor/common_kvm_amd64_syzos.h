@@ -560,6 +560,15 @@ struct syzos_globals {
 #endif
 
 SYZOS_STATIC_ASSERT(sizeof(struct syzos_globals) <= KVM_PAGE_SIZE, "syzos_globals must fit in one page");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct syzos_hcall_regs, rax) == 0, "syzos_hcall_regs.rax offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct syzos_hcall_regs, rbx) == 8, "syzos_hcall_regs.rbx offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct syzos_hcall_regs, rcx) == 16, "syzos_hcall_regs.rcx offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct syzos_hcall_regs, rdx) == 24, "syzos_hcall_regs.rdx offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct syzos_hcall_regs, rsi) == 32, "syzos_hcall_regs.rsi offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct syzos_hcall_regs, rdi) == 40, "syzos_hcall_regs.rdi offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct syzos_hcall_regs, r8) == 48, "syzos_hcall_regs.r8 offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct syzos_hcall_regs, r9) == 56, "syzos_hcall_regs.r9 offset");
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct syzos_hcall_regs, r10) == 64, "syzos_hcall_regs.r10 offset");
 
 #ifdef __cplusplus
 extern "C" {
@@ -1254,19 +1263,19 @@ GUEST_CODE static noinline void guest_handle_in_dx(struct api_call_2* cmd)
 	if (size == 1) {
 		uint8 unused;
 		// Reads 1 byte from the port in DX into AL.
-		asm volatile("inb %1, %0" : "=a"(unused) : "d"(port));
+		asm volatile("inb %w1, %b0" : "=a"(unused) : "d"(port));
 		return;
 	}
 	if (size == 2) {
 		uint16 unused;
 		// Reads 2 bytes from the port in DX into AX.
-		asm volatile("inw %1, %0" : "=a"(unused) : "d"(port));
+		asm volatile("inw %w1, %w0" : "=a"(unused) : "d"(port));
 		return;
 	}
 	if (size == 4) {
 		uint32 unused;
 		// Reads 4 bytes from the port in DX into EAX.
-		asm volatile("inl %1, %0" : "=a"(unused) : "d"(port));
+		asm volatile("inl %w1, %k0" : "=a"(unused) : "d"(port));
 	}
 	return;
 }
@@ -4414,6 +4423,7 @@ GUEST_CODE static noinline uint64 setup_l2_npt_32bit(uint64 cpu_id, uint64 vm_id
 	return root_page;
 }
 
+SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, rax) == 0, "l2_guest_regs.rax offset");
 SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, rbx) == 8, "l2_guest_regs.rbx offset");
 SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, rcx) == 16, "l2_guest_regs.rcx offset");
 SYZOS_STATIC_ASSERT(__builtin_offsetof(struct l2_guest_regs, rdx) == 24, "l2_guest_regs.rdx offset");
