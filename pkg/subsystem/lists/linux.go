@@ -138,7 +138,8 @@ func init() {
 //   - kvm
 //     - coco
 //     - kvm-riscv
-//   - kvm-x86
+//     - kvm-x86
+//     - kvmarm
 //   - leds
 //   - linux1394
 //   - linuxppc
@@ -2914,8 +2915,7 @@ func subsystems_linux() []*Subsystem {
 		Lists:       []string{"kvm@vger.kernel.org"},
 		Maintainers: []string{"pbonzini@redhat.com", "seanjc@google.com"},
 		Parents: []*Subsystem{
-			// Auto-inferred: 108 common files among 108/60449.
-			&kernel,
+			&kvm,
 		},
 		PathRules: []PathRule{
 			{IncludeRegexp: "^arch/x86/include/asm/kvm[^/]*(?:/|$)|^arch/x86/include/asm/svm\\.h(?:/|$)|^arch/x86/include/asm/vmx[^/]*\\.h(?:/|$)|^arch/x86/include/uapi/asm/kvm[^/]*(?:/|$)|^arch/x86/include/uapi/asm/svm\\.h(?:/|$)|^arch/x86/include/uapi/asm/vmx\\.h(?:/|$)|^arch/x86/kvm/|^arch/x86/kvm/[^/]*/"},
@@ -2929,6 +2929,8 @@ func subsystems_linux() []*Subsystem {
 		Parents: []*Subsystem{
 			// Auto-inferred: 130 common files among 130/6592.
 			&arm,
+
+			&kvm,
 		},
 		PathRules: []PathRule{
 			{IncludeRegexp: "^arch/arm64/include/asm/kvm[^/]*(?:/|$)|^arch/arm64/include/uapi/asm/kvm[^/]*(?:/|$)|^arch/arm64/kvm/|^include/kvm/arm_[^/]*(?:/|$)"},

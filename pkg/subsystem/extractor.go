@@ -139,7 +139,7 @@ func (e *Extractor) TracedExtract(crashes []*Crash, tracer debugtracer.DebugTrac
 			fromStacks := mostVoted(counts, 0.66)
 			tracer.Logf("there are %d reproducers, so take %s from them and %s from stack traces",
 				reproCount, e.readableSubsystems(fromRepro), e.readableSubsystems(fromStacks))
-			return append(fromRepro, fromStacks...)
+			return removeParents(append(fromRepro, fromStacks...))
 		}
 	}
 
