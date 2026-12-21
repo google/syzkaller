@@ -88,7 +88,11 @@ static bool parse_usb_descriptor(const char* buffer, size_t length, struct usb_d
 			break;
 		if (offset + desc_length > length)
 			break;
-		if (desc_type == USB_DT_INTERFACE && index->ifaces_num < USB_MAX_IFACE_NUM) {
+		// A descriptor shorter than the struct does not contain all of the fields read below,
+		// and only desc_length of its bytes are known to be inside buffer. Interface descriptors
+		// are always USB_DT_INTERFACE_SIZE bytes long, so no valid one is skipped here.
+		if (desc_type == USB_DT_INTERFACE && desc_length >= sizeof(struct usb_interface_descriptor) &&
+		    index->ifaces_num < USB_MAX_IFACE_NUM) {
 			struct usb_interface_descriptor* iface = (struct usb_interface_descriptor*)(buffer + offset);
 			debug("parse_usb_descriptor: found interface #%u (%d, %d) at %p\n",
 			      index->ifaces_num, iface->bInterfaceNumber, iface->bAlternateSetting, iface);
@@ -102,7 +106,15 @@ static bool parse_usb_descriptor(const char* buffer, size_t length, struct usb_d
 			struct usb_iface_index* iface = &index->ifaces[index->ifaces_num - 1];
 			debug("parse_usb_descriptor: found endpoint #%u at %p\n", iface->eps_num, buffer + offset);
 			if (iface->eps_num < USB_MAX_EP_NUM) {
-				memcpy(&iface->eps[iface->eps_num].desc, buffer + offset, sizeof(iface->eps[iface->eps_num].desc));
+				struct usb_endpoint_descriptor* ep = &iface->eps[iface->eps_num].desc;
+				// Non-audio endpoints use the shorter USB_DT_ENDPOINT_SIZE form without
+				// bRefresh/bSynchAddress, and only desc_length bytes are known to be inside
+				// buffer, so don't copy more than that. index is zeroed above, so the fields
+				// the descriptor does not cover stay 0 instead of taking the following bytes.
+				size_t ep_length = sizeof(*ep);
+				if (desc_length < ep_length)
+					ep_length = desc_length;
+				memcpy(ep, buffer + offset, ep_length);
 				iface->eps_num++;
 			}
 		}
