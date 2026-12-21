@@ -251,6 +251,7 @@ func (ctx *Context) CreateInstance(cfg *InstanceConfig) (ip, zone string, err er
 		AdvancedMachineFeatures: &compute.AdvancedMachineFeatures{
 			EnableNestedVirtualization: cfg.NestedVirtualization,
 		},
+		Tags: &compute.Tags{Items: cfg.Tags},
 	}
 	if cfg.VMRunningTime != 0 {
 		instance.Scheduling.MaxRunDuration = &compute.Duration{
