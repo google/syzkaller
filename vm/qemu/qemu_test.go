@@ -4,6 +4,8 @@
 package qemu
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"net"
 	"os"
@@ -84,4 +86,69 @@ func TestEscapeQemuOpt(t *testing.T) {
 	for _, test := range tests {
 		assert.Equal(t, test.want, escapeQemuOpt(test.in), "input: %q", test.in)
 	}
+}
+
+func TestDecompressGzipKernel(t *testing.T) {
+	t.Run("gzipped kernel", func(t *testing.T) {
+		workdir := t.TempDir()
+		raw := bytes.Repeat([]byte("ARM64-KERNEL-PAYLOAD"), 1024)
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		_, err := gz.Write(raw)
+		require.NoError(t, err)
+		require.NoError(t, gz.Close())
+
+		src := filepath.Join(t.TempDir(), "Image.gz")
+		require.NoError(t, os.WriteFile(src, buf.Bytes(), 0644))
+
+		out, err := decompressGzipKernel(src, workdir)
+		require.NoError(t, err)
+		require.NotEmpty(t, out)
+		assert.Equal(t, workdir, filepath.Dir(out))
+
+		got, err := os.ReadFile(out)
+		require.NoError(t, err)
+		assert.Equal(t, raw, got)
+
+		pool := &Pool{tempKernel: out}
+		require.NoError(t, pool.Close())
+		assert.NoFileExists(t, out)
+	})
+
+	t.Run("uncompressed kernel", func(t *testing.T) {
+		workdir := t.TempDir()
+		src := filepath.Join(t.TempDir(), "Image")
+		require.NoError(t, os.WriteFile(src, []byte("MZ\x00\x00uncompressed-kernel"), 0644))
+
+		out, err := decompressGzipKernel(src, workdir)
+		require.NoError(t, err)
+		assert.Empty(t, out)
+		entries, err := os.ReadDir(workdir)
+		require.NoError(t, err)
+		assert.Empty(t, entries)
+	})
+
+	t.Run("missing or empty kernel", func(t *testing.T) {
+		workdir := t.TempDir()
+		out, err := decompressGzipKernel("", workdir)
+		require.NoError(t, err)
+		assert.Empty(t, out)
+
+		out, err = decompressGzipKernel(filepath.Join(t.TempDir(), "missing"), workdir)
+		require.NoError(t, err)
+		assert.Empty(t, out)
+	})
+
+	t.Run("corrupt gzip stream cleans up temp file", func(t *testing.T) {
+		workdir := t.TempDir()
+		src := filepath.Join(t.TempDir(), "corrupt.gz")
+		require.NoError(t, os.WriteFile(src, []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xff}, 0644))
+
+		out, err := decompressGzipKernel(src, workdir)
+		require.Error(t, err)
+		assert.Empty(t, out)
+		entries, err := os.ReadDir(workdir)
+		require.NoError(t, err)
+		assert.Empty(t, entries)
+	})
 }

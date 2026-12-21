@@ -6,6 +6,7 @@ package qemu
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -89,6 +90,7 @@ type Pool struct {
 	target     *targets.Target
 	archConfig *archConfig
 	version    string
+	tempKernel string
 }
 
 type instance struct {
@@ -329,8 +331,19 @@ func ctor(env *vmimpl.Env) (vmimpl.Pool, error) {
 	cfg.Kernel = osutil.Abs(cfg.Kernel)
 	cfg.Initrd = osutil.Abs(cfg.Initrd)
 
+	tempKernel, err := decompressGzipKernel(cfg.Kernel, env.Workdir)
+	if err != nil {
+		return nil, err
+	}
+	if tempKernel != "" {
+		cfg.Kernel = tempKernel
+	}
+
 	output, err := osutil.RunCmd(time.Minute, "", cfg.Qemu, "--version")
 	if err != nil {
+		if tempKernel != "" {
+			os.Remove(tempKernel)
+		}
 		return nil, err
 	}
 	version := string(bytes.Split(output, []byte{'\n'})[0])
@@ -341,8 +354,78 @@ func ctor(env *vmimpl.Env) (vmimpl.Pool, error) {
 		version:    version,
 		target:     targets.Get(env.OS, env.Arch),
 		archConfig: archConfig,
+		tempKernel: tempKernel,
 	}
 	return pool, nil
+}
+
+func (pool *Pool) Close() error {
+	if pool.tempKernel != "" {
+		return os.Remove(pool.tempKernel)
+	}
+	return nil
+}
+
+// QEMU's built-in gunzip loader (load_image_gzipped_buffer) caps decompressed
+// -kernel images (e.g. arm64 Image.gz) at 256 MiB, failing with inflate() -5
+// on larger debug kernels. Passing an uncompressed file bypasses that cap.
+func decompressGzipKernel(kernel, workdir string) (string, error) {
+	if kernel == "" {
+		return "", nil
+	}
+	f, err := os.Open(kernel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	defer f.Close()
+
+	var magic [3]byte
+	if _, err := io.ReadFull(f, magic[:]); err != nil {
+		return "", nil
+	}
+	if magic != [3]byte{0x1f, 0x8b, 0x08} {
+		return "", nil
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return "", fmt.Errorf("failed to open gzipped kernel %v: %w", kernel, err)
+	}
+	defer gz.Close()
+
+	if workdir != "" {
+		if err := osutil.MkdirAll(workdir); err != nil {
+			return "", err
+		}
+	}
+	tmp, err := os.CreateTemp(workdir, "qemu-kernel-*")
+	if err != nil {
+		return "", fmt.Errorf("failed to create temp kernel file: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			tmp.Close()
+			os.Remove(tmpName)
+		}
+	}()
+	if _, err := io.Copy(tmp, gz); err != nil {
+		return "", fmt.Errorf("failed to decompress kernel %v: %w", kernel, err)
+	}
+	if err := gz.Close(); err != nil {
+		return "", fmt.Errorf("failed to close gzipped kernel %v: %w", kernel, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return tmpName, nil
 }
 
 func (pool *Pool) Count() int {
