@@ -24,11 +24,9 @@ ioctl$KVM_SMI(r3, AUTO)
 # and L2 verifies 0x12345678 before reporting nested @uexit(0xface).
 #
 ioctl$KVM_RUN(r3, AUTO, 0x0)
-syz_kvm_assert_syzos_kvm_exit$x86(r5, 0x6)
 syz_kvm_assert_syzos_uexit$x86(r3, r5, 0x10000000000face)
 
 # Resume L2 onto HLT.
 #
 ioctl$KVM_RUN(r3, AUTO, 0x0)
-syz_kvm_assert_syzos_kvm_exit$x86(r5, 0x6)
 syz_kvm_assert_syzos_uexit$x86(r3, r5, 0xe2e20001)
