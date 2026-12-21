@@ -116,6 +116,9 @@ var (
 		addParents: map[string][]string{
 			// By MAINTAINERS, wireless is somewhat separate, but it's better to keep it as a net child.
 			"wireless": {"net"},
+			// Keep arch-specific KVM subsystems under kvm (matching kvm-riscv).
+			"kvm-x86": {"kvm"},
+			"kvmarm":  {"kvm"},
 		},
 		noIndirectCc: map[string]struct{}{
 			"fs": {},
