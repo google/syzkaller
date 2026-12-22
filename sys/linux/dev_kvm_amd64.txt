@@ -540,6 +540,19 @@ syzos_api_mem_avx {
 	flags	flags[syzos_avx_mem_flags, int64]
 }
 
+# Flags for SYZOS_API_MEM_SSE (must match executor/common_kvm_amd64_syzos.h):
+# 1: store (reg -> mem) instead of load (mem -> reg),
+# 2: 16-byte aligned movdqa instead of unaligned movdqu (ignored for MMX),
+# 4: 64-bit MMX movq on mm0..mm7 instead of 128-bit SSE on xmm0..xmm15.
+syzos_sse_mem_flags = 1, 2, 4
+
+syzos_api_mem_sse {
+	base	flags[kvm_guest_addrs, int64]
+	offset	int64
+	reg	int64[0:15]
+	flags	flags[syzos_sse_mem_flags, int64]
+}
+
 # Modes and flags for SYZOS_API_TASK_SWITCH (must match executor/common_kvm_amd64_syzos.h):
 # mode: 0 = CALL (lcall + iret), 1 = JMP (ljmp), 2 = GATE (int 0x20 via 32-bit IDT Task Gate).
 # flags: 1 = BAD_DPL, 2 = BAD_LIMIT, 4 = BAD_SEL, 8 = NOT_PRESENT.
@@ -604,6 +617,7 @@ syzos_api_call$x86 [
 	xsetbv				syzos_api$x86[395, syzos_api_xsetbv]
 	mem_avx				syzos_api$x86[396, syzos_api_mem_avx]
 	task_switch			syzos_api$x86[397, syzos_api_task_switch]
+	mem_sse				syzos_api$x86[398, syzos_api_mem_sse]
 ] [varlen]
 
 kvm_text_x86 [

@@ -68,6 +68,7 @@ typedef enum {
 	SYZOS_API_XSETBV = 395,
 	SYZOS_API_MEM_AVX = 396,
 	SYZOS_API_TASK_SWITCH = 397,
+	SYZOS_API_MEM_SSE = 398,
 	SYZOS_API_STOP, // Must be the last one
 } syzos_api_id;
 
@@ -141,6 +142,11 @@ typedef enum {
 // Flags for SYZOS_API_MEM_AVX.
 #define SYZOS_AVX_MEM_STORE (1ULL << 0)
 #define SYZOS_AVX_MEM_256 (1ULL << 1)
+
+// Flags for SYZOS_API_MEM_SSE.
+#define SYZOS_SSE_MEM_STORE (1ULL << 0)
+#define SYZOS_SSE_MEM_ALIGNED (1ULL << 1)
+#define SYZOS_SSE_MEM_MMX (1ULL << 2)
 
 typedef enum {
 	SYZOS_TASK_SWITCH_CALL = 0,
@@ -643,6 +649,7 @@ GUEST_CODE static void guest_handle_smm_state_write_mask(struct api_call_4* cmd)
 GUEST_CODE static void guest_handle_xsetbv(struct api_call_2* cmd);
 GUEST_CODE static void guest_handle_mem_avx(struct api_call_4* cmd);
 GUEST_CODE static void guest_handle_task_switch(struct api_call_2* cmd, uint64 cpu_id);
+GUEST_CODE static void guest_handle_mem_sse(struct api_call_4* cmd);
 
 typedef enum {
 	UEXIT_END = (uint64)-1,
@@ -943,6 +950,9 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_TASK_SWITCH) {
 			// Execute a 32-bit hardware task switch (CALL, JMP, or IDT Task Gate).
 			guest_handle_task_switch((struct api_call_2*)cmd, cpu);
+		} else if (call == SYZOS_API_MEM_SSE) {
+			// Execute a legacy 128-bit SSE (movdqu/movdqa) or 64-bit MMX (movq) memory load/store.
+			guest_handle_mem_sse((struct api_call_4*)cmd);
 		}
 		addr += cmd->size;
 		size -= cmd->size;
@@ -992,7 +1002,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	if ((call == SYZOS_API_NESTED_INTEL_MSR_LIST_ADD) ||
 	    (call == SYZOS_API_NESTED_INTEL_POST_INTR) ||
 	    (call == SYZOS_API_NESTED_AMD_SET_INTERCEPT) ||
-	    (call == SYZOS_API_SMM_STATE_WRITE_MASK) || (call == SYZOS_API_MEM_AVX))
+	    (call == SYZOS_API_SMM_STATE_WRITE_MASK) || (call == SYZOS_API_MEM_AVX) ||
+	    (call == SYZOS_API_MEM_SSE))
 		return sizeof(struct api_call_4);
 	if ((call == SYZOS_API_NESTED_MAP_PAGES) ||
 	    (call == SYZOS_API_NESTED_INTEL_VMWRITE_MASK) ||
@@ -1409,6 +1420,97 @@ GUEST_CODE static noinline void guest_handle_mem_avx(struct api_call_4* cmd)
 	SYZOS_AVX_MEM_CASE(14)
 	SYZOS_AVX_MEM_CASE(15)
 #undef SYZOS_AVX_MEM_CASE
+}
+
+// Execute a legacy SSE (128-bit movdqu/movdqa on xmm0..15) or MMX (64-bit movq on mm0..7)
+// load/store. Unlike VEX-encoded vmovdqu, legacy SSE/MMX opcodes clear the emulator Avx flag
+// and route through _kvm_write_sse_reg()/_kvm_read_sse_reg() and _kvm_write_mmx_reg()/
+// _kvm_read_mmx_reg().
+GUEST_CODE static noinline void guest_handle_mem_sse(struct api_call_4* cmd)
+{
+	uint64 addr = cmd->args[0] + cmd->args[1];
+	// Volatile index + if/else chain avoids .rodata jump tables in the guest section.
+	bool store = !!(cmd->args[3] & SYZOS_SSE_MEM_STORE);
+	bool aligned = !!(cmd->args[3] & SYZOS_SSE_MEM_ALIGNED);
+	bool is_mmx = !!(cmd->args[3] & SYZOS_SSE_MEM_MMX);
+
+	if (is_mmx) {
+		volatile uint64 reg = cmd->args[2] & 7;
+		// Clear x87 FPU tag bits via emms so later x87 ops start clean.
+#define SYZOS_MMX_MEM_CASE(idx)                                \
+	if (reg == (idx)) {                                    \
+		if (store)                                     \
+			asm volatile("movq %%mm" #idx ", (%0)" \
+				     :                         \
+				     : "r"(addr)               \
+				     : "memory");              \
+		else                                           \
+			asm volatile("movq (%0), %%mm" #idx    \
+				     :                         \
+				     : "r"(addr)               \
+				     : "mm" #idx, "memory");   \
+		asm volatile("emms" : : : "memory");           \
+		return;                                        \
+	}
+
+		SYZOS_MMX_MEM_CASE(0)
+		SYZOS_MMX_MEM_CASE(1)
+		SYZOS_MMX_MEM_CASE(2)
+		SYZOS_MMX_MEM_CASE(3)
+		SYZOS_MMX_MEM_CASE(4)
+		SYZOS_MMX_MEM_CASE(5)
+		SYZOS_MMX_MEM_CASE(6)
+		SYZOS_MMX_MEM_CASE(7)
+#undef SYZOS_MMX_MEM_CASE
+		return;
+	}
+
+	volatile uint64 reg = cmd->args[2] & 15;
+#define SYZOS_SSE_MEM_CASE(idx)                                           \
+	if (reg == (idx)) {                                               \
+		if (store) {                                              \
+			if (aligned)                                      \
+				asm volatile("movdqa %%xmm" #idx ", (%0)" \
+					     :                            \
+					     : "r"(addr)                  \
+					     : "memory");                 \
+			else                                              \
+				asm volatile("movdqu %%xmm" #idx ", (%0)" \
+					     :                            \
+					     : "r"(addr)                  \
+					     : "memory");                 \
+		} else {                                                  \
+			if (aligned)                                      \
+				asm volatile("movdqa (%0), %%xmm" #idx    \
+					     :                            \
+					     : "r"(addr)                  \
+					     : "xmm" #idx, "memory");     \
+			else                                              \
+				asm volatile("movdqu (%0), %%xmm" #idx    \
+					     :                            \
+					     : "r"(addr)                  \
+					     : "xmm" #idx, "memory");     \
+		}                                                         \
+		return;                                                   \
+	}
+
+	SYZOS_SSE_MEM_CASE(0)
+	SYZOS_SSE_MEM_CASE(1)
+	SYZOS_SSE_MEM_CASE(2)
+	SYZOS_SSE_MEM_CASE(3)
+	SYZOS_SSE_MEM_CASE(4)
+	SYZOS_SSE_MEM_CASE(5)
+	SYZOS_SSE_MEM_CASE(6)
+	SYZOS_SSE_MEM_CASE(7)
+	SYZOS_SSE_MEM_CASE(8)
+	SYZOS_SSE_MEM_CASE(9)
+	SYZOS_SSE_MEM_CASE(10)
+	SYZOS_SSE_MEM_CASE(11)
+	SYZOS_SSE_MEM_CASE(12)
+	SYZOS_SSE_MEM_CASE(13)
+	SYZOS_SSE_MEM_CASE(14)
+	SYZOS_SSE_MEM_CASE(15)
+#undef SYZOS_SSE_MEM_CASE
 }
 
 // Load 16-bit SMM code at the default SMBASE + 0x8000 entry point and terminate it with RSM.

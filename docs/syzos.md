@@ -109,7 +109,7 @@ SYZOS exposes specific APIs to fuzz privileged x86 instructions:
 * **`SYZOS_API_WRMSR` / `SYZOS_API_RDMSR`:** Reads/Writes Model Specific Registers.
 * **`SYZOS_API_WR_CRN` / `SYZOS_API_RD_CRN` / `SYZOS_API_WR_DRN` / `SYZOS_API_RD_DRN`:** Writes and reads Control Registers and Debug Registers.
 * **`SYZOS_API_CLTS` / `SYZOS_API_LMSW`:** Clears `CR0.TS` (`clts`) and loads the Machine Status Word (`lmsw`, `CR0[3:0]`).
-* **`SYZOS_API_XSETBV` / `SYZOS_API_MEM_AVX`:** Configures `XCR0` via `xsetbv` and executes VEX-encoded 128-bit or 256-bit `vmovdqu` loads/stores on `xmm0..15`/`ymm0..15`.
+* **`SYZOS_API_XSETBV` / `SYZOS_API_MEM_AVX` / `SYZOS_API_MEM_SSE`:** Configures `XCR0` via `xsetbv`, executes VEX-encoded 128-bit or 256-bit `vmovdqu` loads/stores on `xmm0..15`/`ymm0..15`, and executes legacy 128-bit SSE (`movdqu`/`movdqa`) or 64-bit MMX (`movq`) loads/stores.
 * **`SYZOS_API_IN_DX` / `SYZOS_API_OUT_DX`:** Executes I/O port operations.
 * **`SYZOS_API_SMM_LOAD_CODE` / `SYZOS_API_SMM_STATE_WRITE_MASK`:** Installs 16-bit SMM payloads or masks 64-bit SMRAM state-save fields before `rsm`.
 * **`SYZOS_API_HYPERCALL`:** Executes L1 hypercalls (`vmcall` / `vmmcall`) with guest register and payload buffers.
