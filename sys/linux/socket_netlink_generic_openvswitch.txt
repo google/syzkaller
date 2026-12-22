@@ -1,0 +1,243 @@
+# Copyright 2026 syzkaller project authors. All rights reserved.
+# Use of this source code is governed by Apache 2 LICENSE that can be found in the LICENSE file.
+
+# Direct OVS datapath + OVS_PACKET_CMD_EXECUTE action fuzzing for net/openvswitch/actions.c.
+
+include <linux/net.h>
+include <uapi/linux/netlink.h>
+include <uapi/linux/genetlink.h>
+include <uapi/linux/openvswitch.h>
+include <uapi/linux/if_ether.h>
+include <uapi/linux/sockios.h>
+
+resource genl_ovs_dp_id[int16]
+resource genl_ovs_pkt_id[int16]
+resource ovs_dp_ifindex_res[ifindex]
+
+syz_genetlink_get_family_id$ovs_dp(name ptr[in, string["ovs_datapath"]], fd sock_nl_generic) genl_ovs_dp_id
+syz_genetlink_get_family_id$ovs_pkt(name ptr[in, string["ovs_packet"]], fd sock_nl_generic) genl_ovs_pkt_id
+
+sendmsg$ovs_dp_new(fd sock_nl_generic, msg ptr[in, msghdr_netlink[ovs_req_msg_t[genl_ovs_dp_id, ovs_dp_new_hdr, ovs_dp_new_req]]], f flags[send_flags])
+sendmsg$ovs_pkt_exec(fd sock_nl_generic, msg ptr[in, msghdr_netlink[ovs_req_msg_t[genl_ovs_pkt_id, ovs_pkt_exec_hdr, ovs_pkt_exec_req]]], f flags[send_flags])
+ioctl$ifreq_SIOCGIFINDEX_ovs(fd sock, cmd const[SIOCGIFINDEX], arg ptr[out, ifreq_dev_t["ovs0", ovs_dp_ifindex_res]])
+
+type ovs_genlmsghdr_t[CMD, VER] {
+	cmd		const[CMD, int8]
+	version		const[VER, int8]
+	reserved	const[0, int16]
+} [align[4]]
+
+ovs_dp_new_hdr {
+	ghdr		ovs_genlmsghdr_t[OVS_DP_CMD_NEW, 2]
+	dp_ifindex	const[0, int32]
+} [packed]
+
+ovs_pkt_exec_hdr {
+	ghdr	ovs_genlmsghdr_t[OVS_PACKET_CMD_EXECUTE, 1]
+	ohdr	ovs_dp_header
+} [packed]
+
+ovs_dp_header {
+	dp_ifindex	ovs_dp_ifindex_res
+}
+
+ovs_exec_key_attr [
+	priority	nlattr[OVS_KEY_ATTR_PRIORITY, int32]
+	in_port		nlattr[OVS_KEY_ATTR_IN_PORT, int32[0:4]]
+	ethernet	nlattr[OVS_KEY_ATTR_ETHERNET, ovs_key_ethernet_s]
+	ethertype	nlattr[OVS_KEY_ATTR_ETHERTYPE, flags[ovs_ethertypes, int16be]]
+	ipv4		nlattr[OVS_KEY_ATTR_IPV4, ovs_key_ipv4_s]
+	tcp		nlattr[OVS_KEY_ATTR_TCP, array[int16be, 2]]
+	udp		nlattr[OVS_KEY_ATTR_UDP, array[int16be, 2]]
+	skb_mark	nlattr[OVS_KEY_ATTR_SKB_MARK, int32]
+] [varlen]
+
+ovs_key_ethernet_s {
+	src	mac_addr
+	dst	mac_addr
+}
+
+ovs_key_ipv4_s {
+	src	ipv4_addr
+	dst	ipv4_addr
+	proto	int8
+	tos	int8
+	ttl	int8[0:64]
+	frag	int8[0:2]
+}
+
+ovs_ethertypes = ETH_P_IP, ETH_P_IPV6, ETH_P_8021Q, ETH_P_MPLS_UC, ETH_P_MPLS_MC, ETH_P_ARP
+ovs_mpls_ethertypes = ETH_P_MPLS_UC, ETH_P_MPLS_MC
+
+# validate_masked requires zero value bits outside the mask. Mask all writable bits.
+type ovs_masked_key[VAL, MASK] {
+	val	VAL
+	mask	MASK
+} [packed]
+
+# Protocol and fragment type are read-only in both IP keys.
+type ovs_set_ipv4[ADDR, BYTE] {
+	src	ADDR
+	dst	ADDR
+	proto	const[0, int8]
+	tos	BYTE
+	ttl	BYTE
+	frag	const[0, int8]
+}
+
+type ovs_set_ipv6[ADDR, LABEL, BYTE] {
+	src	ADDR
+	dst	ADDR
+	label	LABEL
+	proto	const[0, int8]
+	tclass	BYTE
+	hlimit	BYTE
+	frag	const[0, int8]
+}
+
+type ovs_masked_u32 ovs_masked_key[int32, const[0xffffffff, int32]]
+type ovs_masked_ports ovs_masked_key[array[int16be, 2], array[const[0xffff, int16be], 2]]
+
+ovs_masked_ipv4 {
+	val	ovs_set_ipv4[ipv4_addr, int8]
+	mask	ovs_set_ipv4[const[0xffffffff, int32be], const[0xff, int8]]
+} [packed]
+
+ovs_masked_ipv6 {
+	val	ovs_set_ipv6[ipv6_addr, int32be[0:0xfffff], int8]
+	mask	ovs_set_ipv6[array[const[0xffffffff, int32be], 4], const[0xfffff, int32be], const[0xff, int8]]
+} [packed]
+
+ovs_set_masked_key_attr [
+	priority	nlattr[OVS_KEY_ATTR_PRIORITY, ovs_masked_u32]
+	skb_mark	nlattr[OVS_KEY_ATTR_SKB_MARK, ovs_masked_u32]
+	ethernet	nlattr[OVS_KEY_ATTR_ETHERNET, ovs_masked_key[ovs_key_ethernet_s, array[const[0xff, int8], 12]]]
+	ipv4		nlattr[OVS_KEY_ATTR_IPV4, ovs_masked_ipv4]
+	ipv6		nlattr[OVS_KEY_ATTR_IPV6, ovs_masked_ipv6]
+	tcp		nlattr[OVS_KEY_ATTR_TCP, ovs_masked_ports]
+	udp		nlattr[OVS_KEY_ATTR_UDP, ovs_masked_ports]
+	sctp		nlattr[OVS_KEY_ATTR_SCTP, ovs_masked_ports]
+	mpls		nlattr[OVS_KEY_ATTR_MPLS, ovs_masked_key[int32be, const[0xffffffff, int32be]]]
+] [varlen]
+
+# DROP is valid only as the last action in a list.
+type ovs_action_list[ACTION, PREFIX_LEN] {
+	actions	array[ACTION, PREFIX_LEN]
+	last	ovs_last_action[ACTION]
+} [packed, align[4]]
+
+type ovs_last_action[ACTION] [
+	action	ACTION
+	drop	nlattr[OVS_ACTION_ATTR_DROP, int32[0:8]]
+] [varlen]
+
+ovs_exec_action_attr [
+	output		nlattr[OVS_ACTION_ATTR_OUTPUT, int32[0:4]]
+	userspace	nlnest[OVS_ACTION_ATTR_USERSPACE, ovs_userspace_attr]
+	push_vlan	nlattr[OVS_ACTION_ATTR_PUSH_VLAN, ovs_push_vlan_s]
+	pop_vlan	nlattr[OVS_ACTION_ATTR_POP_VLAN, void]
+	sample		nlnest[OVS_ACTION_ATTR_SAMPLE, ovs_sample_attr]
+	recirc		nlattr[OVS_ACTION_ATTR_RECIRC, int32[0:8]]
+	hash		nlattr[OVS_ACTION_ATTR_HASH, ovs_hash_s]
+	push_mpls	nlattr[OVS_ACTION_ATTR_PUSH_MPLS, ovs_push_mpls_s]
+	pop_mpls	nlattr[OVS_ACTION_ATTR_POP_MPLS, flags[ovs_ethertypes, int16be]]
+	ct		nlnest[OVS_ACTION_ATTR_CT, array[ovs_ct_attr, 0:4]]
+	trunc		nlattr[OVS_ACTION_ATTR_TRUNC, int32[14:1500]]
+	push_eth	nlattr[OVS_ACTION_ATTR_PUSH_ETH, ovs_key_ethernet_s]
+	pop_eth		nlattr[OVS_ACTION_ATTR_POP_ETH, void]
+	ct_clear	nlattr[OVS_ACTION_ATTR_CT_CLEAR, void]
+	meter		nlattr[OVS_ACTION_ATTR_METER, int32[0:4]]
+	clone		nlnest[OVS_ACTION_ATTR_CLONE, ovs_action_list[ovs_leaf_action_attr, 0:3]]
+	check_pkt_len	nlnest[OVS_ACTION_ATTR_CHECK_PKT_LEN, ovs_check_len_attr]
+	add_mpls	nlattr[OVS_ACTION_ATTR_ADD_MPLS, ovs_add_mpls_s]
+	dec_ttl		nlnest[OVS_ACTION_ATTR_DEC_TTL, nlnest[OVS_DEC_TTL_ATTR_ACTION, array[ovs_leaf_action_attr, 0:2]]]
+	set_masked	nlnest[OVS_ACTION_ATTR_SET_MASKED, ovs_set_masked_key_attr]
+] [varlen]
+
+# Nested lists use only leaf actions to bound recursion to one level.
+ovs_leaf_action_attr [
+	output		nlattr[OVS_ACTION_ATTR_OUTPUT, int32[0:4]]
+	push_vlan	nlattr[OVS_ACTION_ATTR_PUSH_VLAN, ovs_push_vlan_s]
+	pop_vlan	nlattr[OVS_ACTION_ATTR_POP_VLAN, void]
+	push_mpls	nlattr[OVS_ACTION_ATTR_PUSH_MPLS, ovs_push_mpls_s]
+	pop_mpls	nlattr[OVS_ACTION_ATTR_POP_MPLS, flags[ovs_ethertypes, int16be]]
+	trunc		nlattr[OVS_ACTION_ATTR_TRUNC, int32[14:1500]]
+	push_eth	nlattr[OVS_ACTION_ATTR_PUSH_ETH, ovs_key_ethernet_s]
+	pop_eth		nlattr[OVS_ACTION_ATTR_POP_ETH, void]
+	ct_clear	nlattr[OVS_ACTION_ATTR_CT_CLEAR, void]
+	recirc		nlattr[OVS_ACTION_ATTR_RECIRC, int32[0:8]]
+] [varlen]
+
+ovs_userspace_attr {
+	pid	nlattr[OVS_USERSPACE_ATTR_PID, int32[1:0xffffffff]]
+	udata	optional[nlattr[OVS_USERSPACE_ATTR_USERDATA, array[int8, 0:16]]]
+} [packed, align[4]]
+
+# Set VLAN_CFI_MASK with priority zero and any 12-bit VLAN ID.
+ovs_push_vlan_s {
+	tpid	const[ETH_P_8021Q, int16be]
+	tci	int16be[0x1000:0x1fff]
+}
+
+ovs_sample_attr {
+	prob	nlattr[OVS_SAMPLE_ATTR_PROBABILITY, int32]
+	actions	nlnest[OVS_SAMPLE_ATTR_ACTIONS, ovs_action_list[ovs_leaf_action_attr, 0:2]]
+} [packed, align[4]]
+
+ovs_hash_s {
+	alg	int32[0:1]
+	basis	int32
+}
+
+ovs_push_mpls_s {
+	lse	int32be
+	etype	flags[ovs_mpls_ethertypes, int16be]
+}
+
+ovs_add_mpls_s {
+	lse	int32be
+	etype	flags[ovs_mpls_ethertypes, int16be]
+	tun_fl	int16[0:1]
+}
+
+ovs_ct_attr [
+	commit	nlattr[OVS_CT_ATTR_COMMIT, void]
+	zone	nlattr[OVS_CT_ATTR_ZONE, int16[0:4]]
+	mark	nlattr[OVS_CT_ATTR_MARK, array[int32, 2]]
+	helper	nlattr[OVS_CT_ATTR_HELPER, string["sip"]]
+	force	nlattr[OVS_CT_ATTR_FORCE_COMMIT, void]
+	evmask	nlattr[OVS_CT_ATTR_EVENTMASK, int32]
+] [varlen]
+
+ovs_check_len_attr {
+	len	nlattr[OVS_CHECK_PKT_LEN_ATTR_PKT_LEN, int16[14:1500]]
+	gt	nlnest[OVS_CHECK_PKT_LEN_ATTR_ACTIONS_IF_GREATER, ovs_action_list[ovs_leaf_action_attr, 0:1]]
+	le	nlnest[OVS_CHECK_PKT_LEN_ATTR_ACTIONS_IF_LESS_EQUAL, ovs_action_list[ovs_leaf_action_attr, 0:1]]
+} [packed, align[4]]
+
+ovs_eth_packet [
+	eth	eth_packet
+	raw	array[int8, 14:256]
+] [varlen]
+
+ovs_dp_new_req {
+	name		nlattr[OVS_DP_ATTR_NAME, string["ovs0"]]
+	upcall_pid	nlattr[OVS_DP_ATTR_UPCALL_PID, int32]
+	user_features	nlattr[OVS_DP_ATTR_USER_FEATURES, int32[0:15]]
+} [packed]
+
+ovs_pkt_exec_req {
+	packet	nlattr[OVS_PACKET_ATTR_PACKET, ovs_eth_packet]
+	key	nlnest[OVS_PACKET_ATTR_KEY, array[ovs_exec_key_attr, 1:6]]
+	actions	nlnest[OVS_PACKET_ATTR_ACTIONS, ovs_action_list[ovs_exec_action_attr, 0:7]]
+} [packed]
+
+type ovs_req_msg_t[FAM, HDR, REQ] {
+	len	len[parent, int32]
+	type	FAM
+	flags	flags[netlink_msg_flags, int16]
+	seq	netlink_seq
+	pid	netlink_port_id
+	hdr	HDR
+	attrs	REQ
+} [packed, align[4]]
