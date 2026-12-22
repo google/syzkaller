@@ -15,6 +15,9 @@ bind$rxrpc(fd sock_rxrpc, addr ptr[in, sockaddr_rxrpc], addrlen len[addr])
 connect$rxrpc(fd sock_rxrpc, addr ptr[in, sockaddr_rxrpc], addrlen len[addr])
 sendto$rxrpc(fd sock_rxrpc, buf ptr[in, array[int8]], len len[buf], f flags[send_flags], addr ptr[in, sockaddr_rxrpc, opt], addrlen len[addr])
 recvfrom$rxrpc(fd sock_rxrpc, buf ptr[out, array[int8]], len len[buf], f flags[recv_flags], addr ptr[in, sockaddr_rxrpc, opt], addrlen len[addr])
+listen$rxrpc(fd sock_rxrpc, backlog int32[0:8])
+sendmsg$rxrpc(fd sock_rxrpc, msg ptr[in, msghdr_rxrpc], f flags[send_flags])
+recvmsg$rxrpc(fd sock_rxrpc, msg ptr[inout, recv_msghdr], f flags[recv_flags])
 setsockopt$RXRPC_EXCLUSIVE_CONNECTION(fd sock_rxrpc, level const[SOL_RXRPC], opt const[RXRPC_EXCLUSIVE_CONNECTION])
 setsockopt$RXRPC_SECURITY_KEY(fd sock_rxrpc, level const[SOL_RXRPC], opt const[RXRPC_SECURITY_KEY], arg ptr[in, string], arglen len[arg])
 setsockopt$RXRPC_SECURITY_KEYRING(fd sock_rxrpc, level const[SOL_RXRPC], opt const[RXRPC_SECURITY_KEYRING], arg ptr[in, string], arglen len[arg])
@@ -35,3 +38,27 @@ type sockaddr_rxrpc_t[ADDR] {
 	transport_len	bytesize[transport, int16]
 	transport	ADDR
 }
+
+msghdr_rxrpc {
+	addr	ptr[in, sockaddr_rxrpc, opt]
+	addrlen	len[addr, int32]
+	vec	ptr[in, array[iovec_in]]
+	vlen	len[vec, intptr]
+	ctrl	ptr[in, rxrpc_cmsg_ctrl]
+	ctrllen	bytesize[ctrl, intptr]
+	f	const[0, int32]
+}
+
+rxrpc_cmsg_ctrl {
+	user_call_id	cmsghdr_t[SOL_RXRPC, RXRPC_USER_CALL_ID, intptr[0:8]]
+	exclusive_call	array[cmsghdr_t[SOL_RXRPC, RXRPC_EXCLUSIVE_CALL, void], 0:1]
+	upgrade_service	array[cmsghdr_t[SOL_RXRPC, RXRPC_UPGRADE_SERVICE, void], 0:1]
+	command		rxrpc_cmsg_command
+} [packed]
+
+rxrpc_cmsg_command [
+	none		void
+	abort		cmsghdr_t[SOL_RXRPC, RXRPC_ABORT, int32[1:0xffffffff]]
+	charge_accept	cmsghdr_t[SOL_RXRPC, RXRPC_CHARGE_ACCEPT, void]
+	tx_length	cmsghdr_t[SOL_RXRPC, RXRPC_TX_LENGTH, int64[0:65536]]
+] [varlen]
