@@ -1783,6 +1783,81 @@ func TestAutoTestReproC(t *testing.T) {
 	require.Empty(t, pollResp4.ID)
 }
 
+func TestAutoTestBuglessReproC(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	build := testBuild(1)
+	c.aiClient.UploadBuild(build)
+	otherBuild := testBuild(2)
+	c.aiClient.UploadBuild(otherBuild)
+
+	poll := func(manager string) *dashapi.JobPollResp {
+		t.Helper()
+		// Job generation is throttled, see throttleJobGeneration.
+		c.advanceTime(2 * jobGenerationPeriod)
+		return c.globalClient.pollSpecificJobs(manager, dashapi.ManagerJobs{TestPatches: true})
+	}
+
+	aiJobID := c.createManualReproCJob(t, url.Values{"KernelConfigManager": {build.Manager}})
+	// This one must never be tested: there's no manager, so we don't know where to do it.
+	// The most recent AI jobs are considered first, so it also must not prevent testing of the older one.
+	c.advanceTime(time.Minute)
+	c.createManualReproCJob(t, url.Values{"KernelConfig": {"custom config"}})
+
+	require.Empty(t, poll(otherBuild.Manager).ID)
+	pollResp := poll(build.Manager)
+	require.NotEmpty(t, pollResp.ID)
+	assert.Equal(t, dashapi.JobTestPatch, pollResp.Type)
+	assert.Equal(t, build.Manager, pollResp.Manager)
+	assert.Equal(t, "int main() { return 0; }", string(pollResp.ReproC))
+	job, _ := c.loadSingleJob()
+	assert.Equal(t, aiJobID, job.AIJobID)
+
+	// The reproducer must be tested only once, regardless of whether the test has already finished.
+	require.Empty(t, poll(build.Manager).ID)
+	jobBuild := testBuild(3)
+	jobBuild.Manager = build.Manager
+	require.NoError(t, c.globalClient.JobDone(&dashapi.JobDoneReq{
+		ID:          pollResp.ID,
+		Build:       *jobBuild,
+		CrashTitle:  "KASAN: use-after-free in foo",
+		CrashReport: []byte("crash report"),
+	}))
+	require.Empty(t, poll(build.Manager).ID)
+
+	bug, _, _ := c.loadBug(c.aiClient.pollEmailExtID())
+	assert.Equal(t, "KASAN: use-after-free in foo", bug.Title)
+	assert.True(t, bug.HasCRepro)
+}
+
+// createManualReproCJob creates a repro-c AI job that is not associated with any bug and
+// completes it with a C reproducer.
+func (ctx *Ctx) createManualReproCJob(t *testing.T, params url.Values) string {
+	t.Helper()
+	// Poll to make the workflow active.
+	require.Empty(t, ctx.pollAIWorkflow(t, ai.WorkflowReproC).ID)
+
+	values := url.Values{
+		"ai-job-create":  {string(ai.WorkflowReproC)},
+		"KernelRepo":     {"https://repo.test"},
+		"KernelCommit":   {"123456"},
+		"BugDescription": {"test bug"},
+		"TargetArch":     {targets.AMD64},
+	}
+	maps.Copy(values, params)
+	_, err := ctx.AuthPOSTForm(AccessUser, "/ains/ai", values)
+	require.NoError(t, err)
+
+	resp := ctx.pollAIWorkflow(t, ai.WorkflowReproC)
+	require.NotEmpty(t, resp.ID)
+	require.NoError(t, ctx.agentClient.AIJobDone(&dashapi.AIJobDoneReq{
+		ID:      resp.ID,
+		Results: map[string]any{"ReproC": "int main() { return 0; }"},
+	}))
+	return resp.ID
+}
+
 func TestAITestReproCErrors(t *testing.T) {
 	c := NewSpannerCtx(t)
 	defer c.Close()

@@ -463,8 +463,7 @@ func LoadFinishedReproCJobs(ctx context.Context, since time.Time) ([]*Job, error
 		SQL: selectJobs() + `WHERE Workflow = 'repro-c'
 	AND Finished >= @since
 	AND Error = ''
-	AND BugID IS NOT NULL
-	AND BugID != ''
+	AND ((BugID IS NOT NULL AND BugID != '') OR JSON_VALUE(Args, '$.KernelConfigManager') > '')
 	ORDER BY Created DESC
 	LIMIT 100`,
 		Params: map[string]any{
