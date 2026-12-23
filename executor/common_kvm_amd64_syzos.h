@@ -69,6 +69,7 @@ typedef enum {
 	SYZOS_API_MEM_AVX = 396,
 	SYZOS_API_TASK_SWITCH = 397,
 	SYZOS_API_MEM_SSE = 398,
+	SYZOS_API_NESTED_AMD_NPT32_PATCH_PTE = 399,
 	SYZOS_API_STOP, // Must be the last one
 } syzos_api_id;
 
@@ -128,6 +129,10 @@ typedef enum {
 	NESTED_AMD_NPT32_RO_SCRATCH = 1 << 3,
 	NESTED_AMD_NPT32_MAP_EXIT = 1 << 4,
 } nested_amd_npt32_flags;
+
+typedef enum {
+	NESTED_AMD_NPT32_PATCH_UNLINK_PDE = 1 << 0,
+} nested_amd_npt32_patch_flags;
 
 typedef enum {
 	NESTED_INTEL_INJECT_VALID = 1 << 0,
@@ -303,6 +308,16 @@ struct api_call_nested_intel_inject_event {
 	uint64 type;
 	uint64 error_code;
 	uint64 insn_len;
+	uint64 flags;
+};
+
+struct api_call_nested_amd_npt32_patch {
+	struct api_call_header header;
+	uint64 vm_id;
+	uint64 gpa;
+	uint64 set_mask;
+	uint64 unset_mask;
+	uint64 flip_mask;
 	uint64 flags;
 };
 
@@ -643,6 +658,8 @@ GUEST_CODE static void guest_handle_nested_amd_vmload(struct api_call_1* cmd, ui
 GUEST_CODE static void guest_handle_nested_amd_vmsave(struct api_call_1* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_amd_virt_intr(struct api_call_5* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_nested_amd_vmrun_paging32(struct api_call_3* cmd, uint64 cpu_id);
+GUEST_CODE static void guest_handle_nested_amd_npt32_patch_pte(struct api_call_nested_amd_npt32_patch* cmd,
+							       uint64 cpu_id);
 GUEST_CODE static void guest_handle_clts(void);
 GUEST_CODE static void guest_handle_lmsw(struct api_call_1* cmd);
 GUEST_CODE static void guest_handle_smm_state_write_mask(struct api_call_4* cmd);
@@ -953,6 +970,9 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_MEM_SSE) {
 			// Execute a legacy 128-bit SSE (movdqu/movdqa) or 64-bit MMX (movq) memory load/store.
 			guest_handle_mem_sse((struct api_call_4*)cmd);
+		} else if (call == SYZOS_API_NESTED_AMD_NPT32_PATCH_PTE) {
+			// Patch a cached 32-bit/PAE L2 NPT leaf PTE in place to exercise shadow NPT SPTE sync.
+			guest_handle_nested_amd_npt32_patch_pte((struct api_call_nested_amd_npt32_patch*)cmd, cpu);
 		}
 		addr += cmd->size;
 		size -= cmd->size;
@@ -974,6 +994,8 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 		return sizeof(struct api_call_memwrite);
 	if (call == SYZOS_API_NESTED_INTEL_INJECT_EVENT)
 		return sizeof(struct api_call_nested_intel_inject_event);
+	if (call == SYZOS_API_NESTED_AMD_NPT32_PATCH_PTE)
+		return sizeof(struct api_call_nested_amd_npt32_patch);
 	if (call == SYZOS_API_HYPERCALL)
 		return __builtin_offsetof(struct api_call_hypercall, data);
 	if (call == SYZOS_API_NESTED_LOAD_CODE)
@@ -4808,6 +4830,117 @@ guest_handle_nested_amd_vmrun_paging32(struct api_call_3* cmd, uint64 cpu_id)
 
 	uint64 exit_code = vmcb_read64((volatile uint8*)vmcb_addr, VMCB_EXIT_CODE);
 	amd_report_vmexit(cpu_id, vm_id, exit_code, l2_regs->rax);
+}
+
+GUEST_CODE static bool
+npt32_reserve_unused_page(volatile struct syzos_globals* globals, uint64 pa)
+{
+	if (pa < X86_SYZOS_ADDR_UNUSED || pa >= X86_SYZOS_L1_32BIT_MAP_LIMIT ||
+	    (pa & (KVM_PAGE_SIZE - 1)))
+		return false;
+	unused_lock_acquire(globals);
+	uint64 total = get_unused_total_size(globals);
+	uint64 end = pa + KVM_PAGE_SIZE;
+	bool ok = total >= KVM_PAGE_SIZE && total <= ~0ULL - X86_SYZOS_ADDR_UNUSED &&
+		  globals->alloc_offset <= total &&
+		  end <= X86_SYZOS_ADDR_UNUSED + (total - globals->alloc_offset);
+	if (ok && globals->reserved_unused_end < end)
+		globals->reserved_unused_end = end;
+	unused_lock_release(globals);
+	return ok;
+}
+
+GUEST_CODE static bool
+npt32_apply_pte_patch(volatile struct syzos_globals* globals, uint64 old_pte,
+		      struct api_call_nested_amd_npt32_patch* cmd, uint64 pa_mask,
+		      uint64* new_pte_out)
+{
+	uint64 masked = guest_apply_mask(old_pte, cmd->set_mask, cmd->unset_mask, cmd->flip_mask);
+	uint64 old_pa = old_pte & pa_mask;
+	uint64 new_pa = masked & pa_mask;
+	if (new_pa != old_pa) {
+		if (!npt32_reserve_unused_page(globals, new_pa))
+			new_pa = old_pa;
+	}
+	if (!(old_pte & X86_PDE64_PRESENT) && new_pa == 0 && (masked & X86_PDE64_PRESENT))
+		return false;
+	*new_pte_out = new_pa | (masked & ~pa_mask);
+	return true;
+}
+
+// Patch an existing 4 KiB leaf entry in the cached 32-bit/PAE L2 NPT tables without
+// rebuilding root_page, so L0 TDP write-protection marks the shadowed PT page unsync
+// and the next VMRUN exercises paging32_sync_spte()/paging64_sync_spte().
+GUEST_CODE static noinline void
+guest_handle_nested_amd_npt32_patch_pte(struct api_call_nested_amd_npt32_patch* cmd, uint64 cpu_id)
+{
+	if (get_cpu_vendor() != CPU_VENDOR_AMD)
+		return;
+	uint64 vm_id = cmd->vm_id;
+	if (!nested_vm_id_valid(vm_id))
+		return;
+
+	volatile struct syzos_globals* globals = (volatile struct syzos_globals*)X86_SYZOS_ADDR_GLOBALS;
+	if (!globals->npt32_valid[cpu_id] || globals->npt32_vm_id[cpu_id] != vm_id)
+		return;
+	uint8 mode = globals->npt32_mode[cpu_id];
+	if (mode != NESTED_AMD_NPT_MODE_32BIT_4K && mode != NESTED_AMD_NPT_MODE_PAE_4K)
+		return;
+
+	uint64 gpa = cmd->gpa & ~(uint64)(KVM_PAGE_SIZE - 1);
+	if (gpa >= X86_SYZOS_L1_32BIT_MAP_LIMIT)
+		return;
+
+	uint64 pool_base = X86_SYZOS_ADDR_NPT32_PAGES(cpu_id);
+	uint64 pool_end = pool_base + X86_SYZOS_NPT32_PAGES_PER_VCPU * KVM_PAGE_SIZE;
+	bool unlink_pde = (cmd->flags & NESTED_AMD_NPT32_PATCH_UNLINK_PDE) != 0;
+	uint64 new_pte = 0;
+
+	if (mode == NESTED_AMD_NPT_MODE_32BIT_4K) {
+		volatile uint32* pd = (volatile uint32*)pool_base;
+		uint64 pde_idx = (gpa >> 22) & 0x3FFULL;
+		uint64 pte_idx = (gpa >> 12) & 0x3FFULL;
+		uint32 pde = pd[pde_idx];
+		if (!(pde & X86_PDE32_PRESENT) || (pde & X86_PDE32_PS))
+			return;
+		uint64 pt_addr = (uint64)(pde & L2_PA32_MASK);
+		if (pt_addr < pool_base + KVM_PAGE_SIZE || pt_addr + KVM_PAGE_SIZE > pool_end ||
+		    (pt_addr & (KVM_PAGE_SIZE - 1)))
+			return;
+		volatile uint32* pt = (volatile uint32*)pt_addr;
+		if (!npt32_apply_pte_patch(globals, (uint64)pt[pte_idx], cmd, L2_PA32_MASK, &new_pte))
+			return;
+		pt[pte_idx] = (uint32)new_pte;
+		// Rewriting pd[pde_idx] after pt[pte_idx] hits KVM's write-tracked root_sp, invoking
+		// kvm_mmu_pte_write() -> mmu_page_zap_pte() to drop/zap the child PT shadow page.
+		if (unlink_pde)
+			pd[pde_idx] = pde;
+		return;
+	}
+
+	volatile uint64* pdpt = (volatile uint64*)pool_base;
+	uint64 pdpt_idx = (gpa >> 30) & 0x3ULL;
+	uint64 pdpte = pdpt[pdpt_idx];
+	uint64 pd_addr = pdpte & L2_PA_MASK;
+	if (!(pdpte & X86_PDE64_PRESENT) || pd_addr < pool_base + KVM_PAGE_SIZE ||
+	    pd_addr + KVM_PAGE_SIZE > pool_end || (pd_addr & (KVM_PAGE_SIZE - 1)))
+		return;
+	volatile uint64* pd = (volatile uint64*)pd_addr;
+	uint64 pde_idx = (gpa >> 21) & L2_PT_INDEX_MASK;
+	uint64 pte_idx = (gpa >> 12) & L2_PT_INDEX_MASK;
+	uint64 pde = pd[pde_idx];
+	if (!(pde & X86_PDE64_PRESENT) || (pde & X86_PDE64_PS))
+		return;
+	uint64 pt_addr = pde & L2_PA_MASK;
+	if (pt_addr < pool_base + KVM_PAGE_SIZE || pt_addr + KVM_PAGE_SIZE > pool_end ||
+	    (pt_addr & (KVM_PAGE_SIZE - 1)))
+		return;
+	volatile uint64* pt = (volatile uint64*)pt_addr;
+	if (!npt32_apply_pte_patch(globals, pt[pte_idx], cmd, L2_PA_MASK, &new_pte))
+		return;
+	pt[pte_idx] = new_pte;
+	if (unlink_pde)
+		pd[pde_idx] = pde;
 }
 
 GUEST_CODE static noinline void

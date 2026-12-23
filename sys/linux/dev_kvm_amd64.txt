@@ -500,6 +500,19 @@ syzos_api_nested_amd_vmrun_paging32 {
 	flags		flags[nested_amd_npt32_flags, int64]
 }
 
+# Flags for SYZOS_API_NESTED_AMD_NPT32_PATCH_PTE (must match executor/common_kvm_amd64_syzos.h):
+# 1: rewrite parent PDE after patching leaf PTE to exercise kvm_mmu_pte_write() / mmu_page_zap_pte().
+nested_amd_npt32_patch_flags = 1
+
+syzos_api_nested_amd_npt32_patch {
+	vm_id		syzos_api_vm_id
+	gpa		flags[kvm_guest_addrs, int64]
+	set_mask	int64
+	unset_mask	int64
+	flip_mask	int64
+	flags		flags[nested_amd_npt32_patch_flags, int64]
+}
+
 # Byte offsets within the 64-bit SMRAM state-save area at SMBASE + 0xfe00
 # (must match struct kvm_smram_state_64 in arch/x86/kvm/smm.h):
 # 0xd0: efer, 0xd8: svm_guest_flag, 0xe0: svm_guest_vmcb_gpa,
@@ -618,6 +631,7 @@ syzos_api_call$x86 [
 	mem_avx				syzos_api$x86[396, syzos_api_mem_avx]
 	task_switch			syzos_api$x86[397, syzos_api_task_switch]
 	mem_sse				syzos_api$x86[398, syzos_api_mem_sse]
+	nested_amd_npt32_patch_pte	syzos_api$x86[399, syzos_api_nested_amd_npt32_patch]
 ] [varlen]
 
 kvm_text_x86 [
