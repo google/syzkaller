@@ -92,6 +92,7 @@ func (s *JobService) getFindingGroups(ctx context.Context,
 		if test.PatchedBuild != nil {
 			buildPerTest[test.TestName] = &api.Build{
 				Arch:       test.PatchedBuild.Arch,
+				VMType:     test.PatchedBuild.VMType.StringVal,
 				ConfigName: test.PatchedBuild.ConfigName,
 				TreeName:   test.PatchedBuild.TreeName,
 				TreeURL:    test.PatchedBuild.TreeURL,
@@ -106,8 +107,8 @@ func (s *JobService) getFindingGroups(ctx context.Context,
 		if build == nil {
 			continue
 		}
-		key := fmt.Sprintf("%v|%v|%v|%v", build.TreeName, build.ConfigName,
-			build.CommitHash, build.Arch)
+		key := fmt.Sprintf("%v|%v|%v|%v|%v", build.TreeName, build.ConfigName,
+			build.CommitHash, build.Arch, build.VMType)
 		if task, ok := groups[key]; ok {
 			task.FindingIDs = append(task.FindingIDs, f.ID)
 		} else {

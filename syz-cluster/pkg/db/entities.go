@@ -50,6 +50,7 @@ type Build struct {
 	SeriesID   spanner.NullString `spanner:"SeriesID"`
 	JobID      spanner.NullString `spanner:"JobID"`
 	Arch       string             `spanner:"Arch"`
+	VMType     spanner.NullString `spanner:"VMType"`
 	ConfigName string             `spanner:"ConfigName"`
 	ConfigURI  string             `spanner:"ConfigURI"`
 	LogURI     string             `spanner:"LogURI"`
@@ -63,6 +64,10 @@ func (b *Build) SetSeriesID(id string) {
 
 func (b *Build) SetJobID(id string) {
 	b.JobID = spanner.NullString{StringVal: id, Valid: true}
+}
+
+func (b *Build) SetVMType(vmType string) {
+	b.VMType = spanner.NullString{StringVal: vmType, Valid: vmType != ""}
 }
 
 const (
