@@ -24,6 +24,10 @@ const (
 	AccessAdmin
 )
 
+// AI jobs that are not associated with any bug are internal manual jobs, only authorized users can see them.
+// The same applies to the test jobs created for them.
+const buglessAIJobAccess = AccessUser
+
 func verifyAccessLevel(access AccessLevel) {
 	switch access {
 	case AccessPublic, AccessUser, AccessAdmin:
@@ -207,8 +211,12 @@ func checkJobTextAccess(ctx context.Context, r *http.Request, field string, id i
 		}
 		return nil, err
 	}
+	bugKey := keys[0].Parent()
+	if bugKey == nil {
+		return nil, checkAccessLevel(ctx, r, buglessAIJobAccess)
+	}
 	bug := new(Bug)
-	if err := db.Get(ctx, keys[0].Parent(), bug); err != nil {
+	if err := db.Get(ctx, bugKey, bug); err != nil {
 		return nil, fmt.Errorf("failed to get bug: %w", err)
 	}
 	bugLevel := bug.sanitizeAccess(ctx, accessLevel(ctx, r))

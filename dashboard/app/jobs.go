@@ -39,6 +39,7 @@ type testReqArgs struct {
 	link            string
 	patch           []byte
 	reproC          []byte
+	aiJobID         string
 	repo            string
 	branch          string
 	jobCC           []string
@@ -167,6 +168,7 @@ func addTestJob(ctx context.Context, args *testJobArgs) (*Job, *db.Key, error) {
 		Manager:         manager,
 		BugTitle:        args.bug.displayTitle(),
 		CrashID:         args.crashKey.IntID(),
+		AIJobID:         args.aiJobID,
 		KernelRepo:      args.repo,
 		KernelBranch:    args.branch,
 		MergeBaseRepo:   args.mergeBaseRepo,
@@ -918,16 +920,9 @@ func createJobResp(ctx context.Context, job *Job, jobKey *db.Key) (*dashapi.JobP
 	if err != nil {
 		return nil, false, err
 	}
-	bugKey := jobKey.Parent()
-	crashKey := db.NewKey(ctx, "Crash", "", job.CrashID, bugKey)
-	crash := new(Crash)
-	if err := db.Get(ctx, crashKey, crash); err != nil {
-		return nil, false, fmt.Errorf("job %v: failed to get crash: %w", jobID, err)
-	}
-
-	build, err := loadBuild(ctx, job.Namespace, crash.BuildID)
+	crash, build, err := loadJobCrash(ctx, job, jobKey)
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("job %v: %w", jobID, err)
 	}
 
 	configRef := job.KernelConfig
@@ -1009,6 +1004,23 @@ func createJobResp(ctx context.Context, job *Job, jobKey *db.Key) (*dashapi.JobP
 		return nil, false, fmt.Errorf("bad job type %v", job.Type)
 	}
 	return resp, false, nil
+}
+
+// loadJobCrash returns the crash the job was created for and the build it happened on.
+// If the job is not associated with any bug, the crash is empty and the build is the last one of the manager.
+func loadJobCrash(ctx context.Context, job *Job, jobKey *db.Key) (*Crash, *Build, error) {
+	crash := new(Crash)
+	bugKey := jobKey.Parent()
+	if bugKey == nil {
+		build, err := lastManagerBuild(ctx, job.Namespace, job.Manager)
+		return crash, build, err
+	}
+	crashKey := db.NewKey(ctx, "Crash", "", job.CrashID, bugKey)
+	if err := db.Get(ctx, crashKey, crash); err != nil {
+		return nil, nil, fmt.Errorf("failed to get crash: %w", err)
+	}
+	build, err := loadBuild(ctx, job.Namespace, crash.BuildID)
+	return crash, build, err
 }
 
 // It would be easier to just check if the User field is empty, but let's also not
@@ -1238,7 +1250,7 @@ func reportCandidateReproCrash(ctx context.Context, job *Job, jobKey *db.Key, re
 		Suppressed:  req.CrashSuppressed,
 	}
 	// Backwards-compatible fallback for older syz-ci binaries that do not send CrashRecipients.
-	if len(crashReq.Recipients) == 0 && len(crashReq.GuiltyFiles) == 0 {
+	if len(crashReq.Recipients) == 0 && len(crashReq.GuiltyFiles) == 0 && jobKey.Parent() != nil {
 		if bugTitle, _, _ := splitDisplayTitle(job.BugTitle); req.CrashTitle == bugTitle {
 			parent := new(Crash)
 			if err := db.Get(ctx, db.NewKey(ctx, "Crash", "", job.CrashID, jobKey.Parent()), parent); err != nil {
@@ -1671,8 +1683,13 @@ func activeManager(ctx context.Context, manager, ns string) (string, *ConfigMana
 	return manager, nil
 }
 
+// extJobID encodes the job key as "bugID|jobID". If the job has no parent bug, bugID is empty.
 func extJobID(jobKey *db.Key) string {
-	return fmt.Sprintf("%v|%v", jobKey.Parent().StringID(), jobKey.IntID())
+	bugID := ""
+	if bugKey := jobKey.Parent(); bugKey != nil {
+		bugID = bugKey.StringID()
+	}
+	return fmt.Sprintf("%v|%v", bugID, jobKey.IntID())
 }
 
 func jobID2Key(ctx context.Context, id string) (*db.Key, error) {
@@ -1684,7 +1701,10 @@ func jobID2Key(ctx context.Context, id string) (*db.Key, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bad job id %q", id)
 	}
-	bugKey := db.NewKey(ctx, "Bug", keyStr[0], 0, nil)
+	var bugKey *db.Key
+	if keyStr[0] != "" {
+		bugKey = db.NewKey(ctx, "Bug", keyStr[0], 0, nil)
+	}
 	jobKey := db.NewKey(ctx, "Job", "", jobKeyID, bugKey)
 	return jobKey, nil
 }
@@ -1707,12 +1727,16 @@ func makeJobInfo(ctx context.Context, job *Job, jobKey *db.Key, bug *Bug, build 
 	if build != nil {
 		kernelCommit = build.KernelCommit
 	}
+	link := fmt.Sprintf("/ai_job?id=%v", job.AIJobID)
+	if bugKey := jobKey.Parent(); bugKey != nil {
+		link = bugLink(bugKey.StringID())
+	}
 	info := &dashapi.JobInfo{
 		JobKey:           jobKey.Encode(),
 		Type:             dashapi.JobType(job.Type),
 		Flags:            job.Flags,
 		Created:          job.Created,
-		BugLink:          bugLink(jobKey.Parent().StringID()),
+		BugLink:          link,
 		ExternalLink:     job.Link,
 		User:             job.User,
 		Reporting:        job.Reporting,
@@ -2072,6 +2096,7 @@ type testReproCReqArgs struct {
 	user    string
 	manager string
 	reproC  []byte
+	aiJobID string
 }
 
 // handleTestReproCRequest creates a JobTestPatch job to test a C reproducer on a manager.
@@ -2109,8 +2134,51 @@ func handleTestReproCRequest(ctx context.Context, args *testReproCReqArgs) (*Job
 			repo:    build.KernelRepo,
 			branch:  build.KernelCommit,
 			reproC:  args.reproC,
+			aiJobID: args.aiJobID,
 		},
 	})
+}
+
+// addBuglessTestJob creates a JobTestPatch job to test a C reproducer from an AI job without an associated bug.
+// The reproducer is tested on the last build of the manager. If it triggers a crash, the crash is reported
+// as usual, so the bug will be found or created at that point (see reportCandidateReproCrash).
+func addBuglessTestJob(ctx context.Context, aiJob *aidb.Job, user, manager string, reproC []byte) (
+	*Job, *db.Key, error) {
+	if len(reproC) == 0 {
+		return nil, nil, &BadTestRequestError{"C reproducer is empty"}
+	}
+	manager, _ = activeManager(ctx, manager, aiJob.Namespace)
+	build, err := lastManagerBuild(ctx, aiJob.Namespace, manager)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to load build: %w", err)
+	}
+	reproCID, err := putText(ctx, aiJob.Namespace, textReproC, reproC)
+	if err != nil {
+		return nil, nil, err
+	}
+	job := &Job{
+		Type:            JobTestPatch,
+		Created:         timeNow(ctx),
+		User:            user,
+		Namespace:       aiJob.Namespace,
+		Manager:         manager,
+		BugTitle:        "AI job " + aiJob.ID,
+		AIJobID:         aiJob.ID,
+		KernelRepo:      build.KernelRepo,
+		KernelBranch:    build.KernelCommit,
+		KernelConfig:    build.KernelConfig,
+		CandidateReproC: reproCID,
+	}
+	jobKey, err := db.Put(ctx, db.NewIncompleteKey(ctx, "Job", nil), job)
+	if err != nil {
+		if reproCID != 0 {
+			if delErr := db.Delete(ctx, db.NewKey(ctx, textReproC, "", reproCID, nil)); delErr != nil {
+				log.Errorf(ctx, "failed to delete reproC: %v", delErr)
+			}
+		}
+		return nil, nil, fmt.Errorf("failed to put job: %w", err)
+	}
+	return job, jobKey, nil
 }
 
 // extractAIJobReproC extracts raw C reproducer bytes and target manager from an AI job.
@@ -2211,6 +2279,7 @@ func createCReproTestJobs(ctx context.Context, managers map[string]dashapi.Manag
 			bugKey:  bugKey,
 			manager: activeMgr,
 			reproC:  reproC,
+			aiJobID: aiJob.ID,
 		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to create test repro c job for bug %v: %w", bugKey.StringID(), err)
