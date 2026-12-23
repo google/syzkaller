@@ -44,6 +44,9 @@ func (s *BuildService) Upload(ctx context.Context, req *api.UploadBuildReq) (*ap
 	if req.JobID != "" {
 		build.SetJobID(req.JobID)
 	}
+	if req.VMType != "" {
+		build.SetVMType(req.VMType)
+	}
 	if req.BuildSuccess {
 		build.Status = db.BuildSuccess
 	} else {
