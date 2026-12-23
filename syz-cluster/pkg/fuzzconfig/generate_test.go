@@ -14,6 +14,7 @@ import (
 	"github.com/google/syzkaller/pkg/mgrconfig"
 	"github.com/google/syzkaller/prog"
 	"github.com/google/syzkaller/syz-cluster/pkg/api"
+	"github.com/google/syzkaller/vm/gce"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -53,6 +54,40 @@ func TestMultipleFocus(t *testing.T) {
 	runTest(t, &api.FuzzConfig{
 		Focus: []string{api.FocusBPF, api.FocusIoUring},
 	}, filepath.Join("testdata", "mixed", "bpf_io_uring"))
+}
+
+func TestGCEConfigs(t *testing.T) {
+	tests := []struct {
+		name  string
+		focus []string
+	}{
+		{name: "default"},
+		{name: "kvm", focus: []string{api.FocusKVM}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &api.FuzzConfig{
+				VMType:  api.VMTypeGCE,
+				GCSPath: "test-bucket/disks",
+				Focus:   tc.focus,
+			}
+			runTest(t, cfg, filepath.Join("testdata", "gce", tc.name))
+			// Also verify vm/gce strictly accepts the generated VM config (no unknown fields).
+			for _, gen := range []func(*api.FuzzConfig) (*mgrconfig.Config, error){GenerateBase, GeneratePatched} {
+				mgrCfg, err := gen(cfg)
+				require.NoError(t, err)
+				var gceCfg gce.Config
+				require.NoError(t, config.LoadData(mgrCfg.VM, &gceCfg))
+			}
+		})
+	}
+}
+
+func TestUnsupportedVMType(t *testing.T) {
+	_, err := GenerateBase(&api.FuzzConfig{VMType: "unknown"})
+	require.Error(t, err)
+	_, err = GeneratePatched(&api.FuzzConfig{VMType: "unknown"})
+	require.Error(t, err)
 }
 
 func runTest(t *testing.T, cfg *api.FuzzConfig, baseName string) {
