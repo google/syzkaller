@@ -552,11 +552,11 @@ Use of this source code is governed by Apache 2 LICENSE that can be found in the
 		<caption id="jobs"><a class="plain" href="#jobs">{{$.Title}}</a></caption>
 		<thead>
 		<tr>
-			{{if not $.PerBug}}<th>Bug</th>{{end}}
+			{{if not (or $.PerBug $.PerAIJob)}}<th>Bug</th>{{end}}
 			<th>Created</th>
 			<th>Duration</th>
 			<th>User</th>
-			<th>Patch</th>
+			{{if not $.PerAIJob}}<th>Patch</th>{{end}}
 			<th>Repo</th>
 			{{if not $.PerBug}}<th>Manager</th>{{end}}
 			<th>Result</th>
@@ -565,7 +565,7 @@ Use of this source code is governed by Apache 2 LICENSE that can be found in the
 		<tbody>
 		{{range $job := $.Jobs}}
 			<tr>
-				{{if not $.PerBug}}<td class="title"><a href="{{$job.BugLink}}">{{$job.BugTitle}}</a></td>{{end}}
+				{{if not (or $.PerBug $.PerAIJob)}}<td class="title"><a href="{{$job.BugLink}}">{{$job.BugTitle}}</a></td>{{end}}
 				<td class="time">{{link $job.ExternalLink (formatTime $job.Created)}}</td>
 				<td class="time" title="started: {{formatTime $job.Started}}&#013;finished: {{formatTime $job.Finished}}">
 					{{formatDuration $job.Duration}}{{if gt $job.Attempts 1}} ({{$job.Attempts}}){{end}}
@@ -574,6 +574,7 @@ Use of this source code is governed by Apache 2 LICENSE that can be found in the
 					{{if eq $job.Type 0}}
 						{{if $job.User}}{{$job.User}}
 						{{- else if $job.TreeOrigin}}tree origin
+						{{- else if $job.CandidateRepro}}repro test
 						{{- else}}retest repro{{end}}
 					{{else if eq $job.Type 1}}
 						bisect
@@ -581,7 +582,7 @@ Use of this source code is governed by Apache 2 LICENSE that can be found in the
 						{{if $job.FixCandidate}}fix candidate{{else}}bisect fix{{end}}
 					{{end}}
 				</td>
-				<td>{{optlink $job.PatchLink "patch"}}</td>
+				{{if not $.PerAIJob}}<td>{{optlink $job.PatchLink "patch"}}</td>{{end}}
 				<td class="kernel" title="{{$job.KernelAlias}}">{{link $job.KernelCommitLink $job.KernelAlias}}</td>
 				{{if not $.PerBug}}<td title="{{$job.Namespace}}/{{$job.Reporting}}">{{$job.Manager}}</td>{{end}}
 				<td class="result">

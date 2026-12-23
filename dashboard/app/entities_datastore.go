@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -994,13 +995,15 @@ func loadBuild(ctx context.Context, ns, id string) (*Build, error) {
 	return build, nil
 }
 
+var errNoManagerBuilds = errors.New("no builds")
+
 func lastManagerBuild(ctx context.Context, ns, manager string) (*Build, error) {
 	mgr, err := loadManager(ctx, ns, manager)
 	if err != nil {
 		return nil, err
 	}
 	if mgr.CurrentBuild == "" {
-		return nil, fmt.Errorf("failed to fetch manager build: no builds")
+		return nil, fmt.Errorf("failed to fetch manager build: %w", errNoManagerBuilds)
 	}
 	return loadBuild(ctx, ns, mgr.CurrentBuild)
 }

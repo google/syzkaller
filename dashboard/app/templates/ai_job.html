@@ -91,11 +91,24 @@ Detailed info on a single AI job execution.
 			<form method="POST">
 				{{template "csrf_field" .Header.CSRFToken}}
 				<input type="hidden" name="action" value="test_repro_c">
-				<button type="submit">Test C Reproducer</button>
+				<label for="test-manager-select">Manager:</label>
+				<select name="manager" id="test-manager-select"{{if not .DefaultManager}} required{{end}}>
+					{{if .DefaultManager}}
+						<option value="">Default ({{.DefaultManager}})</option>
+					{{else}}
+						<option value="" disabled selected>Select manager...</option>
+					{{end}}
+					{{range $m := .Managers}}
+						<option value="{{$m}}">{{$m}}</option>
+					{{end}}
+				</select>
+				<button type="submit">Test on Manager</button>
 			</form>
 			<br>
 		{{end}}
 	{{end}}
+
+	{{template "job_list" .TestJobs}}
 
 	{{if .Reportings}}
 	<table class="list_table">

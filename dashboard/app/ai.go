@@ -210,6 +210,9 @@ type uiAIJobPage struct {
 	CanSetCorrectness  bool
 	Reportings         []*uiJobReporting
 	CanRestart         bool
+	TestJobs           *uiJobList
+	Managers           []string
+	DefaultManager     string
 }
 
 func (p *uiAIJobPage) GetJobs() []*uiAIJob {
@@ -221,7 +224,8 @@ func (p *uiAIJobPage) IsAdmin() bool {
 }
 
 func (p *uiAIJobPage) ShowTestOnManager() bool {
-	return p.Header.AIActions
+	// The page has a separate form that also lets one select the manager.
+	return false
 }
 
 type uiAIJobDetails struct {
@@ -546,7 +550,7 @@ func handleAIJobPagePost(ctx context.Context, job *aidb.Job, r *http.Request, hd
 		if job.Workflow != string(ai.WorkflowReproC) {
 			return "", fmt.Errorf("%w: only C reproducer jobs can be tested", ErrClientBadRequest)
 		}
-		return handleAITestReproCJob(ctx, job, r)
+		return handleAITestReproCJob(ctx, job, user.Email, r)
 
 	default:
 		return "", fmt.Errorf("%w: unknown action %q", ErrClientBadRequest, action)
@@ -789,6 +793,9 @@ func handleAIJobPage(ctx context.Context, w http.ResponseWriter, r *http.Request
 	if !hdr.Admin {
 		sanitizeAIJobPage(uiJobs, uiHistory, uiTrajectory)
 	}
+	if handled, err := handleAIJobPageJSON(ctx, w, r, job, uiJob, uiTrajectory, uiArgs); handled {
+		return err
+	}
 
 	trajectoryHTML, err := aflowhtml.RenderTrajectory(uiTrajectory)
 	if err != nil {
@@ -796,6 +803,23 @@ func handleAIJobPage(ctx context.Context, w http.ResponseWriter, r *http.Request
 	}
 
 	canPushToReporting, canSetCorrectness, canRestart := determineJobActions(ctx, job, hdr, uiReportings)
+
+	var testJobs *uiJobList
+	var managers []string
+	var defaultManager string
+	if job.Workflow == string(ai.WorkflowReproC) {
+		jobs, err := loadReproCTests(ctx, job.ID)
+		if err != nil {
+			return err
+		}
+		testJobs = &uiJobList{Title: "C reproducer tests:", PerAIJob: true, Jobs: jobs}
+		if hdr.AIActions && uiJob.CanTestOnManager {
+			managers, defaultManager, err = loadReproCTestManagers(ctx, job)
+			if err != nil {
+				return err
+			}
+		}
+	}
 
 	page := &uiAIJobPage{
 		Header:             hdr,
@@ -811,9 +835,9 @@ func handleAIJobPage(ctx context.Context, w http.ResponseWriter, r *http.Request
 		CanSetCorrectness:  canSetCorrectness,
 		Reportings:         uiReportings,
 		CanRestart:         canRestart,
-	}
-	if handled, err := handleAIJobPageJSON(ctx, w, r, job, uiJob, uiTrajectory, uiArgs); handled {
-		return err
+		TestJobs:           testJobs,
+		Managers:           managers,
+		DefaultManager:     defaultManager,
 	}
 	return serveTemplate(w, "ai_job.html", page)
 }
@@ -3125,39 +3149,66 @@ func extractExecutedModels(trajectory []*aidb.TrajectorySpan) []string {
 }
 
 // handleAITestReproCJob launches a C reproducer test job for a given AI job.
-func handleAITestReproCJob(ctx context.Context, aiJob *aidb.Job, r *http.Request) (string, error) {
-	user := currentUser(ctx)
-	if user == nil {
-		return "", ErrAccess
-	}
-	if !aiJob.BugID.Valid || aiJob.BugID.StringVal == "" {
-		return "", fmt.Errorf("%w: AI job has no associated Bug ID", ErrClientBadRequest)
-	}
-	bugKey := db.NewKey(ctx, "Bug", aiJob.BugID.StringVal, 0, nil)
-	bug := new(Bug)
-	if err := db.Get(ctx, bugKey, bug); err != nil {
-		return "", fmt.Errorf("failed to get bug %v: %w", aiJob.BugID.StringVal, err)
-	}
-	if err := checkAccessLevel(ctx, r, bug.sanitizeAccess(ctx, accessLevel(ctx, r))); err != nil {
+// It returns the link to the page where the test job will be displayed.
+func handleAITestReproCJob(ctx context.Context, aiJob *aidb.Job, userEmail string, r *http.Request) (string, error) {
+	bug, err := loadAIJobBug(ctx, aiJob)
+	if err != nil {
 		return "", err
 	}
 	reproC, manager := extractAIJobReproC(aiJob, bug)
 	if len(reproC) == 0 {
 		return "", fmt.Errorf("%w: C reproducer is empty", ErrClientBadRequest)
 	}
-	if manager == "" {
-		return "", fmt.Errorf("%w: could not determine target manager for bug", ErrClientBadRequest)
+	if selected := r.PostFormValue("manager"); selected != "" {
+		manager = selected
 	}
-	_, _, err := handleTestReproCRequest(ctx, &testReproCReqArgs{
-		bug:     bug,
-		bugKey:  bugKey,
-		user:    user.Email,
-		manager: manager,
-		reproC:  reproC,
-		aiJobID: aiJob.ID,
-	})
+	if manager == "" {
+		return "", fmt.Errorf("%w: target manager is not specified", ErrClientBadRequest)
+	}
+	_, _, err = testAIJobReproC(ctx, aiJob, bug, userEmail, manager, reproC)
 	if err != nil {
+		if _, ok := errors.AsType[*BadTestRequestError](err); ok || errors.Is(err, errNoManagerBuilds) {
+			return "", fmt.Errorf("%w: %w", ErrClientBadRequest, err)
+		}
 		return "", err
 	}
+	if bug == nil {
+		return fmt.Sprintf("/ai_job?id=%v", aiJob.ID), nil
+	}
 	return bugLink(bug.keyHash(ctx)), nil
+}
+
+// loadReproCTestManagers returns the sorted list of active managers in the AI job's namespace
+// and the default manager for testing the reproducer (or empty if none can be inferred).
+func loadReproCTestManagers(ctx context.Context, job *aidb.Job) ([]string, string, error) {
+	managers, err := CachedManagerList(ctx, job.Namespace)
+	if err != nil {
+		return nil, "", err
+	}
+	slices.Sort(managers)
+	bug, err := loadAIJobBug(ctx, job)
+	if err != nil {
+		return nil, "", err
+	}
+	_, defaultManager := extractAIJobReproC(job, bug)
+	if defaultManager != "" {
+		defaultManager, _ = activeManager(ctx, defaultManager, job.Namespace)
+	}
+	return managers, defaultManager, nil
+}
+
+// loadReproCTests returns the test jobs created for the C reproducer generated by the AI job.
+func loadReproCTests(ctx context.Context, aiJobID string) ([]*uiJob, error) {
+	var jobs []*Job
+	keys, err := db.NewQuery("Job").
+		Filter("AIJobID=", aiJobID).
+		GetAll(ctx, &jobs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query jobs: %w", err)
+	}
+	uiJobs := getUIJobs(ctx, keys, jobs)
+	slices.SortFunc(uiJobs, func(a, b *uiJob) int {
+		return b.Created.Compare(a.Created)
+	})
+	return uiJobs, nil
 }
