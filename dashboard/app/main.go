@@ -400,9 +400,10 @@ type uiBugGroup struct {
 }
 
 type uiJobList struct {
-	Title  string
-	PerBug bool
-	Jobs   []*uiJob
+	Title    string
+	PerBug   bool
+	PerAIJob bool
+	Jobs     []*uiJob
 }
 
 type uiCommit struct {
@@ -491,6 +492,7 @@ type uiJob struct {
 	InvalidateJobKey string `json:"-"`
 	CSRFToken        string `json:"-"`
 	FixCandidate     bool
+	CandidateRepro   bool
 	// AIBisection is set if this is not a syz-ci job, but a result of an AI bisection job.
 	AIBisection bool
 	// StillPresent is set if AI fix bisection determined that the bug is not fixed yet.
@@ -2702,8 +2704,9 @@ func loadTestPatchJobs(ctx context.Context, bug *Bug) ([]*uiJob, error) {
 
 func makeUIJob(ctx context.Context, job *Job, jobKey *db.Key, bug *Bug, crash *Crash, build *Build) *uiJob {
 	ui := &uiJob{
-		JobInfo:      makeJobInfo(ctx, job, jobKey, bug, build, crash),
-		FixCandidate: job.IsCrossTree(),
+		JobInfo:        makeJobInfo(ctx, job, jobKey, bug, build, crash),
+		FixCandidate:   job.IsCrossTree(),
+		CandidateRepro: job.CandidateReproC != 0,
 	}
 	if crash != nil {
 		ui.Crash = makeUICrash(ctx, crash, build)

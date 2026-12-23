@@ -1590,6 +1590,11 @@ func (ctx *Ctx) setupAITestReproC(t *testing.T, maintainers ...string) (string, 
 	require.Equal(t, dashapi.JobTestPatch, pollResp.Type)
 	require.Equal(t, build.KernelCommit, pollResp.KernelBranch)
 	require.Equal(t, "int main() { return 0; }", string(pollResp.ReproC))
+
+	// The test must also be displayed on the AI job page.
+	page, err := ctx.AuthGET(AccessUser, "/ai_job?id="+aiJobResp.ID)
+	require.NoError(t, err)
+	require.Contains(t, string(page), "C reproducer tests:")
 	return extID, bug, pollResp
 }
 
@@ -1856,6 +1861,50 @@ func (ctx *Ctx) createManualReproCJob(t *testing.T, params url.Values) string {
 		Results: map[string]any{"ReproC": "int main() { return 0; }"},
 	}))
 	return resp.ID
+}
+
+func TestAITestBuglessReproC(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	build := testBuild(1)
+	c.aiClient.UploadBuild(build)
+	otherBuild := testBuild(2)
+	c.aiClient.UploadBuild(otherBuild)
+
+	jobURL := "/ai_job?id=" + c.createManualReproCJob(t, url.Values{"KernelConfigManager": {build.Manager}})
+	page, err := c.AuthGET(AccessUser, jobURL)
+	require.NoError(t, err)
+	assert.Contains(t, string(page), fmt.Sprintf("Default (%v)", build.Manager))
+	for _, test := range []struct{ selected, want string }{
+		{"", build.Manager},
+		{otherBuild.Manager, otherBuild.Manager},
+	} {
+		_, err := c.AuthPOSTForm(AccessUser, jobURL, url.Values{"action": {"test_repro_c"}, "manager": {test.selected}})
+		var httpErr *HTTPError
+		require.ErrorAs(t, err, &httpErr)
+		require.Equal(t, http.StatusFound, httpErr.Code)
+		require.Equal(t, jobURL, httpErr.Headers.Get("Location"))
+
+		pollResp := c.globalClient.pollSpecificJobs(test.want, dashapi.ManagerJobs{TestPatches: true})
+		require.NotEmpty(t, pollResp.ID)
+		page, err := c.AuthGET(AccessUser, jobURL)
+		require.NoError(t, err)
+		assert.Contains(t, string(page), fmt.Sprintf(`title="ains/">%v</td>`, test.want))
+	}
+
+	// Selecting an unknown manager must return 400.
+	_, err = c.AuthPOSTForm(AccessUser, jobURL, url.Values{"action": {"test_repro_c"}, "manager": {"unknown-manager"}})
+	expectFailureStatus(t, err, http.StatusBadRequest)
+
+	// If the job was created with a custom config, there's no default manager.
+	jobURL = "/ai_job?id=" + c.createManualReproCJob(t, url.Values{"KernelConfig": {"custom config"}})
+	page, err = c.AuthGET(AccessUser, jobURL)
+	require.NoError(t, err)
+	assert.NotContains(t, string(page), "C reproducer tests:")
+	assert.Contains(t, string(page), "Select manager...")
+	_, err = c.AuthPOSTForm(AccessUser, jobURL, url.Values{"action": {"test_repro_c"}})
+	expectFailureStatus(t, err, http.StatusBadRequest)
 }
 
 func TestAITestReproCErrors(t *testing.T) {
