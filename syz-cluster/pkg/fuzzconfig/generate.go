@@ -18,16 +18,47 @@ import (
 //go:embed base.cfg
 var baseConfigJSON []byte
 
+//go:embed qemu.cfg
+var qemuConfigJSON []byte
+
+//go:embed gce.cfg
+var gceConfigJSON []byte
+
 //go:embed patched.cfg
 var patchedConfigJSON []byte
 
-// GenerateBase produces a syz-manager config for the base kernel.
-// The caller must still invoke mgrconfig.Complete.
-func GenerateBase(cfg *api.FuzzConfig) (*mgrconfig.Config, error) {
-	var baseRaw json.RawMessage
-	err := config.LoadData(baseConfigJSON, &baseRaw)
-	if err != nil {
+func loadBaseConfig(vmType string) ([]byte, error) {
+	vmType = api.DefaultVMType(vmType)
+	var vmJSON []byte
+	switch vmType {
+	case api.VMTypeQEMU:
+		vmJSON = qemuConfigJSON
+	case api.VMTypeGCE:
+		vmJSON = gceConfigJSON
+	default:
+		return nil, fmt.Errorf("unsupported VM type: %q", vmType)
+	}
+	var baseRaw, vmRaw json.RawMessage
+	if err := config.LoadData(baseConfigJSON, &baseRaw); err != nil {
 		return nil, fmt.Errorf("failed to read the base config: %w", err)
+	}
+	if err := config.LoadData(vmJSON, &vmRaw); err != nil {
+		return nil, fmt.Errorf("failed to read the %s config: %w", vmType, err)
+	}
+	merged, err := config.MergeJSONs(baseRaw, vmRaw)
+	if err != nil {
+		return nil, fmt.Errorf("failed to merge base and %s configs: %w", vmType, err)
+	}
+	return merged, nil
+}
+
+// GenerateBase produces a syz-manager config for the base kernel.
+// The caller must still invoke mgrconfig.Complete (and for GCE, set a unique Name and vm.gcs_path
+// from deployment settings).
+func GenerateBase(cfg *api.FuzzConfig) (*mgrconfig.Config, error) {
+	baseRaw, err := loadBaseConfig(cfg.VMType)
+	if err != nil {
+		return nil, err
 	}
 	base, err := mgrconfig.LoadPartialData(baseRaw)
 	if err != nil {
@@ -40,14 +71,15 @@ func GenerateBase(cfg *api.FuzzConfig) (*mgrconfig.Config, error) {
 	return base, nil
 }
 
-// GeneratePatched produces a syz-manager config for the base kernel.
-// The caller must still invoke mgrconfig.Complete.
+// GeneratePatched produces a syz-manager config for the patched kernel.
+// The caller must still invoke mgrconfig.Complete (and for GCE, set a unique Name and vm.gcs_path
+// from deployment settings).
 func GeneratePatched(cfg *api.FuzzConfig) (*mgrconfig.Config, error) {
-	var baseRaw, deltaRaw json.RawMessage
-	err := config.LoadData(baseConfigJSON, &baseRaw)
+	baseRaw, err := loadBaseConfig(cfg.VMType)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the base config: %w", err)
+		return nil, err
 	}
+	var deltaRaw json.RawMessage
 	err = config.LoadData(patchedConfigJSON, &deltaRaw)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the patched config: %w", err)
@@ -59,6 +91,13 @@ func GeneratePatched(cfg *api.FuzzConfig) (*mgrconfig.Config, error) {
 	patched, err := mgrconfig.LoadPartialData(patchedRaw)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load the config: %w", err)
+	}
+	if patched.Type == api.VMTypeQEMU {
+		patched.Name = "patched"
+		patched.VM, err = config.MergeJSONs(patched.VM, []byte(`{"kernel": "/patched/kernel"}`))
+		if err != nil {
+			return nil, fmt.Errorf("failed to set patched kernel path: %w", err)
+		}
 	}
 	err = applyFuzzConfig(patched, cfg)
 	if err != nil {
@@ -131,8 +170,13 @@ var setFocus = map[string]func(*mgrconfig.Config) error{
 			"write$eventfd",
 		)
 		var err error
-		mgrCfg.VM, err = config.MergeJSONs(mgrCfg.VM, []byte(
-			`{"qemu_args": "-machine q35,nvdimm=on,accel=kvm,kernel-irqchip=split -cpu max,migratable=off -enable-kvm -smp 2,sockets=2,cores=1"}`))
+		if mgrCfg.Type == api.VMTypeGCE {
+			mgrCfg.VM, err = config.MergeJSONs(mgrCfg.VM, []byte(
+				`{"machine_type": "n2-standard-2", "nested_virtualization": true}`))
+		} else {
+			mgrCfg.VM, err = config.MergeJSONs(mgrCfg.VM, []byte(
+				`{"qemu_args": "-machine q35,nvdimm=on,accel=kvm,kernel-irqchip=split -cpu max,migratable=off -enable-kvm -smp 2,sockets=2,cores=1"}`))
+		}
 		return err
 	},
 	api.FocusNet: func(mgrCfg *mgrconfig.Config) error {
