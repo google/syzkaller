@@ -207,6 +207,13 @@ func checkJobTextAccess(ctx context.Context, r *http.Request, field string, id i
 		}
 		return nil, err
 	}
+	if keys[0].Parent() == nil {
+		job := new(Job)
+		if err := db.Get(ctx, keys[0], job); err != nil {
+			return nil, fmt.Errorf("failed to get job: %w", err)
+		}
+		return nil, checkAccessLevel(ctx, r, cReproAccessLevel(getNsConfig(ctx, job.Namespace)))
+	}
 	bug := new(Bug)
 	if err := db.Get(ctx, keys[0].Parent(), bug); err != nil {
 		return nil, fmt.Errorf("failed to get bug: %w", err)

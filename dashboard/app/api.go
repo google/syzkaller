@@ -505,6 +505,7 @@ func apiJobPoll(ctx context.Context, req *dashapi.JobPollReq) (any, error) {
 	if len(req.Managers) == 0 {
 		return nil, fmt.Errorf("no managers")
 	}
+	recordTestPatchesPoll(ctx, req.Managers)
 	return pollPendingJobs(ctx, req.Managers)
 }
 

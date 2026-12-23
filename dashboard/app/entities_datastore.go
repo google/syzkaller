@@ -30,15 +30,16 @@ const (
 )
 
 type Manager struct {
-	Namespace         string
-	Name              string
-	Link              string
-	CurrentBuild      string
-	FailedBuildBug    string
-	FailedSyzBuildBug string
-	LastAlive         time.Time
-	CurrentUpTime     time.Duration
-	LastGeneratedJob  time.Time
+	Namespace           string
+	Name                string
+	Link                string
+	CurrentBuild        string
+	FailedBuildBug      string
+	FailedSyzBuildBug   string
+	LastAlive           time.Time
+	CurrentUpTime       time.Duration
+	LastGeneratedJob    time.Time
+	LastTestPatchesPoll time.Time `datastore:",noindex"`
 }
 
 // ManagerStats holds per-day manager runtime stats.
@@ -758,6 +759,7 @@ type Job struct {
 	Flags       dashapi.JobDoneFlags
 
 	Reported         bool   // have we reported result back to user?
+	Standalone       bool   `datastore:",omitempty"` // standalone C reproducer job without a parent Bug
 	InvalidatedBy    string // user who marked this bug as invalid, empty by default
 	BackportedCommit Commit
 }
