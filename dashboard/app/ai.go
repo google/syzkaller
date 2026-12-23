@@ -1016,8 +1016,7 @@ func filterJobsAccess(ctx context.Context, r *http.Request, jobs []*aidb.Job) ([
 	const maxBugs = 1000
 	for _, job := range jobs {
 		if !job.BugID.Valid {
-			// Jobs not associated with bugs are internal manual jobs. Only authorized users can see them.
-			bugAccess[job.BugID.StringVal] = AccessUser
+			bugAccess[job.BugID.StringVal] = buglessAIJobAccess
 		} else if len(bugKeyIDs) < maxBugs {
 			bugKeyIDs[job.BugID.StringVal] = true
 		} else {
@@ -3155,6 +3154,7 @@ func handleAITestReproCJob(ctx context.Context, aiJob *aidb.Job, r *http.Request
 		user:    user.Email,
 		manager: manager,
 		reproC:  reproC,
+		aiJobID: aiJob.ID,
 	})
 	if err != nil {
 		return "", err

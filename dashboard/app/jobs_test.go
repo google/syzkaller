@@ -7,11 +7,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/syzkaller/dashboard/app/aidb"
 	"github.com/google/syzkaller/dashboard/dashapi"
 	"github.com/google/syzkaller/pkg/email"
 	"github.com/stretchr/testify/assert"
@@ -1503,6 +1505,112 @@ func TestReproCJobError(t *testing.T) {
 	c.expectNoEmail()
 	bug, _, _ = c.loadBug(extBugID)
 	c.expectEQ(bug.HasCRepro, false)
+}
+
+func TestBuglessReproCJob(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	build := testBuild(1)
+	c.publicClient.UploadBuild(build)
+
+	aiJob := &aidb.Job{ID: "some-ai-job", Namespace: "access-public-email"}
+	reproC := []byte("void main() { *(int*)0 = 0; }")
+	_, _, err := addBuglessTestJob(c.ctx, aiJob, "test@user.com", build.Manager, reproC)
+	require.NoError(t, err)
+
+	pollResp := c.globalClient.pollSpecificJobs(build.Manager, dashapi.ManagerJobs{TestPatches: true})
+	require.NotEmpty(t, pollResp.ID)
+	assert.Equal(t, dashapi.JobTestPatch, pollResp.Type)
+	assert.Equal(t, build.Manager, pollResp.Manager)
+	assert.Equal(t, build.KernelRepo, pollResp.KernelRepo)
+	assert.Equal(t, build.KernelCommit, pollResp.KernelBranch)
+	assert.Equal(t, build.KernelConfig, pollResp.KernelConfig)
+	assert.Equal(t, build.SyzkallerCommit, pollResp.SyzkallerCommit)
+	assert.Equal(t, reproC, pollResp.ReproC)
+	assert.Empty(t, pollResp.ReproSyz)
+	assert.Empty(t, pollResp.ReproOpts)
+
+	// If syz-ci is restarted, the job must be given out again.
+	require.NoError(t, c.globalClient.JobReset(&dashapi.JobResetReq{Managers: []string{build.Manager}}))
+	pollResp2 := c.globalClient.pollSpecificJobs(build.Manager, dashapi.ManagerJobs{TestPatches: true})
+	require.Equal(t, pollResp.ID, pollResp2.ID)
+
+	const crashTitle = "KASAN: use-after-free in foo"
+	require.NoError(t, c.globalClient.JobDone(&dashapi.JobDoneReq{
+		ID:          pollResp.ID,
+		Build:       *testBuild(2),
+		Log:         []byte("job log"),
+		CrashTitle:  crashTitle,
+		CrashLog:    []byte("crash log"),
+		CrashReport: []byte("crash report"),
+	}))
+	pollResp = c.globalClient.pollSpecificJobs(build.Manager, dashapi.ManagerJobs{TestPatches: true})
+	require.Empty(t, pollResp.ID)
+
+	// The crash must be reported as a new bug.
+	bug, _, _ := c.loadBug(c.publicClient.pollEmailExtID())
+	assert.Equal(t, crashTitle, bug.Title)
+	assert.True(t, bug.HasCRepro)
+
+	// The job must link to the AI job.
+	page, err := c.AuthGET(AccessAdmin, "/admin")
+	require.NoError(t, err)
+	assert.Contains(t, string(page), "/ai_job?id="+aiJob.ID)
+
+	// Public users have no access to the AI jobs without a bug, so the job texts must not be visible to them either.
+	job, _ := c.loadSingleJob()
+	require.Equal(t, crashTitle, job.CrashTitle)
+	for _, tc := range []struct {
+		link string
+		want string
+	}{
+		{textLink(textReproC, job.CandidateReproC), string(reproC)},
+		{textLink(textLog, job.Log), "job log"},
+		{textLink(textCrashLog, job.CrashLog), "crash log"},
+		{textLink(textCrashReport, job.CrashReport), "crash report"},
+	} {
+		body, err := c.AuthGET(AccessUser, tc.link)
+		assert.NoError(t, err, tc.link)
+		assert.Equal(t, tc.want, string(body), tc.link)
+		_, err = c.AuthGET(AccessPublic, tc.link)
+		expectFailureStatus(t, err, http.StatusTemporaryRedirect)
+	}
+}
+
+func TestBuglessReproCJobNoReport(t *testing.T) {
+	c := NewCtx(t)
+	defer c.Close()
+
+	build := testBuild(1)
+	c.client.UploadBuild(build)
+
+	aiJob := &aidb.Job{ID: "some-ai-job", Namespace: "test1"}
+	reproC := []byte("int main() {}")
+	_, _, err := addBuglessTestJob(c.ctx, aiJob, "", build.Manager, nil)
+	require.ErrorContains(t, err, "empty")
+	_, _, err = addBuglessTestJob(c.ctx, aiJob, "", "unknown-manager", reproC)
+	require.ErrorContains(t, err, "no builds")
+
+	for _, req := range []*dashapi.JobDoneReq{
+		// The reproducer did not trigger any crash.
+		{Build: *testBuild(2)},
+		// The testing itself failed.
+		{
+			Build:       *testBuild(3),
+			CrashTitle:  "some crash",
+			CrashReport: []byte("some report"),
+			Error:       []byte("infrastructure error"),
+		},
+	} {
+		_, _, err = addBuglessTestJob(c.ctx, aiJob, "", build.Manager, reproC)
+		require.NoError(t, err)
+		pollResp := c.globalClient.pollSpecificJobs(build.Manager, dashapi.ManagerJobs{TestPatches: true})
+		require.NotEmpty(t, pollResp.ID)
+		req.ID = pollResp.ID
+		require.NoError(t, c.globalClient.JobDone(req))
+		c.globalClient.pollBugs(0)
+	}
 }
 
 // Test that patch testing can be disabled with a message for a specific reporting stage.

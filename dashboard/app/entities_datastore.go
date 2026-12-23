@@ -712,7 +712,8 @@ type SubsystemReportStage struct {
 //   - reproduce crash
 //   - test that crash still happens on HEAD
 //
-// Job has Bug as parent entity.
+// Job has Bug as parent entity, except for the tests of C reproducers from the AI jobs that are
+// not associated with any bug. Such jobs have neither a parent nor CrashID.
 type Job struct {
 	Type      JobType
 	Created   time.Time
@@ -725,6 +726,7 @@ type Job struct {
 	Manager   string
 	BugTitle  string
 	CrashID   int64
+	AIJobID   string // AI job (see aidb.Job) that generated CandidateReproC
 
 	// Provided by user:
 	KernelRepo      string
