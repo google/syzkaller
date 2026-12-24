@@ -1,0 +1,55 @@
+# Copyright 2026 syzkaller project authors. All rights reserved.
+# Use of this source code is governed by Apache 2 LICENSE that can be found in the LICENSE file.
+
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: delete-stale-images-cron
+spec:
+  schedule: "0 0 * * *"
+  concurrencyPolicy: "Forbid"
+  startingDeadlineSeconds: 1800
+  workflowSpec:
+    entrypoint: delete-stale-images
+    serviceAccountName: delete-stale-images-ksa
+    podMetadata:
+      labels:
+        tier: workflow
+    podGC:
+      strategy: OnPodCompletion
+      deleteDelayDuration: 12h
+    ttlStrategy:
+      secondsAfterCompletion: 86400
+    templates:
+      - name: delete-stale-images
+        container:
+          image: gcr.io/google.com/cloudsdktool/google-cloud-cli:slim
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+          command: ["/bin/bash", "-euo", "pipefail", "-c"]
+          args:
+            - |
+              # Matches pkg/gce.StaleImageAge (12h), LabelAutoDelete, and LabelLastActive.
+              export LC_ALL=C
+              cutoff=$(date -u -d '12 hours ago' '+%Y%m%d-%H%M%S')
+              images=$(gcloud compute images list \
+                --no-standard-images \
+                --filter="labels.syz-auto-delete=true" \
+                --format="value[separator=' '](name,labels.syz-last-active)" |
+                while read -r name last_active; do
+                  if [[ "${name}" == syz-cluster-* && "${last_active}" =~ ^[0-9]{8}-[0-9]{6}$ && "${last_active}" < "${cutoff}" ]]; then
+                    echo "${name}"
+                  fi
+                done)
+              if [[ -n "${images}" ]]; then
+                echo "Deleting stale images (cutoff ${cutoff}):"
+                echo "${images}"
+                xargs -r gcloud compute images delete --quiet <<< "${images}"
+              else
+                echo "No stale images found (cutoff ${cutoff})."
+              fi
