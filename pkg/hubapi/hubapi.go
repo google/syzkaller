@@ -82,31 +82,45 @@ func WithHTTPClient(httpClient *http.Client) ClientOption {
 	}
 }
 
+// ValidateAddr verifies that addr is a valid http:// or https:// syz-hub base URL.
+func ValidateAddr(addr string) error {
+	_, err := parseAddr(addr)
+	return err
+}
+
+func parseAddr(addr string) (string, error) {
+	u, err := url.Parse(addr)
+	if err != nil {
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			return "", fmt.Errorf("invalid hub address: %w", urlErr.Err)
+		}
+		return "", fmt.Errorf("invalid hub address: %w", err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "", fmt.Errorf("invalid hub address: must be an http:// or https:// URL with a non-empty host")
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("invalid hub address: credentials are not allowed in URL")
+	}
+	if u.RawQuery != "" || u.ForceQuery || strings.Contains(addr, "#") {
+		return "", fmt.Errorf("invalid hub address: query and fragment are not allowed")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
 // NewClient constructs a syz-hub HTTP client for the given base URL and credentials.
 // An empty key selects ambient GCE OAuth bearer token authentication via pkg/auth.
 func NewClient(client, addr, key string, opts ...ClientOption) (*Client, error) {
 	if client == "" {
 		return nil, fmt.Errorf("hub client name is empty")
 	}
-	u, err := url.Parse(addr)
+	baseAddr, err := parseAddr(addr)
 	if err != nil {
-		if urlErr, ok := errors.AsType[*url.Error](err); ok {
-			return nil, fmt.Errorf("invalid hub address: %w", urlErr.Err)
-		}
-		return nil, fmt.Errorf("invalid hub address: %w", err)
-	}
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return nil, fmt.Errorf("invalid hub address: must be an http:// or https:// URL with a non-empty host")
-	}
-	if u.User != nil {
-		return nil, fmt.Errorf("invalid hub address: credentials are not allowed in URL")
-	}
-	if u.RawQuery != "" || u.ForceQuery || strings.Contains(addr, "#") {
-		return nil, fmt.Errorf("invalid hub address: query and fragment are not allowed")
+		return nil, err
 	}
 	c := &Client{
 		client: client,
-		addr:   strings.TrimRight(u.String(), "/"),
+		addr:   baseAddr,
 		key:    key,
 	}
 	for _, opt := range opts {
