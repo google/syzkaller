@@ -6,17 +6,20 @@
 package build
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/syzkaller/pkg/debugtracer"
@@ -359,6 +362,55 @@ func ElfSymbolHashes(bin string) (SectionHashes, error) {
 	return result, nil
 }
 
+const (
+	maxELFSectionSize = 1 << 30 // 1 GiB per section
+	maxELFTotalSize   = 2 << 30 // 2 GiB total across hashed sections
+)
+
+func tracerSavesFiles(tracer debugtracer.DebugTracer) bool {
+	switch t := tracer.(type) {
+	case nil, *debugtracer.NullTracer, *debugtracer.TestTracer:
+		return false
+	case *debugtracer.GenericTracer:
+		return t.OutDir != ""
+	default:
+		return true
+	}
+}
+
+func hashELFSection(sec *elf.Section, limit int64, saveData bool) ([]byte, []byte, int64, error) {
+	if sec.Flags&elf.SHF_COMPRESSED != 0 || strings.HasPrefix(sec.Name, ".zdebug") {
+		return nil, nil, 0, fmt.Errorf("compressed section is not supported")
+	}
+	if sec.Size > uint64(limit) {
+		return nil, nil, 0, fmt.Errorf("size %d exceeds limit %d", sec.Size, limit)
+	}
+	// LimitReader guards against sections whose payload exceeds the declared header size.
+	r := io.LimitReader(sec.Open(), limit+1)
+	hasher := sha256.New()
+	if !saveData {
+		n, err := io.Copy(hasher, r)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		if n > limit {
+			return nil, nil, 0, fmt.Errorf("exceeds limit %d", limit)
+		}
+		return hasher.Sum(nil), nil, n, nil
+	}
+	initCap := min(sec.Size+bytes.MinRead, uint64(limit)+1)
+	buf := bytes.NewBuffer(make([]byte, 0, initCap))
+	if _, err := io.Copy(buf, r); err != nil {
+		return nil, nil, 0, err
+	}
+	if int64(buf.Len()) > limit {
+		return nil, nil, 0, fmt.Errorf("exceeds limit %d", limit)
+	}
+	data := buf.Bytes()
+	hasher.Write(data)
+	return hasher.Sum(nil), data, int64(len(data)), nil
+}
+
 // elfBinarySignature calculates signature of an elf binary aiming at runtime behavior
 // (text/data, debug info is ignored).
 func elfBinarySignature(bin string, tracer debugtracer.DebugTracer) (string, error) {
@@ -366,11 +418,14 @@ func elfBinarySignature(bin string, tracer debugtracer.DebugTracer) (string, err
 	if err != nil {
 		return "", fmt.Errorf("failed to open binary for signature: %w", err)
 	}
+	defer f.Close()
 	ef, err := elf.NewFile(f)
 	if err != nil {
 		return "", fmt.Errorf("failed to open elf binary: %w", err)
 	}
 	hasher := sha256.New()
+	saveData := tracerSavesFiles(tracer)
+	var totalBytes int64
 	for _, sec := range ef.Sections {
 		// Hash allocated sections (e.g. no debug info as it's not allocated)
 		// with file data (e.g. no bss). We also ignore .notes section as it
@@ -380,16 +435,17 @@ func elfBinarySignature(bin string, tracer debugtracer.DebugTracer) (string, err
 		if sec.Flags&elf.SHF_ALLOC == 0 || sec.Type == elf.SHT_NOBITS || sec.Type == elf.SHT_NOTE {
 			continue
 		}
-		data, err := sec.Data()
+		rem := maxELFTotalSize - totalBytes
+		hash, data, size, err := hashELFSection(sec, min(maxELFSectionSize, rem), saveData)
 		if err != nil {
 			return "", fmt.Errorf("failed to read ELF section %v: %w", sec.Name, err)
 		}
-		hasher1 := sha256.New()
-		hasher1.Write(data)
-		hash := hasher1.Sum(nil)
+		totalBytes += size
 		hasher.Write(hash)
-		tracer.Logf("section %v: size %v signature %v", sec.Name, len(data), hex.EncodeToString(hash[:8]))
-		tracer.SaveFile(sec.Name, data)
+		tracer.Logf("section %v: size %v signature %v", sec.Name, size, hex.EncodeToString(hash[:8]))
+		if saveData {
+			tracer.SaveFile(sec.Name, data)
+		}
 	}
 	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
