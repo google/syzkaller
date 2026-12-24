@@ -1,0 +1,80 @@
+# Copyright 2026 syzkaller project authors. All rights reserved.
+# Use of this source code is governed by Apache 2 LICENSE that can be found in the LICENSE file.
+
+# AF_NETLINK/NETLINK_GENERIC/psp support.
+
+include <linux/net.h>
+include <uapi/linux/netlink.h>
+include <uapi/linux/genetlink.h>
+include <uapi/linux/psp.h>
+
+resource genl_psp_family_id[int16]
+syz_genetlink_get_family_id$psp(name ptr[in, string["psp"]], fd sock_nl_generic) genl_psp_family_id
+
+type msghdr_nl_psp[CMD, POLICY] msghdr_netlink[netlink_msg_t[genl_psp_family_id, genlmsghdr_t[CMD], POLICY]]
+type psp_dev_id int32[1:128]
+
+sendmsg$PSP_CMD_DEV_GET(fd sock_nl_generic, msg ptr[in, msghdr_nl_psp[PSP_CMD_DEV_GET, psp_dev_id_policy]], f flags[send_flags])
+sendmsg$PSP_CMD_DEV_SET(fd sock_nl_generic, msg ptr[in, msghdr_nl_psp[PSP_CMD_DEV_SET, psp_dev_set_policy]], f flags[send_flags])
+sendmsg$PSP_CMD_KEY_ROTATE(fd sock_nl_generic, msg ptr[in, msghdr_nl_psp[PSP_CMD_KEY_ROTATE, psp_dev_id_policy]], f flags[send_flags])
+sendmsg$PSP_CMD_RX_ASSOC(fd sock_nl_generic, msg ptr[in, msghdr_nl_psp[PSP_CMD_RX_ASSOC, psp_rx_assoc_policy]], f flags[send_flags])
+sendmsg$PSP_CMD_TX_ASSOC(fd sock_nl_generic, msg ptr[in, msghdr_nl_psp[PSP_CMD_TX_ASSOC, psp_tx_assoc_policy]], f flags[send_flags])
+sendmsg$PSP_CMD_GET_STATS(fd sock_nl_generic, msg ptr[in, msghdr_nl_psp[PSP_CMD_GET_STATS, psp_stats_policy]], f flags[send_flags])
+sendmsg$PSP_CMD_DEV_ASSOC(fd sock_nl_generic, msg ptr[in, msghdr_nl_psp[PSP_CMD_DEV_ASSOC, psp_dev_assoc_policy]], f flags[send_flags])
+sendmsg$PSP_CMD_DEV_DISASSOC(fd sock_nl_generic, msg ptr[in, msghdr_nl_psp[PSP_CMD_DEV_DISASSOC, psp_dev_assoc_policy]], f flags[send_flags])
+
+psp_dev_id_policy [
+	id	nlattr[PSP_A_DEV_ID, psp_dev_id]
+] [varlen]
+
+psp_dev_set_policy [
+	id		nlattr[PSP_A_DEV_ID, psp_dev_id]
+	versions_ena	nlattr[PSP_A_DEV_PSP_VERSIONS_ENA, int32[0:15]]
+] [varlen]
+
+psp_dev_assoc_policy [
+	id	nlattr[PSP_A_DEV_ID, psp_dev_id]
+	ifindex	nlattr[PSP_A_DEV_IFINDEX, ifindex]
+	nsid	nlattr[PSP_A_DEV_NSID, int32[-1:4]]
+] [varlen]
+
+psp_stats_policy [
+	dev_id	nlattr[PSP_A_STATS_DEV_ID, psp_dev_id]
+] [varlen]
+
+psp_rx_assoc_policy [
+	dev_id	nlattr[PSP_A_ASSOC_DEV_ID, psp_dev_id]
+	version	nlattr[PSP_A_ASSOC_VERSION, flags[psp_versions, int32]]
+	sock_fd	nlattr[PSP_A_ASSOC_SOCK_FD, sock_in_psp]
+] [varlen]
+
+psp_tx_assoc_policy [
+	dev_id	nlattr[PSP_A_ASSOC_DEV_ID, psp_dev_id]
+	version	nlattr[PSP_A_ASSOC_VERSION, flags[psp_versions, int32]]
+	tx_key	nlnest[PSP_A_ASSOC_TX_KEY, psp_keys_policy]
+	sock_fd	nlattr[PSP_A_ASSOC_SOCK_FD, sock_in_psp]
+] [varlen]
+
+sock_in_psp [
+	tcp4	sock_tcp
+	tcp6	sock_tcp6
+]
+
+psp_keys_policy {
+	key	nlattr[PSP_A_KEYS_KEY, psp_key_bytes]
+	spi	nlattr[PSP_A_KEYS_SPI, int32]
+} [packed, align[4]]
+
+psp_key_bytes [
+	k128	array[int8, 16]
+	k256	array[int8, 32]
+	kvar	array[int8, 0:64]
+] [varlen]
+
+psp_versions = PSP_VERSION_HDR0_AES_GCM_128, PSP_VERSION_HDR0_AES_GCM_256, PSP_VERSION_HDR0_AES_GMAC_128, PSP_VERSION_HDR0_AES_GMAC_256
+
+# Debugfs trigger to hot-unregister/re-register netdevsim PSP device.
+resource fd_nsim_psp_rereg[fd]
+
+openat$nsim_port_psp_rereg(fd const[AT_FDCWD], file ptr[in, nsim_port_path[string["/psp_rereg"]]], flags const[O_WRONLY], mode const[0]) fd_nsim_psp_rereg
+write$nsim_port_psp_rereg(fd fd_nsim_psp_rereg, buf ptr[in, stringnoz["1"]], count bytesize[buf])
