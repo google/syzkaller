@@ -1,0 +1,18 @@
+# Copyright 2026 syzkaller project authors. All rights reserved.
+# Use of this source code is governed by Apache 2 LICENSE that can be found in the LICENSE file.
+
+# Additive on top of ../worker (relies on it for default-deny-all and controller); do not
+# deploy alone. Like ../worker, it also needs global-config-env and global-config from the
+# environment and leaf overlays (gke/common/worker or local/common, and the leaf).
+
+resources:
+  - ../../../dashboard
+  - ../../../series-tracker
+  - ../../../reporter-server
+  - network-policy-git-access.yaml
+  - network-policy-web-dashboard.yaml
+  - network-policy-email-sender.yaml
+  - network-policy-reporter.yaml
+
+components:
+  - ../image-pull-policy
