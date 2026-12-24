@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type testCase struct {
@@ -259,4 +260,27 @@ func testOne(t *testing.T, tc testCase) {
 	assert.Equal(t, wantRegionArray, gotRegionArray)
 	assert.Equal(t, wantRelocTable, gotRelocTable)
 	assert.Equal(t, wantPayload, gotPayload)
+}
+
+func TestSerializeKFuzzTestNilData(t *testing.T) {
+	t.Parallel()
+	target, err := GetTarget("linux", "amd64")
+	require.NoError(t, err)
+	p, err := target.Deserialize([]byte(
+		`syz_kfuzztest_run(&(0x7f0000000000)='test\x00', 0x0, 0x10, &(0x7f0000000100)="")`,
+	), NonStrict)
+	require.NoError(t, err)
+	buf, err := p.SerializeForExec()
+	require.NoError(t, err)
+	execProg, err := target.DeserializeExec(buf, nil)
+	require.NoError(t, err)
+	require.Len(t, execProg.Calls, 1)
+	for _, ci := range execProg.Calls[0].Copyin {
+		if data, ok := ci.Arg.(ExecArgData); ok {
+			assert.NotEmpty(t, data.Data)
+		}
+	}
+	lenArg, ok := execProg.Calls[0].Args[2].(ExecArgConst)
+	require.True(t, ok, "expected ExecArgConst for length arg, got %T", execProg.Calls[0].Args[2])
+	assert.Equal(t, uint64(0), lenArg.Value)
 }
