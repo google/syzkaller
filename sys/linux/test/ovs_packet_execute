@@ -1,0 +1,10 @@
+# Create an Open vSwitch datapath ("ovs0"), resolve its ifindex via SIOCGIFINDEX,
+# and execute an OVS_PACKET_CMD_EXECUTE action list on an Ethernet/IPv4 packet.
+# requires: -sandbox=setuid
+
+r0 = socket$nl_generic(AUTO, AUTO, AUTO)
+r1 = syz_genetlink_get_family_id$ovs_dp(&AUTO='ovs_datapath\x00', r0)
+r2 = syz_genetlink_get_family_id$ovs_pkt(&AUTO='ovs_packet\x00', r0)
+sendmsg$ovs_dp_new(r0, &AUTO={&AUTO={AUTO, 0x0, 0x0, 0x0}, AUTO, &AUTO={&AUTO={AUTO, r1, 0x5, 0x0, 0x0, {{AUTO, AUTO, AUTO}, AUTO}, {{AUTO, AUTO, 'ovs0\x00', ""}, {AUTO, AUTO, 0x1, ""}, {AUTO, AUTO, 0x1, ""}}}, AUTO}, AUTO, AUTO, AUTO, 0x0}, 0x0)
+ioctl$ifreq_SIOCGIFINDEX_ovs(r0, AUTO, &AUTO={'ovs0\x00', <r3=>0x0})
+sendmsg$ovs_pkt_exec(r0, &AUTO={&AUTO={AUTO, 0x0, 0x0, 0x0}, AUTO, &AUTO={&AUTO={AUTO, r2, 0x5, 0x0, 0x0, {{AUTO, AUTO, AUTO}, {r3}}, {{AUTO, AUTO, @eth={@local, @remote, @void, {@ipv4={AUTO, @udp={{AUTO, AUTO, 0x0, 0x0, AUTO, 0x64, 0x0, 0x40, AUTO, AUTO, @local, @remote, {[]}}, {0x4e20, 0x4e21, AUTO, AUTO, @opaque="41424344"}}}}}, ""}, {AUTO, AUTO, AUTO, AUTO, {@val={AUTO, AUTO, 0x0, ""}, @val={AUTO, AUTO, 0x0, ""}, @void, @void, @void, @void, @void}, ""}, {AUTO, AUTO, AUTO, AUTO, {[@push_vlan={AUTO, AUTO, {AUTO, 0x100a}, ""}, @pop_vlan={AUTO, AUTO, nil, ""}], @action=@output={AUTO, AUTO, 0x0, ""}}, ""}}}, AUTO}, AUTO, AUTO, AUTO, 0x0}, 0x0)

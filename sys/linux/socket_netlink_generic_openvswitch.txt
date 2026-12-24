@@ -41,30 +41,22 @@ ovs_dp_header {
 	dp_ifindex	ovs_dp_ifindex_res
 }
 
-ovs_exec_key_attr [
-	priority	nlattr[OVS_KEY_ATTR_PRIORITY, int32]
-	in_port		nlattr[OVS_KEY_ATTR_IN_PORT, int32[0:4]]
-	ethernet	nlattr[OVS_KEY_ATTR_ETHERNET, ovs_key_ethernet_s]
-	ethertype	nlattr[OVS_KEY_ATTR_ETHERTYPE, flags[ovs_ethertypes, int16be]]
-	ipv4		nlattr[OVS_KEY_ATTR_IPV4, ovs_key_ipv4_s]
-	tcp		nlattr[OVS_KEY_ATTR_TCP, array[int16be, 2]]
-	udp		nlattr[OVS_KEY_ATTR_UDP, array[int16be, 2]]
-	skb_mark	nlattr[OVS_KEY_ATTR_SKB_MARK, int32]
-] [varlen]
+ovs_exec_key_attr {
+	priority	optional[nlattr[OVS_KEY_ATTR_PRIORITY, int32]]
+	in_port		optional[nlattr[OVS_KEY_ATTR_IN_PORT, int32[0:4]]]
+	ethernet	optional[nlattr[OVS_KEY_ATTR_ETHERNET, ovs_key_ethernet_s]]
+	ethertype	optional[nlattr[OVS_KEY_ATTR_ETHERTYPE, flags[ovs_ethertypes, int16be]]]
+	skb_mark	optional[nlattr[OVS_KEY_ATTR_SKB_MARK, int32]]
+	dp_hash		optional[nlattr[OVS_KEY_ATTR_DP_HASH, int32]]
+	recirc_id	optional[nlattr[OVS_KEY_ATTR_RECIRC_ID, int32]]
+} [packed, align[4]]
 
 ovs_key_ethernet_s {
 	src	mac_addr
 	dst	mac_addr
 }
 
-ovs_key_ipv4_s {
-	src	ipv4_addr
-	dst	ipv4_addr
-	proto	int8
-	tos	int8
-	ttl	int8[0:64]
-	frag	int8[0:2]
-}
+ovs_dp_user_features = OVS_DP_F_UNALIGNED, OVS_DP_F_VPORT_PIDS, OVS_DP_F_TC_RECIRC_SHARING
 
 ovs_ethertypes = ETH_P_IP, ETH_P_IPV6, ETH_P_8021Q, ETH_P_MPLS_UC, ETH_P_MPLS_MC, ETH_P_ARP
 ovs_mpls_ethertypes = ETH_P_MPLS_UC, ETH_P_MPLS_MC
@@ -223,12 +215,12 @@ ovs_eth_packet [
 ovs_dp_new_req {
 	name		nlattr[OVS_DP_ATTR_NAME, string["ovs0"]]
 	upcall_pid	nlattr[OVS_DP_ATTR_UPCALL_PID, int32]
-	user_features	nlattr[OVS_DP_ATTR_USER_FEATURES, int32[0:15]]
+	user_features	nlattr[OVS_DP_ATTR_USER_FEATURES, flags[ovs_dp_user_features, int32]]
 } [packed]
 
 ovs_pkt_exec_req {
 	packet	nlattr[OVS_PACKET_ATTR_PACKET, ovs_eth_packet]
-	key	nlnest[OVS_PACKET_ATTR_KEY, array[ovs_exec_key_attr, 1:6]]
+	key	nlnest[OVS_PACKET_ATTR_KEY, ovs_exec_key_attr]
 	actions	nlnest[OVS_PACKET_ATTR_ACTIONS, ovs_action_list[ovs_exec_action_attr, 0:7]]
 } [packed]
 
