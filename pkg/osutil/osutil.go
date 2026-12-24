@@ -38,38 +38,34 @@ func RunCmd(timeout time.Duration, dir, bin string, args ...string) ([]byte, err
 	return Run(timeout, cmd)
 }
 
-// ErrSandboxDisabled is returned by CheckSandbox on Linux if sandboxing is turned off rather
-// than broken: the process is not running as root or SYZ_DISABLE_SANDBOXING=yes is set.
-// In this case Sandbox leaves the commands unmodified.
-// Sandboxing is not implemented on other OSes: there CheckSandbox returns nil and
-// Sandbox leaves the commands unmodified as well.
+// ErrSandboxDisabled is returned by CheckSandbox if sandboxing is turned off or
+// unavailable on the current OS (non-Linux hosts, non-root execution, or
+// SYZ_DISABLE_SANDBOXING=yes). In this case Sandbox leaves the commands unmodified.
 var ErrSandboxDisabled = errors.New("sandboxing is disabled")
 
 // SandboxOption configures additional behavior for Sandbox.
 type SandboxOption func(*sandboxConfig)
 
 type sandboxConfig struct {
-	allowNet  bool
-	hostNet   bool
-	readOnly  []string
-	readWrite []string
-	env       []string
+	allowNet       bool
+	allowHTTPProxy bool
+	readOnly       []string
+	readWrite      []string
+	env            []string
 }
 
-// SandboxAllowNet enables outbound HTTP/HTTPS/git access via the filtered network proxy.
+// SandboxAllowNet enables outbound HTTP/HTTPS/git access via the filtered SOCKS5 proxy.
 func SandboxAllowNet() SandboxOption {
 	return func(c *sandboxConfig) {
 		c.allowNet = true
 	}
 }
 
-// SandboxFuchsiaHostNet retains the host network namespace inside the sandbox (--share-net)
-// instead of isolating networking or routing through the filtered proxy.
-// Intended exclusively for Fuchsia tooling that cannot operate over the filtered proxy;
-// mutually exclusive with SandboxAllowNet.
-func SandboxFuchsiaHostNet() SandboxOption {
+// SandboxAllowHTTPProxy enables outbound HTTP/HTTPS/git access via a filtered HTTP/HTTPS
+// forward proxy inside an isolated network namespace.
+func SandboxAllowHTTPProxy() SandboxOption {
 	return func(c *sandboxConfig) {
-		c.hostNet = true
+		c.allowHTTPProxy = true
 	}
 }
 
@@ -103,8 +99,8 @@ func parseSandboxOptions(cmd *exec.Cmd, opts []SandboxOption) (sandboxConfig, er
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	if cfg.allowNet && cfg.hostNet {
-		return cfg, errors.New("osutil.Sandbox: SandboxAllowNet and SandboxFuchsiaHostNet are mutually exclusive")
+	if cfg.allowNet && cfg.allowHTTPProxy {
+		return cfg, errors.New("osutil.Sandbox: SandboxAllowNet and SandboxAllowHTTPProxy are mutually exclusive")
 	}
 	return cfg, nil
 }
@@ -137,6 +133,7 @@ func Run(timeout time.Duration, cmd *exec.Cmd) ([]byte, error) {
 }
 
 func run(timeout time.Duration, cmd *exec.Cmd, outputLimit int) ([]byte, error) {
+	defer cleanupSandbox(cmd)
 	output := &limitedBuffer{limit: outputLimit}
 	if cmd.Stdout == nil {
 		cmd.Stdout = output
