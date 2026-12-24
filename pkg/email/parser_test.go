@@ -1370,3 +1370,10 @@ func TestSubtractEmails(t *testing.T) {
 	}, SubtractEmails(list, []string{"User Two <USER+B@example.com>"}))
 	assert.Nil(t, SubtractEmails([]string{"a+1@b.com"}, []string{"A+1@B.COM"}))
 }
+
+func TestExtractBodyBugIDs(t *testing.T) {
+	const body = "bot+abc@example.com and example.com/bug?extid=def"
+	assert.Empty(t, extractBodyBugIDs(body, nil, nil))
+	assert.Equal(t, []string{"abc"}, extractBodyBugIDs(body, map[string]bool{"bot@example.com": true}, nil))
+	assert.Equal(t, []string{"def"}, extractBodyBugIDs(body, nil, []string{"example.com"}))
+}

@@ -546,6 +546,10 @@ func ExtractInReplyTo(header mail.Header) string {
 }
 
 func extractBodyBugIDs(body string, ownEmailMap map[string]bool, domains []string) []string {
+	// An empty regexp would return a match at every rune boundary in the body.
+	if len(ownEmailMap) == 0 && len(domains) == 0 {
+		return nil
+	}
 	// Let's build a regular expression.
 	var rb strings.Builder
 	for email := range ownEmailMap {
