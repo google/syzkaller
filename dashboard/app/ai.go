@@ -1320,8 +1320,48 @@ func buildAIJobPollArgs(ctx context.Context, job *aidb.Job) (map[string]any, err
 		}
 		args["PatchHistory"] = history
 	}
+	if vmType, _ := args["VMType"].(string); vmType == "" {
+		if inferred := inferJobVMType(ctx, job, args); inferred != "" {
+			args["VMType"] = inferred
+		}
+	}
 
 	return args, nil
+}
+
+// inferJobVMType resolves VMType for jobs created before VMType was stored in job Args
+// (including patch-iteration jobs cloned from older patching jobs).
+func inferJobVMType(ctx context.Context, job *aidb.Job, args map[string]any) string {
+	if manager, _ := args["KernelConfigManager"].(string); manager != "" {
+		manager, _ = activeManager(ctx, manager, job.Namespace)
+		if mgrBuild, err := lastManagerBuild(ctx, job.Namespace, manager); err == nil && mgrBuild.BuildEnv.VMType != "" {
+			return mgrBuild.BuildEnv.VMType
+		}
+	}
+	if !job.BugID.Valid || job.BugID.StringVal == "" {
+		return ""
+	}
+	bug, err := loadBug(ctx, job.BugID.StringVal)
+	if err != nil {
+		return ""
+	}
+	crash, _, err := findCrashForBug(ctx, bug)
+	if err != nil {
+		return ""
+	}
+	build, err := loadBuild(ctx, bug.Namespace, crash.BuildID)
+	if err != nil {
+		return ""
+	}
+	if build.BuildEnv.VMType != "" {
+		return build.BuildEnv.VMType
+	}
+	if manager, _ := activeManager(ctx, crash.Manager, bug.Namespace); manager != "" {
+		if mgrBuild, err := lastManagerBuild(ctx, bug.Namespace, manager); err == nil {
+			return mgrBuild.BuildEnv.VMType
+		}
+	}
+	return ""
 }
 
 func pollAIJob(ctx context.Context, req *dashapi.AIJobPollReq, client APIClient) (*aidb.Job, error) {
