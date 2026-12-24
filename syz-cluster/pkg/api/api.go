@@ -29,6 +29,19 @@ const (
 	TrackKMSAN TrackType = "KMSAN"
 )
 
+const (
+	VMTypeQEMU = "qemu"
+	VMTypeGCE  = "gce"
+)
+
+// DefaultVMType returns vmType if non-empty, or VMTypeQEMU otherwise.
+func DefaultVMType(vmType string) string {
+	if vmType == "" {
+		return VMTypeQEMU
+	}
+	return vmType
+}
+
 // TestTarget groups the testing tasks that share the same base/patched builds.
 type TestTarget struct {
 	Base    BuildRequest `json:"base"`
@@ -70,6 +83,8 @@ type FuzzConfig struct {
 	BugTitleRe string `json:"bug_title_re" yaml:"bug_title_re"`
 	BaseCommit string `json:"base_commit,omitempty" yaml:"base_commit,omitempty"`
 	BaseTree   string `json:"base_tree,omitempty" yaml:"base_tree,omitempty"`
+	VMType     string `json:"vm_type,omitempty" yaml:"vm_type,omitempty"`
+	GCSPath    string `json:"gcs_path,omitempty" yaml:"gcs_path,omitempty"`
 }
 
 type TreeType string
