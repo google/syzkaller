@@ -1,7 +1,7 @@
 // Copyright 2023 syzkaller project authors. All rights reserved.
 // Use of this source code is governed by Apache 2 LICENSE that can be found in the LICENSE file.
 
-// Package minimize provides algorithms for minimizing data structures during bisection.
+// Package minimize provides algorithms for minimizing data structures.
 package minimize
 
 import (

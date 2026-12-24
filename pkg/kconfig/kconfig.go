@@ -101,15 +101,6 @@ func (m *Menu) DependsOn() map[string]bool {
 	return m.deps
 }
 
-func (m *Menu) Prompt() string {
-	// TODO: check prompt conditions, some prompts may be not visible.
-	// If all prompts are not visible, then then menu if effectively disabled (at least for user).
-	for _, p := range m.prompts {
-		return p.text
-	}
-	return ""
-}
-
 type kconfigParser struct {
 	*parser
 	target    *targets.Target
