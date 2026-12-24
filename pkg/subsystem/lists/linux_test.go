@@ -233,6 +233,33 @@ syz_mount_image$ntfs(&AUTO, &AUTO, AUTO, &AUTO, AUTO, AUTO, &AUTO)`),
 			},
 			expect: []string{"v9fs"},
 		},
+		{
+			name: "kvm bug with specialized syzos calls",
+			crashes: []*subsystem.Crash{
+				{GuiltyPath: `kernel/smp.c`},
+				{
+					GuiltyPath: `kernel/smp.c`,
+					SyzRepro:   []byte("r0 = syz_kvm_setup_syzos_vm$arm64(r1, 0x0)\nsyz_kvm_add_vcpu$arm64(r0, 0x0)\n"),
+				},
+			},
+			expect: []string{"kvm"},
+		},
+		{
+			name: "kvm-x86 bug with many specialized syzos repros",
+			crashes: []*subsystem.Crash{
+				{GuiltyPath: `arch/x86/kvm/vmx/vmx.c`, SyzRepro: []byte("syz_kvm_setup_syzos_vm$x86(r1, 0x0)\n")},
+				{GuiltyPath: `arch/x86/kvm/vmx/vmx.c`, SyzRepro: []byte("syz_kvm_setup_syzos_vm$x86(r1, 0x0)\n")},
+				{GuiltyPath: `arch/x86/kvm/vmx/vmx.c`, SyzRepro: []byte("syz_kvm_setup_syzos_vm$x86(r1, 0x0)\n")},
+			},
+			expect: []string{"kvm-x86"},
+		},
+		{
+			name: "kvmarm bug with specialized syzos repro",
+			crashes: []*subsystem.Crash{
+				{GuiltyPath: `arch/arm64/kvm/vgic/vgic.c`, SyzRepro: []byte("syz_kvm_setup_syzos_vm$arm64(r1, 0x0)\n")},
+			},
+			expect: []string{"kvmarm"},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

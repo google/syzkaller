@@ -12,8 +12,8 @@ import (
 
 func TestExtractor(t *testing.T) {
 	// Objects used in tests.
-	fsPath, mmFsPath := "fs/", "mm/fs.c"
-	extProg, nfsProg, extNfsProg := []byte("ext"), []byte("nfs"), []byte("ext nfs")
+	fsPath, extPath, mmFsPath := "fs/", "fs/ext/", "mm/fs.c"
+	fsProg, extProg, nfsProg, extNfsProg := []byte("fs"), []byte("ext"), []byte("nfs"), []byte("ext nfs")
 	all := &Subsystem{Name: "fs"}
 	fs := &Subsystem{Name: "fs", Parents: []*Subsystem{all}}
 	ext := &Subsystem{Name: "ext", Parents: []*Subsystem{fs}}
@@ -102,14 +102,25 @@ func TestExtractor(t *testing.T) {
 			},
 			want: []*Subsystem{ext},
 		},
+		{
+			name: `Many parent reproducers do not duplicate child guilty subsystem`,
+			crashes: []*Crash{
+				{GuiltyPath: extPath, SyzRepro: fsProg},
+				{GuiltyPath: extPath, SyzRepro: fsProg},
+				{GuiltyPath: extPath, SyzRepro: fsProg},
+			},
+			want: []*Subsystem{ext},
+		},
 	}
 	extractor := &Extractor{
 		raw: &testRawExtractor{
 			perPath: map[string][]*Subsystem{
 				fsPath:   {fs},
+				extPath:  {ext},
 				mmFsPath: {mm, fs},
 			},
 			perProg: []progSubsystems{
+				{fsProg, []*Subsystem{fs}},
 				{extProg, []*Subsystem{ext}},
 				{nfsProg, []*Subsystem{nfs}},
 				{extNfsProg, []*Subsystem{ext, nfs}},
@@ -176,6 +187,21 @@ func TestExtractFromPaths(t *testing.T) {
 			ret := extractor.ExtractFromPaths(test.paths)
 			assert.ElementsMatch(t, test.want, ret)
 		})
+	}
+}
+
+func TestExtractorDeterministicOrder(t *testing.T) {
+	a, b, z := &Subsystem{Name: "alpha"}, &Subsystem{Name: "beta"}, &Subsystem{Name: "zeta"}
+	extractor := &Extractor{
+		raw: &testRawExtractor{
+			perPath: map[string][]*Subsystem{"a.c": {a}, "b.c": {b}, "z.c": {z}},
+		},
+	}
+	tied := []*Crash{{GuiltyPath: "z.c"}, {GuiltyPath: "a.c"}, {GuiltyPath: "b.c"}}
+	weighted := []*Crash{{GuiltyPath: "a.c"}, {GuiltyPath: "z.c"}, {GuiltyPath: "z.c"}}
+	for range 50 {
+		assert.Equal(t, []*Subsystem{a, b, z}, extractor.Extract(tied))
+		assert.Equal(t, []*Subsystem{z, a}, extractor.Extract(weighted))
 	}
 }
 

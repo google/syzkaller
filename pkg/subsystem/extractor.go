@@ -8,7 +8,9 @@
 package subsystem
 
 import (
+	"cmp"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/google/syzkaller/pkg/debugtracer"
@@ -137,7 +139,7 @@ func (e *Extractor) TracedExtract(crashes []*Crash, tracer debugtracer.DebugTrac
 			fromStacks := mostVoted(counts, 0.66)
 			tracer.Logf("there are %d reproducers, so take %s from them and %s from stack traces",
 				reproCount, e.readableSubsystems(fromRepro), e.readableSubsystems(fromStacks))
-			return append(fromRepro, fromStacks...)
+			return removeParents(append(fromRepro, fromStacks...))
 		}
 	}
 
@@ -174,6 +176,9 @@ func mostVoted(counts map[*Subsystem]int, share float64) []*Subsystem {
 		}
 		ret = append(ret, entry)
 	}
+	slices.SortFunc(ret, func(a, b *Subsystem) int {
+		return cmp.Or(cmp.Compare(counts[b], counts[a]), cmp.Compare(a.Name, b.Name))
+	})
 	return ret
 }
 
