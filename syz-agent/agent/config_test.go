@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -296,5 +297,79 @@ func TestTargetConfig(t *testing.T) {
 		})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `TargetArch "riscv64"`)
+	})
+}
+
+func TestTargetConfigVMOverride(t *testing.T) {
+	gceBase := json.RawMessage(
+		`{"count":3,"machine_type":"c4a-standard-2","preemptible":false,"zone_id":"us-central1-f"}`)
+	qemuBase := json.RawMessage(
+		`{"count":3,"cpu":2,"mem":4096,"qemu_args":"-machine virt,virtualization=on,gic-version=4 -cpu max"}`)
+
+	gceCfg := &TargetConfig{Type: "gce", VM: gceBase}
+	qemuCfg := &TargetConfig{Type: "qemu", VM: qemuBase}
+
+	t.Run("gce overrides machine_type only", func(t *testing.T) {
+		got, err := gceCfg.vmConfig(map[string]any{
+			"MachineType": "n2d-standard-2",
+			"QemuArgs":    "-machine q35",
+		})
+		require.NoError(t, err)
+		var decoded map[string]any
+		require.NoError(t, json.Unmarshal(got, &decoded))
+		assert.Equal(t, "n2d-standard-2", decoded["machine_type"])
+		assert.Equal(t, "us-central1-f", decoded["zone_id"])
+		assert.Equal(t, false, decoded["preemptible"])
+		assert.NotContains(t, decoded, "qemu_args")
+	})
+
+	t.Run("qemu overrides portable qemu_args only", func(t *testing.T) {
+		wantArgs := "-machine virt,virtualization=on,gic-version=4,mte=on -cpu max -accel tcg,thread=multi"
+		got, err := qemuCfg.vmConfig(map[string]any{
+			"MachineType": "e2-standard-2",
+			"QemuArgs":    wantArgs,
+		})
+		require.NoError(t, err)
+		var decoded map[string]any
+		require.NoError(t, json.Unmarshal(got, &decoded))
+		assert.Equal(t, wantArgs, decoded["qemu_args"])
+		assert.Equal(t, float64(4096), decoded["mem"])
+		assert.NotContains(t, decoded, "machine_type")
+	})
+
+	t.Run("qemu ignores QemuArgs with TEMPLATE placeholder", func(t *testing.T) {
+		got, err := qemuCfg.vmConfig(map[string]any{
+			"QemuArgs": "-machine q35 -cdrom {{TEMPLATE}}/cdrom",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, qemuBase, got)
+	})
+
+	t.Run("qemu ignores QemuArgs with missing dtb path", func(t *testing.T) {
+		got, err := qemuCfg.vmConfig(map[string]any{
+			"QemuArgs": "-machine vexpress-a15 -dtb /nonexistent/dir/board.dtb -accel tcg",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, qemuBase, got)
+	})
+
+	t.Run("qemu accepts QemuArgs with existing dtb path", func(t *testing.T) {
+		dtb := filepath.Join(t.TempDir(), "board.dtb")
+		require.NoError(t, os.WriteFile(dtb, []byte("dtb"), 0600))
+		wantArgs := "-machine vexpress-a15 -dtb " + dtb + " -accel tcg"
+		got, err := qemuCfg.vmConfig(map[string]any{
+			"QemuArgs": wantArgs,
+		})
+		require.NoError(t, err)
+		var decoded map[string]any
+		require.NoError(t, json.Unmarshal(got, &decoded))
+		assert.Equal(t, wantArgs, decoded["qemu_args"])
+	})
+
+	t.Run("empty overrides preserve nil VM config", func(t *testing.T) {
+		emptyQemu := &TargetConfig{Type: "qemu"}
+		got, err := emptyQemu.vmConfig(map[string]any{})
+		require.NoError(t, err)
+		assert.Nil(t, got)
 	})
 }

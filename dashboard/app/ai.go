@@ -437,23 +437,28 @@ func handleAIJobCreate(ctx context.Context, r *http.Request, hdr *uiHeader) erro
 
 	args := map[string]any{}
 
+	var mgrBuild *Build
 	if config := r.PostFormValue("KernelConfig"); config != "" {
 		args["KernelConfig"] = config
 	} else if manager := r.PostFormValue("KernelConfigManager"); manager != "" {
-		build, err := lastManagerBuild(ctx, hdr.Namespace, manager)
+		var err error
+		mgrBuild, err = lastManagerBuild(ctx, hdr.Namespace, manager)
 		if err != nil {
 			return fmt.Errorf("%w: failed to get manager build config: %w", ErrClientBadRequest, err)
 		}
-		args["KernelConfigID"] = build.KernelConfig
+		args["KernelConfigID"] = mgrBuild.KernelConfig
 		args["KernelConfigManager"] = manager
-		args["VMType"] = build.BuildEnv.VMType
+		args["TargetVMArch"] = mgrBuild.VMArch
+		setBuildEnvArgs(args, mgrBuild.BuildEnv)
 	} else {
 		return fmt.Errorf("%w: either a custom kernel config or a manager is required", ErrClientBadRequest)
 	}
 
+	hidden := map[string]bool{}
 	for _, field := range spec.Fields {
 		if field.Hidden {
 			args[field.ID] = field.DefaultValue
+			hidden[field.ID] = true
 			continue
 		}
 		val := r.PostFormValue(field.ID)
@@ -464,6 +469,15 @@ func handleAIJobCreate(ctx context.Context, r *http.Request, hdr *uiHeader) erro
 			continue
 		}
 		args[field.ID] = val
+	}
+
+	if mgrBuild != nil {
+		if hidden["TargetOS"] {
+			args["TargetOS"] = mgrBuild.OS
+		}
+		if hidden["TargetArch"] {
+			args["TargetArch"] = mgrBuild.Arch
+		}
 	}
 
 	externalBugID := strings.TrimSpace(r.PostFormValue("ExternalBugID"))
@@ -2000,6 +2014,22 @@ func aiBugJobCreate(ctx context.Context, workflow string, bug *Bug, extraArgs ma
 	return bugJobCreate(ctx, workflow, typ, bug, extraArgs)
 }
 
+// setBuildEnvArgs records the build's VM environment on AI job arguments,
+// clearing stale override fields when switching managers.
+func setBuildEnvArgs(args map[string]any, env BuildEnv) {
+	args["VMType"] = env.VMType
+	if env.MachineType != "" {
+		args["MachineType"] = env.MachineType
+	} else {
+		delete(args, "MachineType")
+	}
+	if env.QemuArgs != "" {
+		args["QemuArgs"] = env.QemuArgs
+	} else {
+		delete(args, "QemuArgs")
+	}
+}
+
 func bugJobCreate(ctx context.Context, workflow string, typ ai.WorkflowType, bug *Bug, extraArgs map[string]any) (
 	string, error) {
 	crash, crashKey, err := findCrashForBug(ctx, bug)
@@ -2037,11 +2067,11 @@ func bugJobCreate(ctx context.Context, workflow string, typ ai.WorkflowType, bug
 		"TargetOS":        build.OS,
 		"TargetArch":      build.Arch,
 		"TargetVMArch":    build.VMArch,
-		"VMType":          build.BuildEnv.VMType,
 		"BaseRepository":  cfg.AI.BaseRepository,
 		"BaseBranch":      cfg.AI.BaseBranch,
 		"BaseCommit":      cfg.AI.BaseCommit,
 	}
+	setBuildEnvArgs(args, build.BuildEnv)
 	if typ == ai.WorkflowBisectCause || typ == ai.WorkflowBisectFix {
 		// The crash is remembered in the bisection result of the bug (see BugAIBisect.CrashID).
 		args["CrashID"] = crashKey.IntID()
@@ -2089,7 +2119,7 @@ func bugJobCreate(ctx context.Context, workflow string, typ ai.WorkflowType, bug
 		args["KernelConfigManager"] = manager
 		args["TargetArch"] = mgrBuild.Arch
 		args["TargetVMArch"] = mgrBuild.VMArch
-		args["VMType"] = mgrBuild.BuildEnv.VMType
+		setBuildEnvArgs(args, mgrBuild.BuildEnv)
 	}
 	maps.Copy(args, extraArgs)
 	return aidb.CreateJob(ctx, &aidb.Job{
