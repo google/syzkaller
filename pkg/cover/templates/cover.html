@@ -124,7 +124,7 @@
   </div>
 </div>
 <div id="right_pane" class="split right">
-  <button class="nested" id="close-btn" onclick="onCloseClick()">X</button>
+  <button class="nested" id="close-btn">X</button>
   {{range $i, $f := .Contents}}
     <pre class="file" id="contents_{{$i}}">{{$f}}</pre>
   {{end}}
@@ -142,6 +142,18 @@
 </body>
 <script>
   (function() {
+    document.getElementById("close-btn").addEventListener("click", onCloseClick);
+    document.addEventListener("click", function(event) {
+      var elem = event.target.closest("[data-file], [data-function], [data-prog]");
+      if (!elem)
+        return;
+      if (elem.dataset.file)
+        onFileClick(elem.dataset.file);
+      else if (elem.dataset.function)
+        onPercentClick(elem.dataset.function);
+      else
+        onProgClick(elem.dataset.prog, elem);
+    });
     var toggler = document.getElementsByClassName("caret");
     for (var i = 0; i < toggler.length; i++) {
       toggler[i].addEventListener("click", function() {
@@ -225,12 +237,12 @@
     <li class="flex-column">
       <span class="hover">
         {{if $file.Covered}}
-          <a href="#{{$file.Path}}" id="path/{{$file.Path}}" onclick="onFileClick({{$file.Index}})">
+          <a href="#{{$file.Path}}" id="path/{{$file.Path}}" data-file="{{$file.Index}}">
             {{$file.Name}}
           </a>
           <span class="cover hover">
             <a href="#{{$file.Path}}" id="path/{{$file.Path}}"
-               onclick="{{if .HasFunctions}}onPercentClick{{else}}onFileClick{{end}}({{$file.Index}})">
+               {{if .HasFunctions}}data-function{{else}}data-file{{end}}="{{$file.Index}}">
               {{$file.Percent}}%
             </a>
             <span class="cover-right">of {{$file.Total}}</span>

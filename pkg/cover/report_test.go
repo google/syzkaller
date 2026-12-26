@@ -393,9 +393,12 @@ func generateReport(t *testing.T, target *targets.Target, test *Test) (*reports,
 	params := HandlerParams{
 		Progs: progs,
 	}
-	if err := rg.DoHTML(new(bytes.Buffer), params); err != nil {
+	html := new(bytes.Buffer)
+	if err := rg.DoHTML(html, params); err != nil {
 		return nil, err
 	}
+	// Inline event handlers don't work with a Content-Security-Policy header.
+	assert.NotContains(t, html.String(), "onclick")
 	assert.NoError(t, rg.DoSubsystemCover(new(bytes.Buffer), params))
 	assert.NoError(t, rg.DoFileCover(new(bytes.Buffer), params))
 	res := &reports{
