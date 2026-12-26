@@ -43,6 +43,16 @@ function isSorted(values) {
 	return true;
 }
 
+// Links with the data-sort attribute sort the table by their column.
+document.addEventListener('click', function (event) {
+	const link = event.target.closest('a[data-sort]');
+	if (!link)
+		return;
+	event.preventDefault();
+	const conv = {textSort, numSort, floatSort, timeSort}[link.dataset.sort];
+	sortTable(link, link.closest('th').innerText, conv, 'sortDesc' in link.dataset);
+});
+
 function textSort(v) { return v == "" ? "zzz" : v.toLowerCase(); }
 function numSort(v) { return -parseInt(v); }
 function floatSort(v) { return -parseFloat(v); }
