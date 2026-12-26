@@ -155,7 +155,7 @@ Use of this source code is governed by Apache 2 LICENSE that can be found in the
 <textarea id="log_textarea" readonly rows="20" wrap=off>
 {{.Log}}
 </textarea>
-<script>
+<script nonce="{{.Nonce}}">
 	var textarea = document.getElementById("log_textarea");
 	textarea.scrollTop = textarea.scrollHeight;
 

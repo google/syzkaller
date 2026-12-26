@@ -140,7 +140,7 @@
   {{end}}
 </div>
 </body>
-<script>
+<script{{if .Nonce}} nonce="{{.Nonce}}"{{end}}>
   (function() {
     document.getElementById("close-btn").addEventListener("click", onCloseClick);
     document.addEventListener("click", function(event) {
