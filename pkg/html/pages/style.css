@@ -81,7 +81,7 @@ table td, table th {
 }
 
 .position_table td, .position_table tr {
-	vertical-align: center;
+	vertical-align: middle;
 	padding: 0px;
 }
 
@@ -94,7 +94,7 @@ table td, table th {
 .action_button, .action_button_selected {
 	border: 1px solid black;
 	align: left;
-	vertical-align: center;
+	vertical-align: middle;
 	text-align: center;
 	width: 30px;
 	height: 30px;
