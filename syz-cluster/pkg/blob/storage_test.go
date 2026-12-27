@@ -6,6 +6,8 @@ package blob
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,5 +30,16 @@ func TestLocalStorage(t *testing.T) {
 	_, err := storage.Read(localStoragePrefix + "abcdef")
 	assert.Error(t, err)
 	_, err = storage.Read("abcdef")
+	assert.Error(t, err)
+}
+
+func TestLocalStorageTraversal(t *testing.T) {
+	base := t.TempDir()
+	folder := filepath.Join(base, "blobs")
+	assert.NoError(t, os.Mkdir(folder, 0755))
+	assert.NoError(t, os.WriteFile(filepath.Join(base, "secret"), []byte("secret"), 0600))
+
+	storage := NewLocalStorage(folder)
+	_, err := storage.Read(localStoragePrefix + "../secret")
 	assert.Error(t, err)
 }

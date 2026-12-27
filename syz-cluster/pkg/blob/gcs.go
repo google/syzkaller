@@ -12,6 +12,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"strings"
 
 	"github.com/google/syzkaller/pkg/gcs"
 )
@@ -36,7 +37,11 @@ func (gcs *gcsDriver) Write(source io.Reader, parts ...string) (string, error) {
 	if len(parts) == 0 {
 		return "", fmt.Errorf("no identifiers for the object were passed to Write")
 	}
-	object := path.Join(gcs.bucket, path.Join(parts...))
+	name, err := objectName(parts...)
+	if err != nil {
+		return "", err
+	}
+	object := path.Join(gcs.bucket, name)
 	w, err := gcs.client.FileWriter(object, "", "gzip")
 	if err != nil {
 		return "", err
@@ -74,5 +79,22 @@ func (gcs *gcsDriver) parseURI(uri string) (string, string, error) {
 	} else if match[1] != gcs.bucket {
 		return "", "", fmt.Errorf("unexpected GCS bucket")
 	}
-	return gcs.bucket, match[2], nil
+	object, err := objectName(match[2])
+	if err != nil {
+		return "", "", err
+	}
+	return gcs.bucket, object, nil
+}
+
+// objectName joins the parts into an object name relative to the bucket.
+// Write() and Read() prepend the bucket with path.Join(), which cleans the result, so a ".."
+// element would consume the bucket name and address an object in a different bucket instead.
+func objectName(parts ...string) (string, error) {
+	name := path.Join(parts...)
+	for _, elem := range strings.Split(name, "/") {
+		if elem == "" || elem == "." || elem == ".." {
+			return "", fmt.Errorf("invalid object name %q", name)
+		}
+	}
+	return name, nil
 }
