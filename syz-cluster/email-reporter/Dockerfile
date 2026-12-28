@@ -11,6 +11,9 @@ FROM alpine:latest
 RUN apk update && \
     apk add git
 
+# Repositories that were created as root still belong to root.
+RUN git config --system --add safe.directory '*'
+
 WORKDIR /app
 
 COPY --from=builder /build/syz-cluster/bin/email-reporter /bin/email-reporter

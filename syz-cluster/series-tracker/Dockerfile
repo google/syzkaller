@@ -11,6 +11,9 @@ FROM ubuntu:latest
 RUN apt-get update && \
     apt-get install -y git
 
+# Repositories that were created as root still belong to root.
+RUN git config --system --add safe.directory '*'
+
 COPY --from=builder /build/syz-cluster/bin/series-tracker /bin/series-tracker
 
 ENTRYPOINT ["/bin/series-tracker"]

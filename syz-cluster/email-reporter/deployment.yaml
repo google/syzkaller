@@ -21,12 +21,17 @@ spec:
       # The Kubernetes API is not used.
       automountServiceAccountToken: false
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        runAsGroup: 10000
+        # Makes the persistent disk writable for the group.
+        fsGroup: 10000
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       containers:
       - name: email-reporter
         image: ${IMAGE_PREFIX}email-reporter:${IMAGE_TAG}
-        # This still runs as root: the repository on the persistent disk belongs to root.
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
