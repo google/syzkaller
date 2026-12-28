@@ -666,7 +666,12 @@ The style and content guidelines below (conciseness, structure, crash report quo
 to the text you write or change. Do not restructure, shorten, or strip the parts of the previous
 description that you are otherwise keeping, unless reviewers asked for it.
 Even when preserving the previous description, replace any non-ASCII characters with plain
-ASCII equivalents and remove any Markdown backticks.
+ASCII equivalents, remove any Markdown backticks, and leave out any commit tags/trailers.
+
+Reviewer requests to add, change, or remove tags are valid, but they are handled by other steps of this
+workflow, and the resulting tags are added to the patch after the description is generated.
+So do not try to address such requests in the description, and do not claim in the changelog that
+tags were dropped or are not supported.
 
 ` + commonPatchDescriptionInstruction
 
