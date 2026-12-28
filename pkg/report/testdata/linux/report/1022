@@ -1,0 +1,43 @@
+TITLE: WARNING in drm_syncobj_array_find
+TYPE: WARNING
+FRAME: drm_syncobj_array_find
+EXECUTOR: proc=1, id=183
+
+[  236.337405] [   T2105] Bluetooth: hci3: command 0x041b tx timeout
+[  237.781709] [   T2922] ------------[ cut here ]------------
+[  237.782268] [   T2922] WARNING: mm/page_alloc.c:5197 at __alloc_frozen_pages_noprof+0x25c/0x2d0, CPU#6: syz.1.183/2922
+[  237.783306] [   T2922] Modules linked in:
+[  237.794207] [   T2922] CPU: 6 UID: 0 PID: 2922 Comm: syz.1.183 Not tainted 7.1.0 #1 PREEMPT
+[  237.795072] [   T2922] Hardware name: Xunlong Orange Pi 5B (DT)
+[  237.796001] [   T2922] pc : __alloc_frozen_pages_noprof+0x25c/0x2d0
+[  237.796500] [   T2922] lr : __alloc_frozen_pages_noprof+0xb4/0x2d0
+[  237.797001] [   T2922] Call trace:
+[  237.797100] [   T2922]  __alloc_frozen_pages_noprof+0x25c/0x2d0 (P)
+[  237.797200] [   T2922]  alloc_pages_mpol+0x1bc/0x328
+[  237.797350] [    T106] bridge0: port 2(bridge_slave_1) entered disabled state
+[  237.797400] [   T2922]  ___kmalloc_large_node+0xec/0x160
+[  237.797500] [   T2922]  __kmalloc_noprof+0x388/0x670
+[  237.797600] [   T2922]  drm_syncobj_array_find+0x4c/0x2e8
+[  237.797700] [   T2922]  drm_syncobj_query_ioctl+0x130/0x850
+[  237.797800] [   T2922]  drm_ioctl_kernel+0x21c/0x2b8
+[  237.797900] [   T2922]  drm_ioctl+0x5d0/0x8a8
+[  237.798000] [   T2922] ---[ end trace 0000000000000000 ]---
+
+REPORT:
+------------[ cut here ]------------
+WARNING: mm/page_alloc.c:5197 at __alloc_frozen_pages_noprof+0x25c/0x2d0, CPU#6: syz.1.183/2922
+Modules linked in:
+CPU: 6 UID: 0 PID: 2922 Comm: syz.1.183 Not tainted 7.1.0 #1 PREEMPT
+Hardware name: Xunlong Orange Pi 5B (DT)
+pc : __alloc_frozen_pages_noprof+0x25c/0x2d0
+lr : __alloc_frozen_pages_noprof+0xb4/0x2d0
+Call trace:
+ __alloc_frozen_pages_noprof+0x25c/0x2d0 (P)
+ alloc_pages_mpol+0x1bc/0x328
+ ___kmalloc_large_node+0xec/0x160
+ __kmalloc_noprof+0x388/0x670
+ drm_syncobj_array_find+0x4c/0x2e8
+ drm_syncobj_query_ioctl+0x130/0x850
+ drm_ioctl_kernel+0x21c/0x2b8
+ drm_ioctl+0x5d0/0x8a8
+---[ end trace 0000000000000000 ]---
