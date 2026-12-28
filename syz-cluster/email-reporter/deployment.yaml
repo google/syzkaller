@@ -18,9 +18,18 @@ spec:
         app: email-reporter
     spec:
       serviceAccountName: gke-email-reporter-ksa
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: email-reporter
         image: ${IMAGE_PREFIX}email-reporter:${IMAGE_TAG}
+        # This still runs as root: the repository on the persistent disk belongs to root.
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
         volumeMounts:
           - name: config-volume
             mountPath: /config

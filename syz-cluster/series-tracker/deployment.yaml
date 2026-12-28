@@ -15,9 +15,18 @@ spec:
       labels:
         app: series-tracker
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: series-tracker-image
         image: ${IMAGE_PREFIX}series-tracker:${IMAGE_TAG}
+        # This still runs as root: the repository on the persistent disk belongs to root.
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
         volumeMounts:
         - name: series-tracker-repo-disk
           mountPath: /git-repo
