@@ -90,7 +90,7 @@ func (serv *snapshotServer) RunRequests(ctx context.Context, inst *vm.Instance,
 
 	// All network connections (including ssh) will break once we start restoring snapshots.
 	// So we start a background process and log to /dev/kmsg.
-	cmd := fmt.Sprintf("nohup %v exec snapshot 1>/dev/null 2>/dev/kmsg </dev/null &", executorBin)
+	cmd := snapshotExecutorCmd(executorBin)
 	ctxTimeout, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
 	if _, _, err := inst.Run(ctxTimeout, reporter, cmd); err != nil {
@@ -161,6 +161,13 @@ func (serv *snapshotServer) RunRequests(ctx context.Context, inst *vm.Instance,
 		req.Done(res)
 	}
 	return nil, nil
+}
+
+// snapshotExecutorCmd returns the command that starts the executor in the background.
+// The subshell matters: the backend prepends "cd DIR && ", and without it "&" would
+// background that whole list in a shell that keeps the ssh session open.
+func snapshotExecutorCmd(executorBin string) string {
+	return fmt.Sprintf("(nohup %v exec snapshot 1>/dev/null 2>/dev/kmsg </dev/null &)", executorBin)
 }
 
 func (serv *snapshotServer) snapshotSetup(inst *vm.Instance, builder *flatbuffers.Builder, env flatrpc.ExecEnv) error {
