@@ -65,7 +65,7 @@ func ctorLinux(cfg *config) (reporterImpl, []string, error) {
 		symbols: symbols,
 	}
 	ctx.ignores = append(ctx.ignores, linuxIgnores...)
-	ctx.consoleOutputRe = regexp.MustCompile(`(?:\<[0-9]+\>)?\[ *[0-9]+\.[0-9]+\](\[ *(?:C|T)[0-9]+\])? ?`)
+	ctx.consoleOutputRe = regexp.MustCompile(`(?:\<[0-9]+\>)?\[ *[0-9]+\.[0-9]+\](?: ?(\[ *(?:C|T)[0-9]+\]))? ?`)
 	ctx.taskContext = regexp.MustCompile(`\[ *T[0-9]+\]`)
 	ctx.cpuContext = regexp.MustCompile(`\[ *C[0-9]+\]`)
 	ctx.questionableFrame = regexp.MustCompile(`(\[\<[0-9a-f]+\>\])? \? `)
@@ -526,8 +526,11 @@ func (ctx *linux) stripLinePrefix(line []byte, context string, useQuestionable b
 	if context == "" {
 		return line, false
 	}
-	start := bytes.Index(line, []byte("] "))
-	line = line[start+2:]
+	// Use consoleOutputRe rather than searching for the first "] ", since util-linux >= 2.40
+	// dmesg separates timestamp and PRINTK_CALLER brackets with a space (e.g. "[ 1.23] [ T1] ").
+	if match := ctx.consoleOutputRe.FindIndex(line); match != nil {
+		line = line[match[1]:]
+	}
 	if !bytes.Contains(line, ctx.eoi) {
 		// x86_64 prefix.
 		if ctx.questionableFrame.Match(line) {
