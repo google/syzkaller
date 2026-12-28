@@ -16,6 +16,8 @@ spec:
         app: send-test-email
     spec:
       serviceAccountName: gke-email-reporter-ksa
+      # The Kubernetes API is not used.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000

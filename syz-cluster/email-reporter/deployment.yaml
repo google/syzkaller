@@ -18,6 +18,8 @@ spec:
         app: email-reporter
     spec:
       serviceAccountName: gke-email-reporter-ksa
+      # The Kubernetes API is not used.
+      automountServiceAccountToken: false
       securityContext:
         seccompProfile:
           type: RuntimeDefault

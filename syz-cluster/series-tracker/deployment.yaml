@@ -15,6 +15,8 @@ spec:
       labels:
         app: series-tracker
     spec:
+      # The Kubernetes API is not used.
+      automountServiceAccountToken: false
       securityContext:
         seccompProfile:
           type: RuntimeDefault

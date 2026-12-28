@@ -18,6 +18,8 @@ spec:
         app: web-dashboard
     spec:
       serviceAccountName: gke-service-ksa
+      # The Kubernetes API is not used.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000

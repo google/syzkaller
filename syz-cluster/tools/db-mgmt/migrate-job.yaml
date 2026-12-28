@@ -16,6 +16,8 @@ spec:
         app: db-mgmt
     spec:
       serviceAccountName: gke-db-admin-ksa
+      # The Kubernetes API is not used.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
