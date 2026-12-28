@@ -35,7 +35,8 @@ func ParsePatch(message []byte) (diff string) {
 			}
 			if ln == "" || strings.HasPrefix(ln, " ") || strings.HasPrefix(ln, "+") ||
 				strings.HasPrefix(ln, "-") || strings.HasPrefix(ln, "@") ||
-				strings.HasPrefix(ln, "================") {
+				strings.HasPrefix(ln, `\ `) || strings.HasPrefix(ln, "================") ||
+				diffExtendedHeaderRe.MatchString(ln) {
 				buf.WriteString(ln)
 				buf.WriteByte('\n')
 				continue
@@ -175,6 +176,11 @@ var diffRegexps = []*regexp.Regexp{
 	regexp.MustCompile(`^new file mode [0-9]+`),
 	regexp.MustCompile(`^Index: [^\s]`),
 }
+
+// Unlike diffRegexps, these git header lines only continue a diff: they always follow the "diff --git" line,
+// and may also appear in a patch description.
+var diffExtendedHeaderRe = regexp.MustCompile(
+	`^((old|new|deleted file) mode [0-7]+|(dis)?similarity index [0-9]+%|rename (from|to) [^\s])`)
 
 func lineMatchesDiffStart(ln string) bool {
 	for _, re := range diffRegexps {

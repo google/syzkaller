@@ -535,6 +535,126 @@ Diff
 		diff:  "",
 		title: "test empty patch",
 	},
+	{
+		text: `Subject: [PATCH] drivers/foo: fix the file endings
+
+diff --git a/drivers/foo/Kconfig b/drivers/foo/Kconfig
+index 0a207c0..cbd9ed2 100644
+--- a/drivers/foo/Kconfig
++++ b/drivers/foo/Kconfig
+@@ -1,2 +1,2 @@
+ config FOO
+-	bool
+\ No newline at end of file
++	tristate
+\ No newline at end of file
+diff --git a/drivers/foo/Makefile b/drivers/foo/Makefile
+index 422c2b7..de98044 100644
+--- a/drivers/foo/Makefile
++++ b/drivers/foo/Makefile
+@@ -1 +1 @@
+-obj-y += foo.o
+\ No newline at end of file
++obj-$(CONFIG_FOO) += foo.o
+-- 
+2.43.0
+`,
+		title: "no newline at end of file",
+		diff: `diff --git a/drivers/foo/Kconfig b/drivers/foo/Kconfig
+index 0a207c0..cbd9ed2 100644
+--- a/drivers/foo/Kconfig
++++ b/drivers/foo/Kconfig
+@@ -1,2 +1,2 @@
+ config FOO
+-	bool
+\ No newline at end of file
++	tristate
+\ No newline at end of file
+diff --git a/drivers/foo/Makefile b/drivers/foo/Makefile
+index 422c2b7..de98044 100644
+--- a/drivers/foo/Makefile
++++ b/drivers/foo/Makefile
+@@ -1 +1 @@
+-obj-y += foo.o
+\ No newline at end of file
++obj-$(CONFIG_FOO) += foo.o
+`,
+	},
+	{
+		text: `Subject: [PATCH] drivers/foo: reorganize the files
+
+The new names are shorter. This patch does a
+rename from foo_main.c to main.c, and a
+rename from foo_a.h to b.h.
+
+diff --git a/drivers/foo/foo_a.h b/drivers/foo/b.h
+similarity index 100%
+rename from drivers/foo/foo_a.h
+rename to drivers/foo/b.h
+diff --git a/drivers/foo/foo_main.c b/drivers/foo/main.c
+old mode 100755
+new mode 100644
+similarity index 96%
+rename from drivers/foo/foo_main.c
+rename to drivers/foo/main.c
+index ac9837c..7d0f6c9
+--- a/drivers/foo/foo_main.c
++++ b/drivers/foo/main.c
+@@ -1 +1 @@
+-#include "foo_b.h"
++#include "b.h"
+diff --git a/drivers/foo/old.c b/drivers/foo/old.c
+deleted file mode 100644
+index 7898192..0000000
+--- a/drivers/foo/old.c
++++ /dev/null
+@@ -1 +0,0 @@
+-int old;
+diff --git a/drivers/foo/new.c b/drivers/foo/new.c
+dissimilarity index 90%
+index 7898192..6178079 100644
+--- a/drivers/foo/new.c
++++ b/drivers/foo/new.c
+@@ -1 +1 @@
+-int a;
++int b;
+-- 
+2.43.0
+`,
+		title: "git extended headers",
+		diff: `diff --git a/drivers/foo/foo_a.h b/drivers/foo/b.h
+similarity index 100%
+rename from drivers/foo/foo_a.h
+rename to drivers/foo/b.h
+diff --git a/drivers/foo/foo_main.c b/drivers/foo/main.c
+old mode 100755
+new mode 100644
+similarity index 96%
+rename from drivers/foo/foo_main.c
+rename to drivers/foo/main.c
+index ac9837c..7d0f6c9
+--- a/drivers/foo/foo_main.c
++++ b/drivers/foo/main.c
+@@ -1 +1 @@
+-#include "foo_b.h"
++#include "b.h"
+diff --git a/drivers/foo/old.c b/drivers/foo/old.c
+deleted file mode 100644
+index 7898192..0000000
+--- a/drivers/foo/old.c
++++ /dev/null
+@@ -1 +0,0 @@
+-int old;
+diff --git a/drivers/foo/new.c b/drivers/foo/new.c
+dissimilarity index 90%
+index 7898192..6178079 100644
+--- a/drivers/foo/new.c
++++ b/drivers/foo/new.c
+@@ -1 +1 @@
+-int a;
++int b;
+`,
+	},
 }
 
 func TestFormatPatch(t *testing.T) {
