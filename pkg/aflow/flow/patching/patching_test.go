@@ -201,3 +201,56 @@ func TestValidatePatchDescription(t *testing.T) {
 	assert.Contains(t, err.Error(), "printable ASCII")
 	assert.Contains(t, err.Error(), "backticks")
 }
+
+func TestValidatePatchDescriptionTags(t *testing.T) {
+	tests := []struct {
+		name     string
+		desc     string
+		wantTags string
+	}{
+		{
+			name: "tags are rejected",
+			desc: `net: fix bug
+
+Body.
+
+Fixes: 826915b6b65e ("net: add bug")
+Cc: stable@vger.kernel.org # 95f76f51937f
+Fixes: 95f76f51937f ("net: add another bug")
+Reported-by: A <a@b.org>
+Closes: https://syzkaller.appspot.com/bug?extid=1
+Link: https://lore.kernel.org/1
+Co-developed-by: A <a@b.org>`,
+			wantTags: "Fixes, Cc, Reported-by, Closes, Link, Co-developed-by",
+		},
+		{
+			name:     "case and indentation are ignored",
+			desc:     "net: fix bug\n\nBody.\n\n  signed-off-by: A <a@b.org>\n",
+			wantTags: "signed-off-by",
+		},
+		{
+			name: "similar text is accepted",
+			desc: `link: fix bug
+
+The commit has a wrong Fixes: tag. This patch fixes: foo.
+The object is used by: foo.
+
+Call Trace:
+ foo+0x1/0x2`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := validatePatchDescription(test.desc)
+			if test.wantTags == "" {
+				require.NoError(t, err)
+				assert.Equal(t, test.desc, got)
+				return
+			}
+			require.Error(t, err)
+			require.IsType(t, aflow.BadCallError(""), err)
+			assert.Equal(t, "PatchDescription must not contain commit tags, found: "+test.wantTags+". "+
+				"Leave them out of the description, tags are added to the patch at a later step.", err.Error())
+		})
+	}
+}

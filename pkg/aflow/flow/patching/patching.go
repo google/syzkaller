@@ -411,6 +411,12 @@ The description must not contain lines starting with '#' because they will be dr
 The description must not contain lines starting with '--' or '---' (including inline code diffs)
 because they may confuse git/patch utilities.
 
+Write only the description itself, without commit tags/trailers (Fixes, Cc, Reported-by, Closes, Link,
+Signed-off-by, etc). The final patch will have the necessary tags, but they are determined separately
+and added at a later step. The texts provided to you (e.g. the additional description of the patch)
+may suggest adding some tags; ignore such suggestions.
+If the patch depends on another commit in a way that matters for backporting, explain that in prose.
+
 IMPORTANT: Do not wrap lines manually (e.g., at 80 characters); we will reformat the text
 automatically, so keep paragraphs as single lines without newlines.
 
@@ -493,6 +499,12 @@ func validatePatchDescription(desc string) (string, error) {
 	if strings.ContainsRune(desc, '`') {
 		errs = append(errs, "PatchDescription must not contain backticks (`); "+
 			"use plain text without Markdown formatting.")
+	}
+	// Tags are added at a later step (see email.FormatPatchDescription), here they would be duplicated or made up.
+	if found := findTags(desc); len(found) > 0 {
+		errs = append(errs, fmt.Sprintf("PatchDescription must not contain commit tags, found: %s. "+
+			"Leave them out of the description, tags are added to the patch at a later step.",
+			strings.Join(found, ", ")))
 	}
 	if len(errs) > 0 {
 		return "", aflow.BadCallError("%s", strings.Join(errs, "\n"))
