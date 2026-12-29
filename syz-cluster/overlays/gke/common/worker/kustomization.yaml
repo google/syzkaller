@@ -1,0 +1,28 @@
+# Copyright 2026 syzkaller project authors. All rights reserved.
+# Use of this source code is governed by Apache 2 LICENSE that can be found in the LICENSE file.
+
+resources:
+  - ../../../common/worker
+  - global-config-env.yaml
+  - kernel-disk-pvc.yaml
+  - workflow-artifacts.yaml
+
+# Unlike the minikube environment, GKE Terraform scripts will
+# pre-create the service accounts.
+
+patches:
+  - target:
+      kind: WorkflowTemplate
+      name: (boot|fuzz|retest)-action-template
+    patch: |-
+      - op: replace
+        path: /spec/templates/0/tolerations
+        value:
+          - key: "workload"
+            operator: "Equal"
+            value: "nested-vm"
+            effect: "NoSchedule"
+      - op: replace
+        path: /spec/templates/0/nodeSelector
+        value:
+          amd64-nested-virtualization: "true"
