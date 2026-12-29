@@ -87,7 +87,7 @@ func (csb *cloudStorageBackend) downloadURL(path string, publicURL bool) (string
 	return gcs.GetDownloadURL(fmt.Sprintf("%s/%s", csb.bucket, path), publicURL), nil
 }
 
-var allowedDomainsRe = regexp.MustCompile(`^storage\.googleapis\.com|storage\.cloud\.google\.com$`)
+var allowedDomainsRe = regexp.MustCompile(`^(storage\.googleapis\.com|storage\.cloud\.google\.com)$`)
 
 func (csb *cloudStorageBackend) getPath(downloadURL string) (string, error) {
 	u, err := url.Parse(downloadURL)
