@@ -23,6 +23,10 @@ patches:
               operator: "Equal"
               value: "nested-vm"
               effect: "NoSchedule"
+            - key: "disk-type"
+              operator: "Equal"
+              value: "hyperdisk-only"
+              effect: "NoSchedule"
   - target:
       kind: WorkflowTemplate
       name: (boot|fuzz|retest)-action-template
@@ -31,6 +35,32 @@ patches:
         path: /spec/templates/0/nodeSelector
         value:
           amd64-nested-virtualization: "true"
+  - target:
+      kind: WorkflowTemplate
+      name: build-action-template
+    patch: |-
+      - op: replace
+        path: /spec/templates/0/tolerations
+        value:
+            - key: "disk-type"
+              operator: "Equal"
+              value: "hyperdisk-only"
+              effect: "NoSchedule"
+  - target:
+      kind: WorkflowTemplate
+      name: (boot|build|fuzz|retest)-action-template
+    patch: |-
+      - op: replace
+        path: /spec/templates/0/affinity
+        value:
+          nodeAffinity:
+            preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                preference:
+                  matchExpressions:
+                    - key: "disk-type"
+                      operator: "In"
+                      values: ["hyperdisk-only"]
   - target:
       kind: Service
       name: web-dashboard-service
