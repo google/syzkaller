@@ -7,6 +7,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/google/syzkaller/pkg/auth"
 	"github.com/google/syzkaller/pkg/validator"
 	"github.com/stretchr/testify/assert"
 )
@@ -54,10 +55,13 @@ func TestIsDashboardClientName(t *testing.T) {
 		validator.DashClientName("cl", "client").Err.Error())
 }
 
-// nolint: dupl
 func TestIsDashboardClientKey(t *testing.T) {
 	assert.True(t, validator.DashClientKey("b311c1b497e51a628aa89e7cb954481e5f9dced2").Ok)
+	assert.True(t, validator.DashClientKey(auth.OauthMagic+"1234567890").Ok)
 	assert.False(t, validator.DashClientKey("").Ok)
+	assert.False(t, validator.DashClientKey(auth.OauthMagic).Ok)
+	assert.False(t, validator.DashClientKey("b311c1b497e51a628aa89e7cb954481e5f9dced2 trailing").Ok)
+	assert.False(t, validator.DashClientKey("leading"+auth.OauthMagic+"1234567890").Ok)
 
 	assert.Equal(t, "not a dashboard client key", validator.DashClientKey("key").Err.Error())
 	assert.Equal(t, "clientKey: not a dashboard client key",
