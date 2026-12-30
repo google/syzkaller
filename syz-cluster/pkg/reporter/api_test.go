@@ -442,3 +442,53 @@ func TestReportLevelAllSkipped(t *testing.T) {
 	assert.Empty(t, nextResp.Report.Findings)
 	assert.Equal(t, []string{"author@user.com"}, nextResp.Report.Cc)
 }
+
+func TestAutoReport(t *testing.T) {
+	env, ctx := app.TestEnvironment(t)
+	env.Config.EmailReporting = &app.EmailConfig{AutoReportDailyLimit: 2}
+	client := controller.TestServer(t, env)
+	reportClient := TestServer(t, env)
+	generator := NewGenerator(env)
+
+	reportSeries := func(extID string, findings ...*api.RawFinding) *api.SessionReport {
+		t.Helper()
+		series := controller.DummySeries()
+		series.ExtID = extID
+		controller.FakeSeriesWithFindings(t, ctx, env, client, series, controller.WithFindings(findings...))
+		require.NoError(t, generator.Process(ctx, 10))
+		resp, err := reportClient.GetNextReport(ctx, api.LKMLReporter)
+		require.NoError(t, err)
+		require.NotNil(t, resp.Report)
+		require.NoError(t, reportClient.ConfirmReport(ctx, resp.Report.ID))
+		return resp.Report
+	}
+	finding := func(title string, confirmed bool) *api.RawFinding {
+		return &api.RawFinding{
+			Title:         title,
+			TestName:      "test",
+			Report:        []byte("r"),
+			Log:           []byte("l"),
+			ConfirmedByAI: confirmed,
+		}
+	}
+
+	// AI-confirmed finding (even without repro) auto-reports (1/2 daily limit); SkipReport finding is ignored.
+	skip := finding("kernel build error", false)
+	skip.SkipReport = true
+	rep := reportSeries("series-1", finding("bug 1", true), skip)
+	assert.False(t, rep.Moderation)
+	require.Len(t, rep.Findings, 1)
+
+	// If any of the findings is not confirmed, the whole report goes to moderation.
+	modRep := reportSeries("series-2", finding("bug 2", false), finding("bug 3", true))
+	assert.True(t, modRep.Moderation)
+
+	// Manually upstreaming consumes the 2nd daily slot (2/2), so the next AI-confirmed finding goes to moderation.
+	require.NoError(t, reportClient.UpstreamReport(ctx, modRep.ID, &api.UpstreamReportReq{User: "mod"}))
+	upResp, err := reportClient.GetNextReport(ctx, api.LKMLReporter)
+	require.NoError(t, err)
+	assert.False(t, upResp.Report.Moderation)
+	require.NoError(t, reportClient.ConfirmReport(ctx, upResp.Report.ID))
+
+	assert.True(t, reportSeries("series-3", finding("bug 4", true)).Moderation)
+}

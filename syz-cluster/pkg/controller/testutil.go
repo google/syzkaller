@@ -26,6 +26,7 @@ type EntityIDs struct {
 type FakeSeriesConfig struct {
 	Direct      bool
 	ReportLevel api.ReportLevel
+	Findings    []*api.RawFinding
 }
 
 type FakeSeriesOpt func(*FakeSeriesConfig)
@@ -39,6 +40,12 @@ func WithDirect() FakeSeriesOpt {
 func WithReportLevel(level api.ReportLevel) FakeSeriesOpt {
 	return func(c *FakeSeriesConfig) {
 		c.ReportLevel = level
+	}
+}
+
+func WithFindings(findings ...*api.RawFinding) FakeSeriesOpt {
+	return func(c *FakeSeriesConfig) {
+		c.Findings = findings
 	}
 }
 
@@ -145,8 +152,11 @@ func FakeSeriesWithFindings(t *testing.T, ctx context.Context, env *app.AppEnvir
 	})
 	assert.NoError(t, err)
 
-	findings := DummyFindings()
-	for _, finding := range findings {
+	config := FakeSeriesConfig{Findings: DummyFindings()}
+	for _, opt := range opts {
+		opt(&config)
+	}
+	for _, finding := range config.Findings {
 		finding.SessionID = ids.SessionID
 		err = client.UploadFinding(ctx, finding)
 		assert.NoError(t, err)

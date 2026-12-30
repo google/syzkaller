@@ -79,6 +79,9 @@ type EmailConfig struct {
 	SubjectPrefix string `yaml:"subjectPrefix"`
 	// If set, #syz test commands are rejected and are not advertised in the reports.
 	DisableTestCommand *DisableTestCommandConfig `yaml:"disableTestCommand"`
+	// AI-confirmed findings skip moderation until this many reports (including the manually
+	// upstreamed ones) have been sent over the last 24 hours. If 0, everything is moderated.
+	AutoReportDailyLimit int `yaml:"autoReportDailyLimit"`
 }
 
 type DisableTestCommandConfig struct {
@@ -170,6 +173,9 @@ func (c AppConfig) Validate() error {
 }
 
 func (c *EmailConfig) Validate() error {
+	if c.AutoReportDailyLimit < 0 {
+		return fmt.Errorf("autoReportDailyLimit must be non-negative")
+	}
 	for _, err := range []error{
 		ensureNonEmpty("name", c.Name),
 		ensureEmail("supportEmail", c.SupportEmail),
