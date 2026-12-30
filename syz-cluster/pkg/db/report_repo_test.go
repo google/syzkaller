@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"cloud.google.com/go/spanner"
 	"github.com/google/syzkaller/syz-cluster/pkg/api"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const dummyReporter = "abcd"
@@ -112,6 +114,26 @@ func TestSessionsWithoutReports(t *testing.T) {
 	assert.NoError(t, err)
 
 	// Now only the second session must be returned.
+	list, err = sessionRepo.MissingReportList(ctx, time.Time{}, 10)
+	assert.NoError(t, err)
+	assert.Len(t, list, 1)
+	assert.Equal(t, list[0].ID, sessions[1].ID)
+
+	// A session with only SkipReport findings must not be queued for reporting.
+	skippedSession := &Session{SeriesID: series.ID}
+	skippedSession.SetFinishedAt(time.Now())
+	require.NoError(t, sessionRepo.Insert(ctx, skippedSession))
+	require.NoError(t, testsRepo.InsertOrUpdate(ctx, &SessionTest{
+		SessionID: skippedSession.ID,
+		TestName:  "build",
+		Result:    api.TestFailed,
+	}, nil))
+	require.NoError(t, findingRepo.mustStore(ctx, &Finding{
+		SessionID:  skippedSession.ID,
+		TestName:   "build",
+		Title:      "kernel build error",
+		SkipReport: spanner.NullBool{Bool: true, Valid: true},
+	}))
 	list, err = sessionRepo.MissingReportList(ctx, time.Time{}, 10)
 	assert.NoError(t, err)
 	assert.Len(t, list, 1)

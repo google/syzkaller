@@ -63,6 +63,7 @@ func (s *FindingService) Save(ctx context.Context, req *api.RawFinding) error {
 			Title:         req.Title,
 			CreatedAt:     spanner.NullTime{Time: time.Now(), Valid: true},
 			ConfirmedByAI: spanner.NullBool{Bool: req.ConfirmedByAI, Valid: req.ConfirmedByAI},
+			SkipReport:    spanner.NullBool{Bool: req.SkipReport, Valid: req.SkipReport},
 		}
 		// TODO: if it's not actually added, these blobs will be orphaned.
 		err := s.saveAssets(finding, req)
@@ -118,11 +119,15 @@ func (s *FindingService) InvalidateSession(ctx context.Context, sessionID string
 }
 
 func (s *FindingService) List(ctx context.Context, sessionID string, limit int) ([]*api.Finding, error) {
-	list, err := s.findingRepo.ListForSession(ctx, sessionID, limit)
+	list, err := s.findingRepo.ListForSession(ctx, sessionID, db.NoLimit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query the list: %w", err)
 	}
+	list = slices.DeleteFunc(list, func(f *db.Finding) bool { return f.SkipReport.Bool })
 	list = deduplicateFindings(list)
+	if limit != db.NoLimit && len(list) > limit {
+		list = list[:limit]
+	}
 	tests, err := s.sessionTestRepo.BySession(ctx, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query session tests: %w", err)

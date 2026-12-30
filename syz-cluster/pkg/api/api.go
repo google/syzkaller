@@ -131,6 +131,8 @@ type BuildRequest struct {
 	EnableConfigs []string `json:"enable_configs,omitempty"`
 	SeriesID      string   `json:"series_id"`
 	JobID         string   `json:"job_id,omitempty"`
+	// Record build errors, but don't report them (see RawFinding.SkipReport).
+	SkipReport bool `json:"skip_report,omitempty"`
 }
 
 // BuildResult is returned from the build workflow step.
@@ -207,6 +209,8 @@ type RawFinding struct {
 	CRepro           []byte `json:"c_repro"`
 	ConfirmedByAI    bool   `json:"confirmed_by_ai,omitempty"`
 	TriageTrajectory []byte `json:"triage_trajectory,omitempty"`
+	// Only show the finding on the web dashboard, don't include it in the reports.
+	SkipReport bool `json:"skip_report,omitempty"`
 }
 
 type Series struct {
