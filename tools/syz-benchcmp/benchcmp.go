@@ -135,6 +135,10 @@ func addExecSpeed(data []map[string]uint64) {
 		prev := data[i-window]
 		dx := cur["exec total"] - prev["exec total"]
 		dt := cur[*flagOver] - prev[*flagOver]
+		if dt == 0 {
+			// Unlike time, other variables (e.g. coverage) may stop growing. The speed is undefined then.
+			continue
+		}
 		cur["exec speed"] = dx * 1000 / dt
 	}
 }
