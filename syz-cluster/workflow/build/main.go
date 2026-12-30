@@ -110,11 +110,12 @@ func main() {
 		uploadReq.BuildSuccess = true
 	} else {
 		finding = &api.RawFinding{
-			SessionID: *flagSession,
-			TestName:  *flagTestName,
-			Title:     "kernel build error",
-			Report:    ret.Report,
-			Log:       ret.Log,
+			SessionID:  *flagSession,
+			TestName:   *flagTestName,
+			Title:      "kernel build error",
+			Report:     ret.Report,
+			Log:        ret.Log,
+			SkipReport: req.SkipReport,
 		}
 		log.Printf("%s", output.Bytes())
 		log.Printf("failed: %s\n%s", finding.Title, finding.Report)

@@ -109,14 +109,19 @@ func (repo *SessionRepository) ListForSeries(ctx context.Context, series *Series
 // likely be not enough to have this simple method, but for now it should be fine.
 func (repo *SessionRepository) MissingReportList(ctx context.Context, from time.Time, limit int) ([]*Session, error) {
 	stmt := spanner.Statement{
-		SQL: "SELECT * FROM Sessions WHERE FinishedAt IS NOT NULL " +
-			" AND NOT EXISTS (" +
-			"SELECT 1 FROM SessionReports WHERE SessionReports.SessionID = Sessions.ID" +
-			") AND (" +
-			"ReportLevel = 'all' OR " +
-			"((ReportLevel = 'bugs' OR ReportLevel IS NULL) AND EXISTS (" +
-			"SELECT 1 FROM Findings WHERE Findings.SessionID = Sessions.ID))" +
-			")",
+		SQL: `SELECT * FROM Sessions
+WHERE FinishedAt IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM SessionReports WHERE SessionReports.SessionID = Sessions.ID
+  )
+  AND (
+    ReportLevel = 'all' OR
+    ((ReportLevel = 'bugs' OR ReportLevel IS NULL) AND EXISTS (
+      SELECT 1 FROM Findings
+      WHERE Findings.SessionID = Sessions.ID
+        AND Findings.SkipReport IS NOT TRUE
+    ))
+  )`,
 		Params: map[string]any{},
 	}
 	if !from.IsZero() {

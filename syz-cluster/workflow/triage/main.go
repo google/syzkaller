@@ -128,6 +128,8 @@ func (triager *seriesTriager) GetVerdict(ctx context.Context, sessionID string) 
 		} else if err != nil {
 			return nil, err
 		}
+		// Only those who explicitly requested the testing are interested in build errors.
+		fuzzTask.Patched.SkipReport = !sessionInfo.Direct
 		ret.Targets = append(ret.Targets, fuzzTask)
 	}
 	if len(ret.Targets) > 0 {

@@ -191,6 +191,7 @@ type Finding struct {
 	CreatedAt           spanner.NullTime   `spanner:"CreatedAt"`
 	ConfirmedByAI       spanner.NullBool   `spanner:"ConfirmedByAI"`
 	TriageTrajectoryURI spanner.NullString `spanner:"TriageTrajectoryURI"`
+	SkipReport          spanner.NullBool   `spanner:"SkipReport"`
 }
 
 func (f *Finding) SetInvalidatedAt(t time.Time) {

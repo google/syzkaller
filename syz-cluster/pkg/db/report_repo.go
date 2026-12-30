@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"time"
 
 	"cloud.google.com/go/spanner"
 )
@@ -60,6 +61,31 @@ func (repo *ReportRepository) ListNotReported(ctx context.Context, reporter stri
 	}
 	addLimit(&stmt, limit)
 	return repo.readEntities(ctx, stmt)
+}
+
+// CountRecentUpstream counts the reports sent (or about to be sent) upstream since the given moment.
+// Replies to the explicit requests (direct sessions and jobs) are not considered.
+func (repo *ReportRepository) CountRecentUpstream(ctx context.Context,
+	reporter string, since time.Time) (int, error) {
+	stmt := spanner.Statement{
+		SQL: `SELECT COUNT(*)
+FROM SessionReports
+JOIN Sessions ON SessionReports.SessionID = Sessions.ID
+WHERE SessionReports.Reporter = @reporter
+  AND SessionReports.Moderation = FALSE
+  AND (SessionReports.ReportedAt IS NULL OR SessionReports.ReportedAt >= @since)
+  AND Sessions.JobID IS NULL
+  AND Sessions.Direct IS NOT TRUE`,
+		Params: map[string]any{
+			"reporter": reporter,
+			"since":    since,
+		},
+	}
+	var count int64
+	err := repo.client.Single().Query(ctx, stmt).Do(func(row *spanner.Row) error {
+		return row.Column(0, &count)
+	})
+	return int(count), err
 }
 
 // As report ID may be included in the email address, we'd prefer it to be shorter than a typical UUID.

@@ -40,6 +40,7 @@ emailReporting:
     message: |-
       Patch testing via #syz test is temporarily disabled.
       Sorry for the inconvenience.
+  autoReportDailyLimit: 5
 
 aiConfig:
   geminiAPIKey: "gcp-secret:syz-cluster-gemini-key"

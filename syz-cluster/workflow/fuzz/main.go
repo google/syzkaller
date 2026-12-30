@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/google/syzkaller/pkg/debugtracer"
@@ -68,11 +69,34 @@ func main() {
 	osutil.MkdirAll(artifactsDir)
 	store := &manager.DiffFuzzerStore{BasePath: artifactsDir}
 
+	// Until there's a way to pass the log.Logger object and capture all,
+	// use the global log collection.
+	const MB = 1000000
+	log.EnableLogCaching(100000, 10*MB)
+
+	start := time.Now()
+	triager := &findingTriager{
+		client:   client,
+		store:    store,
+		deadline: start.Add(d + postFuzzTriageTimeout),
+	}
+	setupCtx, setupCancel := context.WithTimeout(ctx, 5*time.Minute)
+	if err := triager.setupAI(setupCtx, config); err != nil {
+		log.Logf(0, "AI triage is disabled: %v", err)
+	} else {
+		defer triager.aiClient.Close()
+	}
+	setupCancel()
+	// Let the fuzzer continue while the previous findings are being triaged.
+	reproduced := make(chan *diff.Bug, 64)
+	var wg sync.WaitGroup
+	wg.Go(func() { triager.Loop(ctx, reproduced) })
+
 	// We want to only cancel the run() operation in order to be able to also report
 	// the final test result back.
-	runCtx, cancel := context.WithTimeout(context.Background(), d)
+	runCtx, cancel := context.WithDeadline(context.Background(), start.Add(d))
 	defer cancel()
-	err = run(runCtx, config, client, d, store)
+	err = run(runCtx, config, client, d, store, reproduced)
 	status := api.TestPassed // TODO: what about TestFailed?
 	if errors.Is(err, fuzz.ErrSkipFuzzing) {
 		status = api.TestSkipped
@@ -82,7 +106,8 @@ func main() {
 	}
 	log.Logf(0, "fuzzing is finished")
 	logFinalState(store)
-	triageUnreproducedFindings(ctx, config, client, store)
+	close(reproduced)
+	wg.Wait()
 	if err := reportStatus(ctx, config, client, status, store); err != nil {
 		app.Fatalf("failed to update the test: %v", err)
 	}
@@ -118,16 +143,11 @@ func logFinalState(store *manager.DiffFuzzerStore) {
 }
 
 func run(ctx context.Context, config *api.FuzzConfig, client *api.Client,
-	timeout time.Duration, store *manager.DiffFuzzerStore) error {
+	timeout time.Duration, store *manager.DiffFuzzerStore, reproduced chan<- *diff.Bug) error {
 	series, err := client.GetSessionSeries(ctx, *flagSession)
 	if err != nil {
 		return fmt.Errorf("failed to query the series info: %w", err)
 	}
-
-	// Until there's a way to pass the log.Logger object and capture all,
-	// use the global log collection.
-	const MB = 1000000
-	log.EnableLogCaching(100000, 10*MB)
 
 	base, err := fuzzconfig.GenerateBase(config)
 	if err != nil {
@@ -174,11 +194,8 @@ func run(ctx context.Context, config *api.FuzzConfig, client *api.Client,
 					app.Errorf("failed to report a base kernel crash %q: %v", title, err)
 				}
 			},
-			OnBug: func(ctx context.Context, bug *diff.Bug) {
-				err := reportFinding(ctx, client, bug.Report, bug.Repro, nil)
-				if err != nil {
-					app.Errorf("failed to report a finding %q: %v", bug.Report.Title, err)
-				}
+			OnBug: func(_ context.Context, bug *diff.Bug) {
+				reproduced <- bug
 			},
 			ShouldIgnoreCrash: func(ctx context.Context, title string) (bool, error) {
 				ret, err := client.BaseFindingStatus(ctx, &api.BaseFindingInfo{
@@ -314,61 +331,74 @@ func (lw *LimitedWriter) Write(p []byte) (n int, err error) {
 	return
 }
 
-func triageUnreproducedFindings(ctx context.Context, config *api.FuzzConfig, client *api.Client,
-	store *manager.DiffFuzzerStore) {
-	if *flagRepository == "" {
-		return
-	}
-	appConfig, err := app.Config()
-	if err != nil {
-		log.Logf(0, "failed to load app config for finding triage: %v", err)
-		return
-	}
-	if appConfig.AI == nil || appConfig.AI.Empty() {
-		return
-	}
+// Stop AI triage early enough to still upload the final results before the Argo step times out.
+const postFuzzTriageTimeout = 30 * time.Minute
 
-	candidates := fuzz.FilterFindingCandidates(store.List())
-	if len(candidates) == 0 {
+// findingTriager runs AI triage of the findings and reports them.
+type findingTriager struct {
+	client   *api.Client
+	store    *manager.DiffFuzzerStore
+	deadline time.Time
+
+	aiClient *triage.AIClient
+	series   *api.Series
+}
+
+// Loop handles the reproduced findings as they arrive. Once the channel is closed (= the fuzzing is
+// over), it proceeds to the crashes that were left unreproduced.
+func (t *findingTriager) Loop(ctx context.Context, reproduced <-chan *diff.Bug) {
+	// A bug may arrive twice: first with a syz reproducer, then with a C one.
+	results := map[string]*triage.AIFindingTriageResult{}
+	for bug := range reproduced {
+		title := bug.Report.Title
+		aiResult, ok := results[title]
+		if !ok && t.aiClient != nil && !bug.Report.Corrupted && len(bug.Report.Report) > 0 {
+			var err error
+			aiResult, err = t.evaluate(ctx, title, bug.Report.Report)
+			if err != nil {
+				log.Logf(0, "no AI triage for reproduced finding %q: %v", title, err)
+			}
+			results[title] = aiResult
+		}
+		// The bug is confirmed by a reproducer, so report it regardless of the AI triage result.
+		if err := reportFinding(ctx, t.client, bug.Report, bug.Repro, aiResult); err != nil {
+			app.Errorf("failed to report a finding %q: %v", title, err)
+		}
+	}
+	if t.aiClient == nil {
 		return
 	}
-
-	series, err := client.GetSessionSeries(ctx, *flagSession)
-	if err != nil || series == nil {
-		log.Logf(0, "failed to query series for AI triage: %v", err)
-		return
-	}
-	if series.IsStableRC() {
-		log.Logf(0, "skipping AI finding triage for stable RC series")
-		return
-	}
-
-	tracer := &debugtracer.GenericTracer{TraceWriter: log.VerboseWriter(0)}
-	aiClient, err := triage.NewAIClient(ctx, appConfig, tracer)
-	if err != nil {
-		log.Logf(0, "failed to initialize AI client for finding triage: %v", err)
-		return
-	}
-	defer aiClient.Close()
-
-	err = setupTriageWorkspace(config, series, tracer)
-	if err != nil {
-		log.Logf(0, "failed to prepare workspace for AI triage: %v", err)
-		return
-	}
-
-	reporter := &unreproducedReporter{
-		client:   client,
-		aiClient: aiClient,
-		store:    store,
-		series:   series,
-	}
-
-	for _, bug := range candidates {
-		if err := reporter.processFinding(ctx, bug); err != nil {
+	for _, bug := range fuzz.FilterFindingCandidates(t.store.List()) {
+		if err := t.processUnreproduced(ctx, bug); err != nil {
 			log.Logf(0, "failed to process unreproduced finding %q: %v", bug.Title, err)
 		}
 	}
+}
+
+func (t *findingTriager) setupAI(ctx context.Context, config *api.FuzzConfig) error {
+	if *flagRepository == "" {
+		return errors.New("--repository is not set")
+	}
+	appConfig, err := app.Config()
+	if err != nil {
+		return fmt.Errorf("failed to load app config: %w", err)
+	}
+	if appConfig.AI.Empty() {
+		return errors.New("AI is not configured")
+	}
+	t.series, err = t.client.GetSessionSeries(ctx, *flagSession)
+	if err != nil {
+		return fmt.Errorf("failed to query series: %w", err)
+	}
+	if t.series.IsStableRC() {
+		return errors.New("stable RC series are not supported")
+	}
+	tracer := &debugtracer.GenericTracer{TraceWriter: log.VerboseWriter(0)}
+	if err := setupTriageWorkspace(config, t.series, tracer); err != nil {
+		return fmt.Errorf("failed to prepare workspace: %w", err)
+	}
+	t.aiClient, err = triage.NewAIClient(ctx, appConfig, tracer)
+	return err
 }
 
 func setupTriageWorkspace(config *api.FuzzConfig, series *api.Series, tracer debugtracer.DebugTracer) error {
@@ -386,34 +416,38 @@ func setupTriageWorkspace(config *api.FuzzConfig, series *api.Series, tracer deb
 	return nil
 }
 
-type unreproducedReporter struct {
-	client   *api.Client
-	aiClient *triage.AIClient
-	store    *manager.DiffFuzzerStore
-	series   *api.Series
+func (t *findingTriager) evaluate(ctx context.Context, title string,
+	reportBytes []byte) (*triage.AIFindingTriageResult, error) {
+	ctx, cancel := context.WithDeadline(ctx, t.deadline)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	log.Logf(0, "evaluating finding %q with AI", title)
+	aiResult, err := t.aiClient.EvaluateFinding(ctx, t.series, string(reportBytes), *flagRepository)
+	if aiResult != nil && len(aiResult.Trajectory) > 0 {
+		t.store.SaveFile(title, "triage.html", aiResult.Trajectory)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("AI evaluation failed: %w", err)
+	}
+	return aiResult, nil
 }
 
-func (r *unreproducedReporter) processFinding(ctx context.Context, bug manager.DiffBug) error {
-	reportBytes, err := os.ReadFile(filepath.Join(r.store.BasePath, bug.Patched.Report))
+func (t *findingTriager) processUnreproduced(ctx context.Context, bug manager.DiffBug) error {
+	reportBytes, err := os.ReadFile(filepath.Join(t.store.BasePath, bug.Patched.Report))
 	if err != nil {
 		return fmt.Errorf("failed to read report: %w", err)
 	}
-
-	log.Logf(0, "evaluating unreproduced finding %q with AI", bug.Title)
-	aiResult, err := r.aiClient.EvaluateFinding(
-		ctx, r.series, string(reportBytes), *flagRepository,
-	)
-	if aiResult != nil && len(aiResult.Trajectory) > 0 {
-		r.store.SaveFile(bug.Title, "triage.html", aiResult.Trajectory)
-	}
+	aiResult, err := t.evaluate(ctx, bug.Title, reportBytes)
 	if err != nil {
-		return fmt.Errorf("AI evaluation failed: %w", err)
+		return err
 	}
 
 	var logBytes []byte
 	if bug.Patched.CrashLog != "" {
 		var readErr error
-		logBytes, readErr = os.ReadFile(filepath.Join(r.store.BasePath, bug.Patched.CrashLog))
+		logBytes, readErr = os.ReadFile(filepath.Join(t.store.BasePath, bug.Patched.CrashLog))
 		if readErr != nil {
 			return fmt.Errorf("failed to read crash log: %w", readErr)
 		}
@@ -422,7 +456,7 @@ func (r *unreproducedReporter) processFinding(ctx context.Context, bug manager.D
 	if aiResult.Introduced {
 		log.Logf(0, "AI confirmed unreproduced finding %q was introduced by patch series (reason: %s)",
 			bug.Title, aiResult.Reasoning)
-		err := reportFinding(ctx, r.client, &report.Report{
+		err := reportFinding(ctx, t.client, &report.Report{
 			Title:  bug.Title,
 			Report: reportBytes,
 			Output: logBytes,
@@ -433,7 +467,7 @@ func (r *unreproducedReporter) processFinding(ctx context.Context, bug manager.D
 	} else {
 		log.Logf(0, "AI rejected unreproduced finding %q (reason: %s)", bug.Title, aiResult.Reasoning)
 		if *flagBaseBuild != "" {
-			if bErr := r.client.UploadBaseFinding(ctx, &api.BaseFindingInfo{
+			if bErr := t.client.UploadBaseFinding(ctx, &api.BaseFindingInfo{
 				BuildID: *flagBaseBuild,
 				Title:   bug.Title,
 			}); bErr != nil {
