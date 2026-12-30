@@ -244,16 +244,21 @@ func rm(file, syscall string, target *prog.Target) {
 		if err != nil {
 			tool.Failf("failed to deserialize: %w\n%s", err, rec.Val)
 		}
+		removed := false
 		for i, v := range slices.Backward(p.Calls) {
 			if strings.Contains(v.Meta.Name, syscall) {
 				p.RemoveCall(i)
+				removed = true
 			}
+		}
+		if !removed {
+			continue
 		}
 		data := p.Serialize()
 		if len(data) > 0 {
 			db.Save(key, data, rec.Seq)
 		} else {
-			delete(db.Records, key)
+			db.Delete(key)
 		}
 	}
 	if err := db.Flush(); err != nil {

@@ -7,6 +7,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/google/syzkaller/prog"
 	"github.com/google/syzkaller/sys/targets"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDBRemoveMatchLine(t *testing.T) {
@@ -49,4 +51,43 @@ func TestDBRemoveMatchLine(t *testing.T) {
 	}
 	expected := fmt.Sprintf("%s\n", strings.Join(want, "\n"))
 	assert.Equal(t, expected, string(db1.Records["rm"].Val))
+}
+
+func TestDBRemoveWholeProgram(t *testing.T) {
+	target, err := prog.GetTarget(targets.Linux, targets.AMD64)
+	require.NoError(t, err)
+	fn := filepath.Join(t.TempDir(), "corpus.db")
+	db1, err := db.Open(fn, false)
+	require.NoError(t, err)
+	db1.Save("removed", []byte("getpid()\n"), 0)
+	db1.Save("kept", []byte("sync()\n"), 0)
+	require.NoError(t, db1.Flush())
+
+	rm(fn, "getpid", target)
+
+	db1, err = db.Open(fn, false)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]db.Record{"kept": {Val: []byte("sync()\n")}}, db1.Records)
+}
+
+func TestDBRemoveKeepsOtherRecords(t *testing.T) {
+	target, err := prog.GetTarget(targets.Linux, targets.AMD64)
+	require.NoError(t, err)
+	fn := filepath.Join(t.TempDir(), "corpus.db")
+	db1, err := db.Open(fn, false)
+	require.NoError(t, err)
+	db1.Save("empty", []byte{}, 1)
+	db1.Save("comments", []byte("# requires: arch=amd64\n"), 2)
+	db1.Save("commented", []byte("# comment\nsync()\n"), 3)
+	require.NoError(t, db1.Flush())
+	db1, err = db.Open(fn, false)
+	require.NoError(t, err)
+	want := db1.Records
+	require.Len(t, want, 3)
+
+	rm(fn, "getpid", target)
+
+	db1, err = db.Open(fn, false)
+	require.NoError(t, err)
+	assert.Equal(t, want, db1.Records)
 }
