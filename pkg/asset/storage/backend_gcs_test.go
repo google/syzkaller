@@ -41,6 +41,12 @@ func TestCloudParsePaths(t *testing.T) {
 	// Error: unknown domain.
 	_, err = obj.getPath(`https://unknown-host.com/my_bucket/folder/file.txt`)
 	assert.ErrorContains(t, err, `not allowed host: unknown-host.com`)
+	// Error: an allowed domain is only a prefix of the host.
+	_, err = obj.getPath(`https://storage.googleapis.com.unknown-host.com/my_bucket/folder/file.txt`)
+	assert.ErrorContains(t, err, `not allowed host: storage.googleapis.com.unknown-host.com`)
+	// Error: an allowed domain is only a suffix of the host.
+	_, err = obj.getPath(`https://unknown-storage.cloud.google.com/my_bucket/folder/file.txt`)
+	assert.ErrorContains(t, err, `not allowed host: unknown-storage.cloud.google.com`)
 	// Error: unknown bucket.
 	_, err = obj.getPath(`https://storage.cloud.google.com/not_my_bucket/folder/file.txt`)
 	assert.ErrorIs(t, err, ErrUnknownBucket)
