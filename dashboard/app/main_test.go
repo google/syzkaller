@@ -443,6 +443,7 @@ func TestThrottle(t *testing.T) {
 	var httpErr *HTTPError
 	c.expectTrue(errors.As(err, &httpErr))
 	c.expectEQ(httpErr.Code, http.StatusTooManyRequests)
+	c.expectEQ(httpErr.Headers["Retry-After"], []string{"1"})
 
 	// Still too frequent requests.
 	c.advanceTime(time.Millisecond)

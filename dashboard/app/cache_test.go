@@ -73,11 +73,17 @@ func TestRequesterInfoRecord(t *testing.T) {
 	var ri RequesterInfo
 	accepted := 0
 	for i := range 8 {
-		if ri.Record(t0.Add(time.Duration(i)*time.Second), cfg) {
+		if ok, _ := ri.Record(t0.Add(time.Duration(i)*time.Second), cfg); ok {
 			accepted++
 		}
 	}
 	assert.Equal(t, 4, accepted)
+
+	// Timestamps may be out of order.
+	ri = RequesterInfo{Requests: []time.Time{t0.Add(2 * time.Second), t0.Add(time.Second)}}
+	ok, retryAfter := ri.Record(t0.Add(3*time.Second), cfg)
+	assert.False(t, ok)
+	assert.Equal(t, 2*time.Second, retryAfter)
 }
 
 // Ensure we can serve pages with empty cache.

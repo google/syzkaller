@@ -276,24 +276,25 @@ type RequesterInfo struct {
 	Requests []time.Time
 }
 
-func (ri *RequesterInfo) Record(now time.Time, cfg ThrottleConfig) bool {
+func (ri *RequesterInfo) Record(now time.Time, cfg ThrottleConfig) (bool, time.Duration) {
 	ri.Requests = slices.DeleteFunc(ri.Requests, func(req time.Time) bool {
 		return now.Sub(req) >= cfg.Window
 	})
 	if len(ri.Requests) >= cfg.Limit {
-		return false
+		oldest := slices.MinFunc(ri.Requests, time.Time.Compare)
+		return false, oldest.Add(cfg.Window).Sub(now)
 	}
 	ri.Requests = append(ri.Requests, now)
-	return true
+	return true, 0
 }
 
 var ErrThrottleTooManyRetries = errors.New("all attempts to record request failed")
 
-func ThrottleRequest(ctx context.Context, requesterID string) (bool, error) {
+func ThrottleRequest(ctx context.Context, requesterID string) (bool, time.Duration, error) {
 	cfg := getConfig(ctx).Throttle
 	if cfg.Empty() || requesterID == "" {
 		// No sense to query memcached.
-		return true, nil
+		return true, 0, nil
 	}
 	key := fmt.Sprintf("requester-%s", hash.String([]byte(requesterID)))
 	const attempts = 5
@@ -301,7 +302,7 @@ func ThrottleRequest(ctx context.Context, requesterID string) (bool, error) {
 		var obj RequesterInfo
 		item, err := memcache.Gob.Get(ctx, key, &obj)
 		if err == memcache.ErrCacheMiss {
-			ok := obj.Record(timeNow(ctx), cfg)
+			ok, retryAfter := obj.Record(timeNow(ctx), cfg)
 			err = memcache.Gob.Add(ctx, &memcache.Item{
 				Key:        key,
 				Object:     obj,
@@ -311,13 +312,13 @@ func ThrottleRequest(ctx context.Context, requesterID string) (bool, error) {
 				// Conflict with another instance. Retry.
 				continue
 			}
-			return ok, err
+			return ok, retryAfter, err
 		} else if err != nil {
-			return false, err
+			return false, 0, err
 		}
 		// Update the existing object.
-		if !obj.Record(timeNow(ctx), cfg) {
-			return false, nil
+		if ok, retryAfter := obj.Record(timeNow(ctx), cfg); !ok {
+			return false, retryAfter, nil
 		}
 		item.Expiration = cfg.Window
 		item.Object = obj
@@ -325,9 +326,9 @@ func ThrottleRequest(ctx context.Context, requesterID string) (bool, error) {
 		if err == memcache.ErrCASConflict || err == memcache.ErrNotStored {
 			continue
 		} else if err != nil {
-			return false, err
+			return false, 0, err
 		}
-		return true, nil
+		return true, 0, nil
 	}
-	return false, ErrThrottleTooManyRetries
+	return false, 0, ErrThrottleTooManyRetries
 }
