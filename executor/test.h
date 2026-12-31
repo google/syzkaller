@@ -452,6 +452,66 @@ static int test_cover_reset()
 }
 #endif
 
+#if GOOS_linux
+// Checks that parse_usb_descriptor does not read a descriptor past the length it declares.
+// usb_generic_descriptor in sys/linux/vusb.txt can produce a 3-byte extra descriptor with
+// bDescriptorType USB_DT_ENDPOINT/USB_DT_INTERFACE, in which case the bytes that follow it
+// are not part of the descriptor and don't have to be mapped at all.
+static int test_usb_descriptor()
+{
+	const uint8 sentinel = 0xab;
+	uint8 buf[64];
+	memset(buf, sentinel, sizeof(buf));
+	size_t n = 0;
+	buf[n] = USB_DT_DEVICE_SIZE;
+	buf[n + 1] = USB_DT_DEVICE;
+	memset(buf + n + 2, 0, USB_DT_DEVICE_SIZE - 2);
+	n += USB_DT_DEVICE_SIZE;
+	buf[n] = USB_DT_CONFIG_SIZE;
+	buf[n + 1] = USB_DT_CONFIG;
+	memset(buf + n + 2, 0, USB_DT_CONFIG_SIZE - 2);
+	n += USB_DT_CONFIG_SIZE;
+	buf[n] = USB_DT_INTERFACE_SIZE;
+	buf[n + 1] = USB_DT_INTERFACE;
+	memset(buf + n + 2, 0, USB_DT_INTERFACE_SIZE - 2);
+	n += USB_DT_INTERFACE_SIZE;
+	// The shortest descriptor parse_usb_descriptor accepts; buf[n + 3:] stays
+	// filled with the sentinel and is not part of the parsed data.
+	buf[n] = 3;
+	buf[n + 1] = USB_DT_ENDPOINT;
+	buf[n + 2] = 0;
+	n += 3;
+
+	struct usb_device_index index;
+	if (!parse_usb_descriptor((const char*)buf, n, &index)) {
+		printf("parse_usb_descriptor failed\n");
+		return 1;
+	}
+	if (index.ifaces_num != 1 || index.ifaces[0].eps_num != 1) {
+		printf("bad ifaces_num %d or eps_num %d\n", index.ifaces_num, index.ifaces[0].eps_num);
+		return 1;
+	}
+	const uint8* desc = (const uint8*)&index.ifaces[0].eps[0].desc;
+	for (size_t i = 3; i < sizeof(index.ifaces[0].eps[0].desc); i++) {
+		if (desc[i] == sentinel) {
+			printf("endpoint descriptor byte %zu is read past bLength\n", i);
+			return 1;
+		}
+	}
+	// The same descriptor as an interface: too short for the fields the parser reads.
+	buf[n - 2] = USB_DT_INTERFACE;
+	if (!parse_usb_descriptor((const char*)buf, n, &index)) {
+		printf("parse_usb_descriptor failed\n");
+		return 1;
+	}
+	if (index.ifaces_num != 1) {
+		printf("short interface descriptor accepted, ifaces_num %d\n", index.ifaces_num);
+		return 1;
+	}
+	return 0;
+}
+#endif
+
 static struct {
 	const char* name;
 	int (*f)();
@@ -461,6 +521,7 @@ static struct {
     {"test_csum_inet_acc", test_csum_inet_acc},
 #if GOOS_linux
     {"test_cover_reset", test_cover_reset},
+    {"test_usb_descriptor", test_usb_descriptor},
 #endif
 #if GOOS_linux && (GOARCH_amd64 || GOARCH_ppc64 || GOARCH_ppc64le || GOARCH_arm64 || GOARCH_loong64)
     {"test_kvm", test_kvm},
