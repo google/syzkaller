@@ -4,6 +4,7 @@
 package csource
 
 import (
+	"bytes"
 	"fmt"
 	"math/rand"
 	"os"
@@ -457,5 +458,38 @@ func TestBuildSandbox(t *testing.T) {
 		binData, err := os.ReadFile(leakedBin)
 		require.NoError(t, err)
 		assert.Contains(t, string(binData), secretContent)
+	})
+}
+
+func TestCopyinEmptyData(t *testing.T) {
+	t.Parallel()
+	t.Run("copyin", func(t *testing.T) {
+		ctx := &context{}
+		// Include a zero-length slice with non-zero capacity, which used to let
+		// arg.Data[:1] succeed before arg.Data[0] panicked.
+		for _, data := range [][]byte{nil, {}, make([]byte, 0, 8)} {
+			var w bytes.Buffer
+			csumSeq := 0
+			ctx.copyin(&w, &csumSeq, prog.ExecCopyin{
+				Addr: 0x20000000,
+				Arg:  prog.ExecArgData{Data: data},
+			})
+			assert.Empty(t, w.String())
+		}
+	})
+
+	t.Run("kfuzztest_nil_data", func(t *testing.T) {
+		target, err := prog.GetTarget(targets.Linux, targets.AMD64)
+		require.NoError(t, err)
+		p, err := target.Deserialize([]byte(
+			`syz_kfuzztest_run(&(0x7f0000000000)='test\x00', 0x0, 0x0, &(0x7f0000000100)="")`,
+		), prog.NonStrict)
+		require.NoError(t, err)
+		ctx, err := newContext(p, Options{Procs: 1, Slowdown: 1})
+		require.NoError(t, err)
+		calls, _, err := ctx.generateProgCalls(p, false, false)
+		require.NoError(t, err)
+		require.Len(t, calls, 1)
+		assert.Contains(t, calls[0], "syz_kfuzztest_run")
 	})
 }

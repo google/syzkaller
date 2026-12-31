@@ -274,7 +274,7 @@ func (dec *execDecoder) readBlob(size uint64) []byte {
 	if dec.err != nil {
 		return nil
 	}
-	data := dec.data[:size]
+	data := dec.data[:size:size]
 	dec.data = dec.data[size:]
 	return data
 }
