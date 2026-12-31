@@ -6,6 +6,7 @@ package reproc
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,16 +21,16 @@ import (
 	"github.com/google/syzkaller/pkg/aflow/flow/common"
 	"github.com/google/syzkaller/pkg/aflow/tool/codesearcher"
 	"github.com/google/syzkaller/pkg/aflow/tool/toolkit"
+	"github.com/google/syzkaller/pkg/codesearch"
 	"github.com/google/syzkaller/pkg/csource"
 	"github.com/google/syzkaller/prog"
 )
 
-type ReproCInputs struct {
-	AgentName      string
-	TargetOS       string
-	TargetArch     string
-	TargetVMArch   string `json:",omitempty"`
-	BugDescription string
+type commonInputs struct {
+	AgentName    string
+	TargetOS     string
+	TargetArch   string
+	TargetVMArch string `json:",omitempty"`
 
 	KernelRepo   string
 	KernelCommit string
@@ -40,11 +41,107 @@ type ReproCInputs struct {
 	VM        json.RawMessage
 	Syzkaller string
 	StraceBin string
+}
+
+type ReproCInputs struct {
+	commonInputs
+	BugDescription string
 
 	// Optional prior root cause analysis from another workflow on the same bug.
 	// If present, initial-researcher verifies and builds on it instead of analyzing from scratch.
 	RootCauseAnalysis string `json:",omitempty"`
 }
+
+// TriggerBugInputs holds the inputs for the trigger-bug workflow.
+type TriggerBugInputs struct {
+	commonInputs
+	// TargetDescription describes the target to investigate (for example, a kernel
+	// function, subsystem, commit diff, KCSAN report, or variant-analysis lead).
+	TargetDescription string
+	// CheckSymbols optionally lists kernel symbol names that must exist in the
+	// compiled kernel index; the workflow fails with a FlowError before invoking
+	// any LLM if any listed symbol is absent. For now only C function definitions
+	// are supported; this will eventually be generalized to other symbol kinds.
+	CheckSymbols []string `json:",omitempty"`
+}
+
+type prepareTriggerBugDescriptionArgs struct {
+	TargetDescription string
+	CheckSymbols      []string `json:",omitempty"`
+	KernelConfig      string
+}
+
+type prepareTriggerBugDescriptionResult struct {
+	BugDescription string
+}
+
+var consoleSanitizers = []struct {
+	config string
+	name   string
+}{
+	// Ordered deterministically for stable prompts and tests.
+	// CONFIG_DEBUG_KMEMLEAK is excluded: leaks are only recognized as "BUG: memory leak"
+	// printed by a user-space checker on stderr, which ConsoleOnlyCrash ignores, so
+	// trigger-bug cannot detect memory leaks.
+	{"CONFIG_KASAN=y", "KASAN"},
+	{"CONFIG_KMSAN=y", "KMSAN"},
+	{"CONFIG_KCSAN=y", "KCSAN"},
+	{"CONFIG_UBSAN=y", "UBSAN"},
+}
+
+func extractConsoleSanitizers(kernelConfig string) string {
+	seen := make([]bool, len(consoleSanitizers))
+	for line := range strings.SplitSeq(kernelConfig, "\n") {
+		line = strings.TrimSpace(line)
+		for i, s := range consoleSanitizers {
+			if line == s.config {
+				seen[i] = true
+			}
+		}
+	}
+	var enabled []string
+	for i, s := range consoleSanitizers {
+		if seen[i] {
+			enabled = append(enabled, s.name)
+		}
+	}
+	return strings.Join(enabled, ", ")
+}
+
+func prepareTriggerBugDescriptionFunc(ctx *aflow.Context,
+	args prepareTriggerBugDescriptionArgs) (prepareTriggerBugDescriptionResult, error) {
+	desc := strings.TrimSpace(args.TargetDescription)
+	if desc == "" {
+		return prepareTriggerBugDescriptionResult{}, aflow.FlowError(errors.New("empty target description"))
+	}
+	for _, sym := range args.CheckSymbols {
+		if !codesearch.ValidKernelSymbolName(sym) {
+			return prepareTriggerBugDescriptionResult{},
+				aflow.FlowError(fmt.Errorf("invalid kernel symbol name %q", sym))
+		}
+	}
+	if sanitizers := extractConsoleSanitizers(args.KernelConfig); sanitizers != "" {
+		desc += fmt.Sprintf("\n\nThe target kernel is built with %s. Aim for a failure this kernel can detect.",
+			sanitizers)
+	}
+	return prepareTriggerBugDescriptionResult{BugDescription: desc}, nil
+}
+
+var prepareTriggerBugDescription = aflow.NewFuncAction("prepare-trigger-bug-description",
+	prepareTriggerBugDescriptionFunc)
+
+type notReproducedResult struct {
+	Reproduced        bool
+	OtherCrashReports []string
+}
+
+// onMaxAttemptsNotReproduced converts outer DoWhile exhaustion into a clean
+// Reproduced: false completion instead of an error, clearing any off-target
+// crash reports from the final iteration.
+var onMaxAttemptsNotReproduced = aflow.NewFuncAction("not-reproduced-max-attempts",
+	func(ctx *aflow.Context, args struct{}) (notReproducedResult, error) {
+		return notReproducedResult{Reproduced: false}, nil
+	})
 
 type FormatCArgs struct {
 	CandidateReproC string
@@ -391,98 +488,148 @@ func SaveReproCFunc(ctx *aflow.Context, args SaveReproCArgs) (SaveReproCResult, 
 
 var SaveReproC = aflow.NewFuncAction("save-repro-c", SaveReproCFunc)
 
-func init() {
+const (
+	maxReproCAttempts = 10
+	// Iteration 1 is the capability probe, leaving up to 4 reproduction attempts for trigger-bug.
+	maxTriggerBugAttempts = 5
+)
+
+type reproCPipelineOpts struct {
+	afterIndex      []aflow.Action
+	maxIterations   int
+	onMaxIterations aflow.Action
+}
+
+func reproCPipeline(opts reproCPipelineOpts) aflow.Action {
 	codeTools := common.CodeAccessToolsWithGit(false)
 	tools := aflow.Tools(codeTools, toolkit.ToolGetToolkit)
+	steps := []aflow.Action{
+		kernel.Checkout,
+		kernel.Build,
+		codesearcher.PrepareIndex,
+	}
+	steps = append(steps, opts.afterIndex...)
+	steps = append(steps,
+		&aflow.LLMAgent{
+			Name:                "initial-researcher",
+			Model:               aflow.CoreModel,
+			Outputs:             aflow.LLMOutputs[InitialResearchResult](),
+			MaxIterations:       100,
+			AllowPartialResults: true,
+			Instruction:         initialResearcherInstruction,
+			Prompt:              initialResearcherPrompt,
+			Tools:               tools,
+		},
+		&aflow.DoWhile{
+			MaxIterations:   opts.maxIterations,
+			While:           "ContinueSignal",
+			OnMaxIterations: opts.onMaxIterations,
+			Do: aflow.Pipeline(
+				&aflow.If{
+					Condition: "OracleFeedback",
+					Do: &aflow.LLMAgent{
+						Name:                "strategy-refiner",
+						Model:               aflow.CoreModel,
+						Reply:               "RefinedReproStrategy",
+						MaxIterations:       100,
+						AllowPartialResults: true,
+						Instruction:         refinerInstruction,
+						Prompt:              refinerPrompt,
+						Tools:               tools,
+					},
+				},
+				MergeStrategy,
+				&aflow.LLMAgent{
+					Name:  "repro-generator",
+					Model: aflow.CoreModel,
+					Outputs: aflow.ValidatedLLMOutputs[GeneratorResult, GeneratorValidationState](
+						validateGeneratorOutputs),
+					MaxIterations:       100,
+					AllowPartialResults: true,
+					Instruction:         generatorInstruction,
+					Prompt:              generatorPrompt,
+					Tools:               tools,
+				},
+				&aflow.DoWhile{
+					MaxIterations: 3,
+					While:         "CompilerError",
+					Do: aflow.Pipeline(
+						MergeReproC,
+						CompileCProg,
+						&aflow.If{
+							Condition: "CompilerError",
+							Do: &aflow.LLMAgent{
+								Name:          "repro-repairer",
+								Model:         aflow.CoreModel,
+								Reply:         "RepairedCandidateReproC",
+								MaxIterations: 50,
+								Instruction:   repairerInstruction,
+								Prompt:        repairerPrompt,
+								Tools:         tools,
+							},
+						},
+					),
+				},
+				crash.RunCRepro,
+				TruncateLog,
+				&aflow.LLMAgent{
+					Name:        "repro-oracle",
+					Model:       aflow.CoreModel,
+					Outputs:     aflow.ValidatedLLMOutputs[OracleResult, OracleValidationState](validateOracleOutputs),
+					Instruction: oracleInstruction,
+					Prompt:      oraclePrompt,
+					// The oracle only diagnoses an execution: it needs code access tools, but not the toolkit.
+					// Its verdict only steers the next attempt, so it reports a best-effort verdict
+					// instead of failing the whole workflow if it runs out of iterations.
+					Tools:               aflow.Tools(codeTools),
+					MaxIterations:       30,
+					AllowPartialResults: true,
+				},
+				LoopController,
+			),
+		},
+		SaveReproC,
+	)
+	return aflow.Pipeline(steps...)
+}
+
+func init() {
 	aflow.Register[ReproCInputs, ai.ReproCOutputs](
 		ai.WorkflowReproC,
 		"reproduce a kernel crash and generate a C reproducer",
 		&aflow.Flow{
 			Consts: map[string]any{
-				"NeedStrace": true,
+				"NeedStrace":       true,
+				"ConsoleOnlyCrash": false,
+				"TriggerBug":       false,
+			},
+			Root: reproCPipeline(reproCPipelineOpts{
+				maxIterations: maxReproCAttempts,
+			}),
+		},
+	)
+	aflow.Register[TriggerBugInputs, ai.ReproCOutputs](
+		ai.WorkflowTriggerBug,
+		"trigger a kernel bug and generate a C reproducer",
+		&aflow.Flow{
+			Consts: map[string]any{
+				"NeedStrace":        true,
+				"ConsoleOnlyCrash":  true,
+				"TriggerBug":        true,
+				"RootCauseAnalysis": "",
 			},
 			Root: aflow.Pipeline(
-				kernel.Checkout,
-				kernel.Build,
-				codesearcher.PrepareIndex,
-				&aflow.LLMAgent{
-					Name:                "initial-researcher",
-					Model:               aflow.CoreModel,
-					Outputs:             aflow.LLMOutputs[InitialResearchResult](),
-					MaxIterations:       100,
-					AllowPartialResults: true,
-					Instruction:         initialResearcherInstruction,
-					Prompt:              initialResearcherPrompt,
-					Tools:               tools,
-				},
-				&aflow.DoWhile{
-					MaxIterations: 10,
-					While:         "ContinueSignal",
-					Do: aflow.Pipeline(
+				prepareTriggerBugDescription,
+				reproCPipeline(reproCPipelineOpts{
+					afterIndex: []aflow.Action{
 						&aflow.If{
-							Condition: "OracleFeedback",
-							Do: &aflow.LLMAgent{
-								Name:                "strategy-refiner",
-								Model:               aflow.CoreModel,
-								Reply:               "RefinedReproStrategy",
-								MaxIterations:       100,
-								AllowPartialResults: true,
-								Instruction:         refinerInstruction,
-								Prompt:              refinerPrompt,
-								Tools:               tools,
-							},
+							Condition: "CheckSymbols",
+							Do:        codesearcher.CheckSymbolsExist,
 						},
-						MergeStrategy,
-						&aflow.LLMAgent{
-							Name:  "repro-generator",
-							Model: aflow.CoreModel,
-							Outputs: aflow.ValidatedLLMOutputs[GeneratorResult, GeneratorValidationState](
-								validateGeneratorOutputs),
-							MaxIterations:       100,
-							AllowPartialResults: true,
-							Instruction:         generatorInstruction,
-							Prompt:              generatorPrompt,
-							Tools:               tools,
-						},
-						&aflow.DoWhile{
-							MaxIterations: 3,
-							While:         "CompilerError",
-							Do: aflow.Pipeline(
-								MergeReproC,
-								CompileCProg,
-								&aflow.If{
-									Condition: "CompilerError",
-									Do: &aflow.LLMAgent{
-										Name:          "repro-repairer",
-										Model:         aflow.CoreModel,
-										Reply:         "RepairedCandidateReproC",
-										MaxIterations: 50,
-										Instruction:   repairerInstruction,
-										Prompt:        repairerPrompt,
-										Tools:         tools,
-									},
-								},
-							),
-						},
-						crash.RunCRepro,
-						TruncateLog,
-						&aflow.LLMAgent{
-							Name:        "repro-oracle",
-							Model:       aflow.CoreModel,
-							Outputs:     aflow.ValidatedLLMOutputs[OracleResult, OracleValidationState](validateOracleOutputs),
-							Instruction: oracleInstruction,
-							Prompt:      oraclePrompt,
-							// The oracle only diagnoses an execution: it needs code access tools, but not the toolkit.
-							// Its verdict only steers the next attempt, so it reports a best-effort verdict
-							// instead of failing the whole workflow if it runs out of iterations.
-							Tools:               aflow.Tools(codeTools),
-							MaxIterations:       30,
-							AllowPartialResults: true,
-						},
-						LoopController,
-					),
-				},
-				SaveReproC,
+					},
+					maxIterations:   maxTriggerBugAttempts,
+					onMaxIterations: onMaxAttemptsNotReproduced,
+				}),
 			),
 		},
 	)
@@ -673,12 +820,27 @@ Set 'TerminalError' to a descriptive error message ONLY if:
   re-recommend an approach that already failed or hung in a previous attempt.
 - Use the code access tools to verify kernel behavior, ioctl numbers, struct layouts and constants before
   recommending them. Never quote such values from memory. Keep tool use focused: you only need to diagnose
-  this execution, not to re-research the whole bug.{{if .BugExplanation}}
+  this execution, not to re-research the whole bug.{{if .BugExplanation}}{{if .TriggerBug}}
+- Use the provided Root Cause Analysis as an initial hypothesis to diagnose failed reproduction attempts
+  instead of re-researching from scratch, while trusting actual execution evidence if it contradicts the
+  hypothesis; do NOT use it to reject 'TitleMatches' if the triggered crash is a different genuine bug
+  matching the target described in the bug description.{{else}}
 - Use the provided Root Cause Analysis to evaluate crash equivalence ('TitleMatches') and diagnose failed
   reproduction attempts instead of re-researching the bug from scratch, while trusting actual execution
-  evidence if it contradicts the initial analysis.{{end}}
+  evidence if it contradicts the initial analysis.{{end}}{{end}}
+{{- if .TriggerBug}}
+- Never set 'TitleMatches' or 'ProbePassed' to true if 'Executed C Program' writes to '/dev/kmsg',
+  '/dev/console', or '/dev/tty*', or triggers sysrq (e.g., '/proc/sysrq-trigger'); instead set them to
+  false and instruct the generator to remove those writes. (Kernel fault injection is allowed and must
+  not be rejected.)
+- If you are asked to wrap up before finishing your analysis, set 'TitleMatches' only if you have confirmed
+  the crash is a genuine bug matching the target described in the bug description (for example, rooted in
+  or reached through the target function), never set 'TerminalError', and describe the unverified parts
+  in 'Feedback'.
+{{- else}}
 - If you are asked to wrap up before finishing your analysis, set 'TitleMatches' only if the crash titles
   match exactly, never set 'TerminalError', and describe the unverified parts in 'Feedback'.
+{{- end}}
 
 {{if .IsProbe}}
 === PHASE 1: CAPABILITY PROBING (EVALUATION) ===
@@ -695,6 +857,15 @@ Use this to guide your classification and feedback:
 The executed program was a full reproducer candidate attempting to trigger the target bug/crash.
 Use this to guide your classification and feedback:
 1. If a crash was triggered (Reproduced is true):
+{{- if .TriggerBug}}
+   - Determine if the triggered crash is a genuine kernel bug matching the target described in
+     the bug description (for example, rooted in the target function or reached through it,
+     manifesting in a caller or callee).
+   - If so, set TitleMatches to true and provide a clear technical explanation connecting the
+     crash to the target in the 'Feedback' field.
+   - If the crash is completely unrelated to the target (an unrelated collision),
+     set TitleMatches to false and explain why it is unrelated in 'Feedback'.
+{{- else}}
    - Determine if the triggered crash matches the expected bug.
    - If you conclude they represent the same underlying bug (the same root cause)
      despite different titles, crash signatures, or call traces, set TitleMatches
@@ -703,6 +874,7 @@ Use this to guide your classification and feedback:
    - If they do not represent the same bug (a completely unrelated crash/collision),
      set TitleMatches to false and explain the collision in 'Feedback'.
    - If they match exactly, set TitleMatches to true and provide a brief confirmation in 'Feedback'.
+{{- end}}
 2. If the execution was successful (exit 0) WITHOUT a crash (Reproduced is false):
    - The reproduction attempt failed to trigger the bug. Analyze the executed C program and the
      console/strace output to understand why the bug did not trigger (e.g., timing, input arguments,

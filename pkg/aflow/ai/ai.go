@@ -18,6 +18,7 @@ const (
 	WorkflowAssessmentSecurity = WorkflowType("assessment-security")
 	WorkflowRepro              = WorkflowType("repro")
 	WorkflowReproC             = WorkflowType("repro-c")
+	WorkflowTriggerBug         = WorkflowType("trigger-bug")
 	WorkflowPatchTriage        = WorkflowType("patch-triage")
 	WorkflowSeedGen            = WorkflowType("seed-gen")
 	WorkflowSeedGenFileLine    = WorkflowType("seed-gen-file-line")

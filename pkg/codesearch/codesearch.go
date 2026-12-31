@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -254,6 +255,27 @@ func (index *Index) DefinitionComment(contextFile, name string) (*EntityInfo, er
 
 func (index *Index) DefinitionSource(contextFile, name string) (*EntityInfo, error) {
 	return index.definitionSource(contextFile, name, false)
+}
+
+// maxKernelSymbolNameLen is a deliberate identifier length cap;
+// kernel KSYM_NAME_LEN is larger.
+const maxKernelSymbolNameLen = 128
+
+// validKernelSymbolNameRe matches a C identifier optionally followed by compiler
+// optimization suffixes such as .constprop.0 or .isra.0.
+var validKernelSymbolNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)*$`)
+
+// ValidKernelSymbolName reports whether name is a valid kernel symbol identifier.
+func ValidKernelSymbolName(name string) bool {
+	return len(name) <= maxKernelSymbolNameLen && validKernelSymbolNameRe.MatchString(name)
+}
+
+// HasFunction reports whether name matches an EntityKindFunction definition with a body
+// in the Clang AST index (C functions only).
+func (index *Index) HasFunction(name string) bool {
+	return slices.ContainsFunc(index.db.Definitions, func(def *Definition) bool {
+		return def.Kind == EntityKindFunction && def.Name == name
+	})
 }
 
 func (index *Index) FindFunctionAtLine(file string, line int) (*EntityInfo, error) {
