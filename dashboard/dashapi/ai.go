@@ -133,7 +133,7 @@ type NewReportResult struct {
 	Changelog   []ChangelogEntry
 	To          []string
 	Cc          []string
-	Tools       []string
+	Tools       []string // The main LLM models used to generate the patch.
 	Authors     []string
 	BaseCommit  string
 	BaseTree    string

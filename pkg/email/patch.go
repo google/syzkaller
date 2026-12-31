@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/mail"
 	"regexp"
-	"slices"
 	"strings"
 	"text/template"
 
@@ -64,7 +63,6 @@ func ParsePatch(message []byte) (diff string) {
 type PatchTemplateData struct {
 	BaseCommit  string
 	Fixes       ai.FixesTag
-	Tools       []string
 	Authors     []string
 	Recipients  []ai.Recipient
 	Links       []string
@@ -99,7 +97,6 @@ func FormatPatchDescription(description string, data PatchTemplateData) string {
 	err := patchTemplate.Execute(buf, map[string]any{
 		"description": strings.TrimSpace(description),
 		"fixes":       fixesStr,
-		"assistedBy":  formatAssistedBy(data.Tools),
 		"authors":     data.Authors,
 		"to":          to,
 		"cc":          cc,
@@ -126,8 +123,7 @@ func FormatPatch(description, diff string, data PatchTemplateData) string {
 // https://docs.kernel.org/process/coding-assistants.html
 var patchTemplate = template.Must(template.New("").Parse(`{{.description}}
 {{if .fixes}}
-Fixes: {{.fixes}}{{end}}{{if .assistedBy}}
-Assisted-by: {{.assistedBy}}{{end}}
+Fixes: {{.fixes}}{{end}}
 {{- range $addr := .reviewedBy}}
 Reviewed-by: {{$addr}}{{end}}
 {{- range $addr := .ackedBy}}
@@ -150,24 +146,6 @@ To: {{$addr}}{{end}}
 Cc: {{$addr}}{{end}}
 
 `))
-
-// formatAssistedBy formats models according to the kernel standard.
-func formatAssistedBy(tools []string) string {
-	tools = slices.Clone(tools)
-	slices.Sort(tools)
-	slices.Reverse(tools)
-	var res []string
-	for _, tool := range tools {
-		if strings.HasPrefix(tool, "gemini") {
-			tool = "Gemini:" + tool
-		}
-		if tool != "syzbot" {
-			res = append(res, tool)
-		}
-	}
-	res = append(res, "syzbot")
-	return strings.Join(res, " ")
-}
 
 var diffRegexps = []*regexp.Regexp{
 	regexp.MustCompile(`^(---|\+\+\+) [^\s]`),
