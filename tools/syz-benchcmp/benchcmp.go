@@ -119,6 +119,11 @@ func readFile(fname string) (data []map[string]uint64) {
 		if err := dec.Decode(&v); err != nil {
 			tool.Failf("failed to decode input file %v: %v", fname, err)
 		}
+		// Old bench files have the fuzzing time in seconds, new ones have it in nanoseconds.
+		// In seconds, it is at most the uptime plus one 10-second update for each VM, and there are far less than 10000 VMs.
+		if v["fuzzing"] > (v["uptime"]+10)*10000 {
+			v["fuzzing"] /= 1e9
+		}
 		data = append(data, v)
 	}
 	return
