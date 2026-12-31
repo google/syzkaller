@@ -55,9 +55,13 @@ func (ls *LocalStorage) Read(uri string) (io.ReadCloser, error) {
 	if !strings.HasPrefix(uri, localStoragePrefix) {
 		return nil, fmt.Errorf("unsupported URI type")
 	}
-	// TODO: add some other URI validation checks?
-	path := filepath.Join(ls.baseFolder, strings.TrimPrefix(uri, localStoragePrefix))
-	return os.Open(path)
+	name := strings.TrimPrefix(uri, localStoragePrefix)
+	// Write() base64-encodes the object name, and the base64 alphabet contains no dots,
+	// so decoding it also keeps ".." out of the path we are about to open.
+	if _, err := base64.StdEncoding.DecodeString(name); err != nil {
+		return nil, fmt.Errorf("invalid object name %q", name)
+	}
+	return os.Open(filepath.Join(ls.baseFolder, name))
 }
 
 func ReadAllBytes(storage Storage, uri string) ([]byte, error) {
