@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -367,30 +366,6 @@ func MergeStrategyFunc(ctx *aflow.Context, args MergeStrategyArgs) (MergeStrateg
 
 var MergeStrategy = aflow.NewFuncAction("merge-strategy", MergeStrategyFunc)
 
-type SaveReproCArgs struct {
-	Reproduced bool
-	ReproC     string
-}
-
-type SaveReproCResult struct {
-}
-
-func SaveReproCFunc(ctx *aflow.Context, args SaveReproCArgs) (SaveReproCResult, error) {
-	if !args.Reproduced || args.ReproC == "" {
-		return SaveReproCResult{}, nil
-	}
-
-	path := filepath.Join(ctx.Workdir, "repro.c")
-	err := os.WriteFile(path, []byte(args.ReproC), 0644)
-	if err != nil {
-		return SaveReproCResult{}, fmt.Errorf("failed to save repro.c: %w", err)
-	}
-	fmt.Printf("Saved reproducer to %s\n", path)
-	return SaveReproCResult{}, nil
-}
-
-var SaveReproC = aflow.NewFuncAction("save-repro-c", SaveReproCFunc)
-
 func init() {
 	codeTools := common.CodeAccessToolsWithGit(false)
 	tools := aflow.Tools(codeTools, toolkit.ToolGetToolkit)
@@ -482,7 +457,6 @@ func init() {
 						LoopController,
 					),
 				},
-				SaveReproC,
 			),
 		},
 	)
