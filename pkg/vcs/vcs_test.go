@@ -217,18 +217,10 @@ func TestGitPositionalOptionInjection(t *testing.T) {
 	assert.False(t, gitFullHashRe.MatchString("--upload-pack=sh "+c1.Hash))
 	assert.False(t, gitFullHashRe.MatchString(c1.Hash+"-extra"))
 
-	// bisectInconclusive must still extract hashes from multi-line git bisect output.
-	commits, err := git.bisectInconclusive([]byte(
-		"The first bad commit could be any of:\n" + c1.Hash + "\nWe cannot bisect more!\n",
-	))
-	require.NoError(t, err)
-	require.Len(t, commits, 1)
-	assert.Equal(t, c1.Hash, commits[0].Hash)
-
 	marker := filepath.Join(t.TempDir(), "injected")
 
 	// Without '--', git fetch parses --upload-pack=... as an option and executes it.
-	_, err = git.CheckoutBranch(dir, "--upload-pack=touch "+marker)
+	_, err := git.CheckoutBranch(dir, "--upload-pack=touch "+marker)
 	require.Error(t, err)
 	require.NoFileExists(t, marker)
 
@@ -243,7 +235,7 @@ func TestGitPositionalOptionInjection(t *testing.T) {
 	require.NoFileExists(t, marker)
 
 	// Two-arg --grep would let -q eat --end-of-options and expose --output=<marker>.
-	commits, err = git.fetchCommits("01-01-2000", "--output="+marker, "", "", []string{"-q"}, true)
+	commits, err := git.fetchCommits("01-01-2000", "--output="+marker, "", "", []string{"-q"}, true)
 	require.NoError(t, err)
 	assert.Empty(t, commits)
 	require.NoFileExists(t, marker)
@@ -253,13 +245,6 @@ func TestGitPositionalOptionInjection(t *testing.T) {
 
 	err = git.cherryPick("--help")
 	require.ErrorContains(t, err, "invalid commit")
-
-	_, err = git.Bisect("--help", c1.Hash, nil, nil)
-	require.ErrorContains(t, err, "invalid bisect revisions")
-	require.ErrorContains(t, err, "--help")
-	_, err = git.Bisect(c1.Hash, "--help", nil, nil)
-	require.ErrorContains(t, err, "invalid bisect revisions")
-	require.ErrorContains(t, err, "--help")
 
 	// Without '--', git push parses --exec=... as an option and executes it.
 	err = git.PushCommit("--exec=touch "+marker, c1.Hash)

@@ -125,6 +125,10 @@ func (ctx *fuchsia) ReleaseTag(commit string) (string, error) {
 	return ctx.repo.ReleaseTag(commit)
 }
 
+func (ctx *fuchsia) IsReleaseOrRC(commit string) (bool, error) {
+	return ctx.repo.IsReleaseOrRC(commit)
+}
+
 func (ctx *fuchsia) Contains(commit string) (bool, error) {
 	return ctx.repo.Contains(commit)
 }

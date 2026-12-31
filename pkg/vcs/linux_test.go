@@ -16,52 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestClangVersion(t *testing.T) {
-	defaultCompiler := "/some/default/compiler"
-	binDir := "/some/dir/"
-	tags := make(map[string]bool)
-
-	// No tags case.
-	actual := linuxClangPath(tags, binDir, defaultCompiler)
-	expected := binDir + "llvm-9.0.1/bin/clang"
-	assert.Equal(t, actual, expected, "unexpected clang path")
-
-	// Older tag case.
-	tags["v5.9"] = true
-	actual = linuxClangPath(tags, binDir, defaultCompiler)
-	expected = "clang-15"
-	assert.Equal(t, actual, expected, "unexpected clang path")
-
-	// Recent tag case.
-	tags["v6.15"] = true
-	actual = linuxClangPath(tags, binDir, defaultCompiler)
-	expected = defaultCompiler
-	assert.Equal(t, actual, expected, "unexpected clang path")
-}
-
-func TestGCCVersion(t *testing.T) {
-	defaultCompiler := "/some/default/compiler"
-	binDir := "/some/dir/"
-	tags := make(map[string]bool)
-
-	// No tags case.
-	actual := linuxGCCPath(tags, binDir, defaultCompiler)
-	expected := binDir + "gcc-5.5.0/bin/gcc"
-	assert.Equal(t, actual, expected, "unexpected gcc path")
-
-	// Somewhat old tag case.
-	tags["v4.12"] = true
-	actual = linuxGCCPath(tags, binDir, defaultCompiler)
-	expected = binDir + "gcc-8.1.0/bin/gcc"
-	assert.Equal(t, actual, expected, "unexpected gcc path")
-
-	// Recent tag case.
-	tags["v5.16"] = true
-	actual = linuxGCCPath(tags, binDir, defaultCompiler)
-	expected = defaultCompiler
-	assert.Equal(t, actual, expected, "unexpected gcc path")
-}
-
 func TestGetMaintainersSharedClone(t *testing.T) {
 	osutil.RequireSandbox(t)
 	originDir := osutil.SandboxTempDir(t)
@@ -86,7 +40,7 @@ git log -1 --format='%an <%ae> (maintainer:TEST)'
 		filepath.Join(originDir, subScriptRel),
 	))
 	origin.Git("add", scriptRel, subScriptRel)
-	com := origin.CommitChange("add fake get_maintainer.pl")
+	origin.CommitChange("add fake get_maintainer.pl")
 
 	cloneDir := osutil.SandboxTempDir(t)
 	_, err := osutil.RunCmd(time.Minute, "", "git", "clone", "--shared", originDir, cloneDir)
@@ -98,8 +52,8 @@ git log -1 --format='%an <%ae> (maintainer:TEST)'
 		return osutil.SandboxChown(p)
 	}))
 
-	lnx := newLinux(cloneDir, nil, "")
-	mtrs := lnx.getMaintainers(com.Hash, false)
+	mtrs, err := RunGetMaintainer(cloneDir, strings.NewReader(""), nil)
+	require.NoError(t, err)
 	require.Len(t, mtrs, 1)
 	assert.Equal(t, userEmail, mtrs[0].Address.Address)
 
