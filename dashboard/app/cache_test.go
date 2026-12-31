@@ -5,6 +5,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/google/syzkaller/dashboard/dashapi"
 	"github.com/stretchr/testify/assert"
@@ -64,6 +65,25 @@ func TestCachedBugGroups(t *testing.T) {
 		_, err = c.AuthGET(accessLevel, "/access-public")
 		c.expectOK(err)
 	}
+}
+
+func TestRequesterInfoRecord(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	cfg := ThrottleConfig{Window: 4 * time.Second, Limit: 2}
+	var ri RequesterInfo
+	accepted := 0
+	for i := range 8 {
+		if ok, _ := ri.Record(t0.Add(time.Duration(i)*time.Second), cfg); ok {
+			accepted++
+		}
+	}
+	assert.Equal(t, 4, accepted)
+
+	// Timestamps may be out of order.
+	ri = RequesterInfo{Requests: []time.Time{t0.Add(2 * time.Second), t0.Add(time.Second)}}
+	ok, retryAfter := ri.Record(t0.Add(3*time.Second), cfg)
+	assert.False(t, ok)
+	assert.Equal(t, 2*time.Second, retryAfter)
 }
 
 // Ensure we can serve pages with empty cache.

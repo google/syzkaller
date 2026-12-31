@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -140,7 +141,7 @@ func throttleRequest(ctx context.Context, w http.ResponseWriter, r *http.Request
 		log.Infof(ctx, "cannot throttle request from %q, cron %t", ip, cron)
 		return true
 	}
-	accept, err := ThrottleRequest(ctx, ip)
+	accept, retryAfter, err := ThrottleRequest(ctx, ip)
 	if errors.Is(err, ErrThrottleTooManyRetries) {
 		// We get these at peak QPS anyway, it's not an error.
 		log.Warningf(ctx, "failed to throttle: %v", err)
@@ -149,6 +150,9 @@ func throttleRequest(ctx context.Context, w http.ResponseWriter, r *http.Request
 	}
 	log.Infof(ctx, "throttling for %q: %t", ip, accept)
 	if !accept {
+		if retryAfter > 0 {
+			w.Header().Set("Retry-After", fmt.Sprintf("%.0f", math.Ceil(retryAfter.Seconds())))
+		}
 		http.Error(w, throttlingErrorMessage(ctx), http.StatusTooManyRequests)
 		return false
 	}
