@@ -65,4 +65,10 @@ func TestCheckSandboxDisabled(t *testing.T) {
 	directEnvCmd := Command("true")
 	directEnvCmd.Env = []string{"FOO=bar"}
 	assert.Error(t, Sandbox(directEnvCmd))
+
+	httpProxyCmd := Command("true")
+	require.NoError(t, Sandbox(httpProxyCmd, SandboxAllowHTTPProxy()))
+
+	conflictCmd := Command("true")
+	assert.Error(t, Sandbox(conflictCmd, SandboxAllowNet(), SandboxAllowHTTPProxy()))
 }

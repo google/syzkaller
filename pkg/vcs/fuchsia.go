@@ -70,16 +70,13 @@ func (ctx *fuchsia) initRepo() error {
 	return osutil.Rename(filepath.Join(tmpDir, "fuchsia"), ctx.dir)
 }
 
-// runFuchsia executes Fuchsia repository tooling (jiri/bootstrap) inside bwrap with host
-// networking (--share-net). Go binaries such as jiri/cipd do not understand libcurl's
-// Unix-socket socks5h://localhost/... proxy URL and would fail closed, causing initRepo()
-// to repeatedly wipe and re-bootstrap the checkout. Filesystem, PID, IPC, capability,
-// user, and environment isolation remain active, and git operations on ctx.repo still
-// use the filtered proxy.
+// runFuchsia executes Fuchsia repository tooling (jiri/bootstrap) inside bwrap with an
+// isolated network namespace and the filtered HTTP/HTTPS forward proxy. Go binaries such
+// as jiri/cipd use standard HTTP_PROXY/HTTPS_PROXY URLs over the in-sandbox loopback bridge.
 func runFuchsia(dir, command string, args ...string) ([]byte, error) {
 	cmd := osutil.Command(command, args...)
 	cmd.Dir = dir
-	if err := osutil.Sandbox(cmd, osutil.SandboxFuchsiaHostNet(), osutil.SandboxMountRW(dir)); err != nil {
+	if err := osutil.Sandbox(cmd, osutil.SandboxAllowHTTPProxy(), osutil.SandboxMountRW(dir)); err != nil {
 		return nil, err
 	}
 	return osutil.Run(time.Hour, cmd)

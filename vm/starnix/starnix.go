@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -337,15 +339,25 @@ func (inst *instance) connect() error {
 	if inst.debug {
 		log.Logf(0, "instance %s: the fuchsia instance's address is %s", inst.name, address)
 	}
-	cmd := osutil.Command(
-		"ssh",
-		"-o", "StrictHostKeyChecking=no",
-		"-o", "UserKnownHostsFile=/dev/null",
-		"-i", inst.sshPrivKey,
+	addr := strings.TrimSpace(string(address))
+	host, port := addr, 22
+	if h, p, err := net.SplitHostPort(addr); err == nil {
+		parsedPort, err := strconv.Atoi(p)
+		if err != nil || parsedPort <= 0 || parsedPort > 65535 {
+			return fmt.Errorf("invalid target ssh port in %q", addr)
+		}
+		host, port = h, parsedPort
+	}
+	if host == "" || strings.HasPrefix(host, "-") {
+		return fmt.Errorf("invalid target ssh host %q", host)
+	}
+	sshArgs := vmimpl.SSHArgs(inst.debug, inst.sshPrivKey, port, false)
+	sshArgs = append(sshArgs,
 		"-NT",
 		"-L", fmt.Sprintf("localhost:%d:localhost:7000", inst.port),
-		fmt.Sprintf("ssh://%s", bytes.Trim(address, "\n")),
+		"--", host,
 	)
+	cmd := osutil.Command("ssh", sshArgs...)
 	cmd.Stderr = os.Stderr
 	if err = cmd.Start(); err != nil {
 		return err
@@ -515,19 +527,35 @@ func (inst *instance) setFuchsiaVersion() error {
 	return nil
 }
 
-// Get the currently-selected build dir in a Fuchsia checkout.
-func getFuchsiaBuildDir(fuchsiaDir string) (string, error) {
-	fxBuildDir := filepath.Join(fuchsiaDir, ".fx-build-dir")
-	contents, err := os.ReadFile(fxBuildDir)
+// Get the currently-selected build dir relative to fuchsiaDir, confined to root.
+func getFuchsiaBuildDirRel(root *osutil.SandboxRoot, fuchsiaDir string) (string, error) {
+	contents, err := root.ReadFile(".fx-build-dir")
 	if err != nil {
-		return "", fmt.Errorf("failed to read %q: %w", fxBuildDir, err)
+		return "", fmt.Errorf("failed to read .fx-build-dir in %q: %w", fuchsiaDir, err)
 	}
-
-	buildDir := strings.TrimSpace(string(contents))
-	if !filepath.IsAbs(buildDir) {
-		buildDir = filepath.Join(fuchsiaDir, buildDir)
+	buildDir := filepath.Clean(strings.TrimSpace(string(contents)))
+	if buildDir == "" {
+		return "", fmt.Errorf("empty .fx-build-dir in %q", fuchsiaDir)
 	}
-
+	if filepath.IsAbs(buildDir) {
+		absDir, err := filepath.Abs(fuchsiaDir)
+		if err != nil {
+			return "", err
+		}
+		rel, err := filepath.Rel(absDir, buildDir)
+		if err != nil || !filepath.IsLocal(rel) {
+			if resolvedDir, rerr := filepath.EvalSymlinks(absDir); rerr == nil {
+				rel, err = filepath.Rel(resolvedDir, buildDir)
+			}
+		}
+		if err != nil || !filepath.IsLocal(rel) {
+			return "", fmt.Errorf("build dir %q is outside %q", buildDir, fuchsiaDir)
+		}
+		return rel, nil
+	}
+	if !filepath.IsLocal(buildDir) {
+		return "", fmt.Errorf("build dir %q escapes %q", buildDir, fuchsiaDir)
+	}
 	return buildDir, nil
 }
 
@@ -537,28 +565,47 @@ type toolMetadata struct {
 	Path string
 }
 
-// GetToolPath resolves a tool by name using tool_paths.json in the build dir.
+// GetToolPath resolves a tool by name using tool_paths.json in the build dir,
+// confining all reads and resolved tool paths to fuchsiaDir via SandboxRoot.
 func GetToolPath(fuchsiaDir, toolName string) (string, error) {
-	buildDir, err := getFuchsiaBuildDir(fuchsiaDir)
+	root, err := osutil.OpenSandboxRoot(fuchsiaDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+
+	buildDirRel, err := getFuchsiaBuildDirRel(root, fuchsiaDir)
 	if err != nil {
 		return "", err
 	}
 
-	jsonPath := filepath.Join(buildDir, "tool_paths.json")
-	jsonBlob, err := os.ReadFile(jsonPath)
+	jsonRel := filepath.Join(buildDirRel, "tool_paths.json")
+	jsonBlob, err := root.ReadFile(jsonRel)
 	if err != nil {
-		return "", fmt.Errorf("failed to read %q: %w", jsonPath, err)
+		return "", fmt.Errorf("failed to read %q in %q: %w", jsonRel, fuchsiaDir, err)
 	}
 	var metadataList []toolMetadata
 	if err := json.Unmarshal(jsonBlob, &metadataList); err != nil {
-		return "", fmt.Errorf("failed to parse %q: %w", jsonPath, err)
+		return "", fmt.Errorf("failed to parse %q: %w", jsonRel, err)
 	}
 
 	for _, metadata := range metadataList {
 		if metadata.Name == toolName {
-			return filepath.Join(buildDir, metadata.Path), nil
+			if filepath.IsAbs(metadata.Path) {
+				return "", fmt.Errorf("tool %q has absolute path %q", toolName, metadata.Path)
+			}
+			toolRel := filepath.Join(buildDirRel, metadata.Path)
+			if !filepath.IsLocal(toolRel) {
+				return "", fmt.Errorf("tool %q path %q escapes %q", toolName, metadata.Path, fuchsiaDir)
+			}
+			f, err := root.Open(toolRel)
+			if err != nil {
+				return "", fmt.Errorf("failed to verify tool %q at %q: %w", toolName, toolRel, err)
+			}
+			f.Close()
+			return filepath.Join(fuchsiaDir, toolRel), nil
 		}
 	}
 
-	return "", fmt.Errorf("no path found for tool %q in %q", toolName, jsonPath)
+	return "", fmt.Errorf("no path found for tool %q in %q", toolName, jsonRel)
 }

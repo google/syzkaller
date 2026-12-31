@@ -5,7 +5,6 @@ package build
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -45,18 +44,16 @@ func (st starnix) build(params Params) (ImageDetails, error) {
 	arch = "x64"
 	product := fmt.Sprintf("%s.%s", "workbench_eng", arch)
 
-	localDir := filepath.Join(params.KernelDir, "local")
-	if err := os.MkdirAll(filepath.Join(params.KernelDir, "local"), 0755); err != nil {
+	root, err := osutil.OpenSandboxRoot(params.KernelDir)
+	if err != nil {
 		return ImageDetails{}, err
 	}
-	overridePath := filepath.Join(localDir, "BUILD.gn")
-	if err := os.WriteFile(overridePath, []byte(overrideRule), 0660); err != nil {
+	defer root.Close()
+
+	if err := root.MkdirAll("local"); err != nil {
 		return ImageDetails{}, err
 	}
-	if err := osutil.SandboxChown(overridePath); err != nil {
-		return ImageDetails{}, err
-	}
-	if err := osutil.SandboxChown(localDir); err != nil {
+	if err := root.WriteFile(filepath.Join("local", "BUILD.gn"), []byte(overrideRule)); err != nil {
 		return ImageDetails{}, err
 	}
 
@@ -87,9 +84,10 @@ func (st starnix) build(params Params) (ImageDetails, error) {
 	if err != nil {
 		return ImageDetails{}, err
 	}
-	productBundlePathRaw, err := runSandboxed(
+	productBundlePathRaw, err := runSandboxedOffline(
 		30*time.Second,
 		params.KernelDir,
+		nil,
 		ffxBinary,
 		"--no-environment",
 		"-c", filepath.Join(params.KernelDir, buildSubdir, ffxBuildConfig),
@@ -100,9 +98,10 @@ func (st starnix) build(params Params) (ImageDetails, error) {
 		return ImageDetails{}, err
 	}
 	productBundlePath := strings.Trim(string(productBundlePathRaw), "\"\n")
-	fxfsPathRaw, err := runSandboxed(
+	fxfsPathRaw, err := runSandboxedOffline(
 		30*time.Second,
 		params.KernelDir,
+		nil,
 		ffxBinary,
 		"--no-environment",
 		"-c", "log.enabled=false,ffx.analytics.disabled=true,daemon.autostart=false",
@@ -114,14 +113,44 @@ func (st starnix) build(params Params) (ImageDetails, error) {
 		return ImageDetails{}, err
 	}
 	fxfsPath := strings.Trim(string(fxfsPathRaw), "\"\n")
-	if err := osutil.CopyFile(fxfsPath, filepath.Join(params.OutputDir, "image")); err != nil {
+	fxfsRel, err := relPathInKernelDir(params.KernelDir, fxfsPath)
+	if err != nil {
+		return ImageDetails{}, fmt.Errorf("invalid fxfs image path %q: %w", fxfsPath, err)
+	}
+	if err := root.CopyFileTo(fxfsRel, filepath.Join(params.OutputDir, "image")); err != nil {
 		return ImageDetails{}, err
 	}
-	kernelObjPath := filepath.Join(params.KernelDir, "out", arch, "exe.unstripped", "starnix_kernel")
-	if err := osutil.CopyFile(kernelObjPath, filepath.Join(params.OutputDir, "obj", "vmlinux")); err != nil {
+	kernelObjRel := filepath.Join("out", arch, "exe.unstripped", "starnix_kernel")
+	if err := root.CopyFileTo(kernelObjRel, filepath.Join(params.OutputDir, "obj", "vmlinux")); err != nil {
 		return ImageDetails{}, err
 	}
 	return ImageDetails{}, nil
+}
+
+func relPathInKernelDir(kernelDir, targetPath string) (string, error) {
+	if targetPath == "" {
+		return "", fmt.Errorf("empty path")
+	}
+	cleanTarget := filepath.Clean(targetPath)
+	if !filepath.IsAbs(cleanTarget) {
+		if !filepath.IsLocal(cleanTarget) {
+			return "", fmt.Errorf("path escapes kernel dir")
+		}
+		return cleanTarget, nil
+	}
+	absKernelDir, err := filepath.Abs(kernelDir)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(absKernelDir, cleanTarget); err == nil && filepath.IsLocal(rel) {
+		return rel, nil
+	}
+	if resolvedKernelDir, err := filepath.EvalSymlinks(absKernelDir); err == nil {
+		if rel, err := filepath.Rel(resolvedKernelDir, cleanTarget); err == nil && filepath.IsLocal(rel) {
+			return rel, nil
+		}
+	}
+	return "", fmt.Errorf("path is outside kernel dir %q", kernelDir)
 }
 
 func (st starnix) clean(params Params) error {

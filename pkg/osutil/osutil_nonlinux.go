@@ -63,6 +63,10 @@ func sandboxChownFile(f *os.File) error {
 	return nil
 }
 
+func sandboxChownInRoot(root *os.Root, name string) error {
+	return nil
+}
+
 func RequireSandbox(t *testing.T) {
 	t.Skip("sandboxing is only supported on linux")
 }
@@ -70,6 +74,9 @@ func RequireSandbox(t *testing.T) {
 func IsSandboxOwned(t *testing.T, path string) bool {
 	t.Skip("sandboxing is only supported on linux")
 	return false
+}
+
+func cleanupSandbox(cmd *exec.Cmd) {
 }
 
 func setPdeathsig(cmd *exec.Cmd, hardKill bool) {
