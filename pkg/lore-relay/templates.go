@@ -30,7 +30,8 @@ type TemplateData struct {
 
 func renderTemplate(name, tmplStr string, data TemplateData) (string, error) {
 	t, err := template.New(name).Funcs(template.FuncMap{
-		"quote": quote,
+		"quote":    quote,
+		"toolNote": toolNote,
 	}).Parse(tmplStr)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse template: %w", err)
@@ -71,7 +72,6 @@ func RenderBody(cfg *Config, res *dashapi.ReportPollResult) (string, error) {
 		res.Patch.Body = strings.TrimSpace(email.FormatPatchDescription(
 			res.Patch.Body, email.PatchTemplateData{
 				Fixes:       res.Patch.Fixes,
-				Tools:       res.Patch.Tools,
 				Authors:     res.Patch.Authors,
 				Recipients:  recipients,
 				Links:       res.Patch.Links,
@@ -119,6 +119,16 @@ func GenerateSubject(res *dashapi.ReportPollResult) string {
 		prefix += fmt.Sprintf(" v%d", res.Patch.Version)
 	}
 	return fmt.Sprintf("[%s] %s", prefix, res.Patch.Subject)
+}
+
+// toolNote discloses the use of LLMs, see:
+// https://docs.kernel.org/process/generated-content.html
+func toolNote(models []string) string {
+	note := "The patch was generated with the help of syzbot"
+	if len(models) > 0 {
+		note += " using " + strings.Join(models, " and ")
+	}
+	return email.WordWrap(note+".", 75)
 }
 
 func quote(s string) string {

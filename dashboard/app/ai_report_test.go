@@ -2235,3 +2235,22 @@ func (ctx *Ctx) setupNonPublicBug(t *testing.T, aiCfg *AIConfig) *aemail.Message
 	require.Equal(t, []string{"private@syzkaller.com"}, report.To)
 	return report
 }
+
+func TestMainModels(t *testing.T) {
+	span := func(typ, model string, output, thoughts int64) *aidb.TrajectorySpan {
+		return &aidb.TrajectorySpan{
+			Type:                 typ,
+			Model:                model,
+			OutputTokens:         spanner.NullInt64{Int64: output, Valid: true},
+			OutputThoughtsTokens: spanner.NullInt64{Int64: thoughts, Valid: true},
+		}
+	}
+	assert.Empty(t, mainModels(nil))
+	assert.Equal(t, []string{"deep", "core"}, mainModels([]*aidb.TrajectorySpan{
+		span("agent", "pool", 1000, 0),
+		span("llm", "core", 30, 0),
+		span("llm", "light", 40, 0),
+		span("llm", "deep", 10, 100),
+		span("llm", "core", 30, 0),
+	}))
+}

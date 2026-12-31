@@ -3,6 +3,8 @@
 {{end}}{{.Patch.Body}}
 
 ---
+{{toolNote .Patch.Tools}}
+
 {{if .Patch.Changelog}}{{range $i, $c := .Patch.Changelog}}{{if $i}}
 {{end}}v{{$c.Version}}:
 {{if $c.Text}}{{$c.Text}}

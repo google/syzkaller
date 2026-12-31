@@ -4,9 +4,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/mail"
 	"slices"
 	"strings"
@@ -448,7 +450,7 @@ func makeNewReportResult(ctx context.Context, job *aidb.Job, reporting *aidb.Job
 	if err != nil {
 		return nil, err
 	}
-	models := extractExecutedModels(trajectory)
+	models := mainModels(trajectory)
 	var to, cc []string
 	var gitAuthors []string
 	var seen []string
@@ -492,6 +494,24 @@ func makeNewReportResult(ctx context.Context, job *aidb.Job, reporting *aidb.Job
 		ReportedBy:  res.ReportedBy,
 		SuggestedBy: res.SuggestedBy,
 	}, nil
+}
+
+// mainModels returns the (at most 2) models that generated most of the output.
+func mainModels(trajectory []*aidb.TrajectorySpan) []string {
+	const maxModels = 2
+	tokens := make(map[string]int64)
+	for _, span := range trajectory {
+		// We only collect models from "llm" type spans because they represent the actual
+		// successful executions of the model. "agent" type spans represent the agent
+		// configuration and contain the full model pool (including models that might have failed).
+		if span.Type == "llm" && span.Model != "" {
+			tokens[span.Model] += span.OutputTokens.Int64 + span.OutputThoughtsTokens.Int64
+		}
+	}
+	models := slices.SortedFunc(maps.Keys(tokens), func(a, b string) int {
+		return cmp.Or(cmp.Compare(tokens[b], tokens[a]), cmp.Compare(a, b))
+	})
+	return models[:min(len(models), maxModels)]
 }
 
 func populateIterationReportResult(ctx context.Context, job *aidb.Job, reporting *aidb.JobReporting,

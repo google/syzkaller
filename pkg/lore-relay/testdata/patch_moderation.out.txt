@@ -4,7 +4,6 @@ From: "Human Approver" <human@approver.com>
 
 This patch fixes a bug by doing X and Y.
 
-Assisted-by: Gemini:gemini-1.5-pro Gemini:gemini-1.5-flash syzbot
 Signed-off-by: "Human Approver" <human@approver.com>
 To: "Joe (Company)" <maintainer@email.com>
 To: <maintainer2@email.com>
@@ -12,6 +11,9 @@ Cc: "Kernel Maintainerov" <reviewer@email.com>
 Cc: <reviewer2@email.com>
 
 ---
+The patch was generated with the help of syzbot using gemini-1.5-pro and
+gemini-1.5-flash.
+
 diff --git a/file b/file
 index 123..456 100644
 --- a/file

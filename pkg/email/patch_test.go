@@ -663,7 +663,6 @@ func TestFormatPatch(t *testing.T) {
 		diff        string
 		baseCommit  string
 		fixes       ai.FixesTag
-		tools       []string
 		authors     []string
 		recipients  []ai.Recipient
 		links       []string
@@ -707,7 +706,6 @@ Something was broken. This fixes it.
 Something was broken. This fixes it.
 
 Fixes: 9320daf2018f ("some old bug")
-Assisted-by: syzbot
 Reviewed-by: Alice <alice@test.com>
 Reviewed-by: Bob <bob@test.com>
 Acked-by: Charlie <charley@test.com>
@@ -743,7 +741,6 @@ Something was broken. This fixes it.
 
 Something was broken. This fixes it.
 
-Assisted-by: syzbot
 Signed-off-by: syzbot@kernel.org
 To: "Foo Bar" <foobar@test.com>
 Cc: <linux-kernel@vger.kernel.org>
@@ -763,7 +760,6 @@ Something was broken. This fixes it.
 			diff: `diff --git a/mm/slub.c b/mm/slub.c
 `,
 			baseCommit: "f5e343a447510a663fbf6215584a9bf8e03bfd5c",
-			tools:      []string{"gemini-3-flash-preview", "gemini-3.1-pro-preview"},
 			authors:    []string{"syzbot@kernel.org", `"Kernel Dev" <dev@kernel.org>`},
 			recipients: []ai.Recipient{
 				{Name: "Foo Bar", Email: "foobar@test.com", To: true},
@@ -772,7 +768,6 @@ Something was broken. This fixes it.
 
 Something was broken. This fixes it.
 
-Assisted-by: Gemini:gemini-3.1-pro-preview Gemini:gemini-3-flash-preview syzbot
 Signed-off-by: syzbot@kernel.org
 Signed-off-by: "Kernel Dev" <dev@kernel.org>
 To: "Foo Bar" <foobar@test.com>
@@ -788,7 +783,6 @@ base-commit: f5e343a447510a663fbf6215584a9bf8e03bfd5c
 			got := FormatPatch(test.description, test.diff, PatchTemplateData{
 				BaseCommit:  test.baseCommit,
 				Fixes:       test.fixes,
-				Tools:       test.tools,
 				Authors:     test.authors,
 				Recipients:  test.recipients,
 				Links:       test.links,
