@@ -19,7 +19,9 @@ func TestSandboxRootFIFO(t *testing.T) {
 	require.NoError(t, syscall.Mkfifo(filepath.Join(rootDir, fifo), 0600))
 
 	// Reading must fail rather than block until there is a writer.
-	_, err := root.ReadFile(fifo)
+	_, err := root.Open(fifo)
+	require.Error(t, err)
+	_, err = root.ReadFile(fifo)
 	require.Error(t, err)
 	_, err = ReadDirInRoot(rootDir, fifo)
 	require.ErrorIs(t, err, syscall.ENOTDIR)
