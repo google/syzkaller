@@ -91,8 +91,8 @@ func Sandbox(cmd *exec.Cmd, opts ...SandboxOption) error {
 	if cfg.allowNet {
 		bwrapOpts = append(bwrapOpts, bwrap.WithNetworkProxy())
 	}
-	if cfg.hostNet {
-		bwrapOpts = append(bwrapOpts, bwrap.WithHostNet())
+	if cfg.allowHTTPProxy {
+		bwrapOpts = append(bwrapOpts, bwrap.WithHTTPProxy())
 	}
 	if len(cfg.readOnly) > 0 {
 		bwrapOpts = append(bwrapOpts, bwrap.WithReadOnly(cfg.readOnly...))
@@ -172,6 +172,15 @@ func sandboxChownFile(f *os.File) error {
 	return f.Chown(int(uid), int(gid))
 }
 
+// sandboxChownInRoot changes ownership of name inside root to the sandbox user without following symlinks.
+func sandboxChownInRoot(root *os.Root, name string) error {
+	enabled, uid, gid, err := initSandbox()
+	if err != nil || !enabled {
+		return err
+	}
+	return root.Lchown(name, int(uid), int(gid))
+}
+
 func initSandbox() (bool, uint32, uint32, error) {
 	if syscall.Getuid() != 0 || os.Getenv("SYZ_DISABLE_SANDBOXING") == "yes" {
 		return false, 0, 0, nil
@@ -218,6 +227,10 @@ func IsSandboxOwned(t *testing.T, path string) bool {
 		t.Fatalf("%v has unexpected owner %v:%v", path, stat.Uid, stat.Gid)
 		return false
 	}
+}
+
+func cleanupSandbox(cmd *exec.Cmd) {
+	bwrap.Cleanup(cmd)
 }
 
 func setPdeathsig(cmd *exec.Cmd, hardKill bool) {

@@ -118,6 +118,13 @@ func Image(params Params) (details ImageDetails, err error) {
 		return
 	}
 	if key := filepath.Join(params.OutputDir, "key"); osutil.IsExist(key) {
+		fi, err := os.Lstat(key)
+		if err != nil {
+			return details, fmt.Errorf("failed to stat %v: %w", key, err)
+		}
+		if !fi.Mode().IsRegular() {
+			return details, fmt.Errorf("key %v is not a regular file", key)
+		}
 		if err := os.Chmod(key, 0600); err != nil {
 			return details, fmt.Errorf("failed to chmod 0600 %v: %w", key, err)
 		}
@@ -192,6 +199,38 @@ func getBuilder(params Params) (builder, error) {
 		return builder, nil
 	}
 	return nil, fmt.Errorf("unsupported image type %v/%v/%v", params.TargetOS, params.TargetArch, params.VMType)
+}
+
+// SupportsUntrusted reports whether the builder selected for params isolates
+// untrusted kernel builds (either inside osutil.Sandbox on Linux or inside a
+// dedicated builder VM) and is allowed for untrusted patch testing.
+func SupportsUntrusted(params Params) bool {
+	if strings.HasPrefix(params.Make, "SHELL:") {
+		return false
+	}
+	switch params.TargetOS {
+	case targets.TestOS:
+		return true
+	case targets.FreeBSD, targets.OpenBSD:
+		return bsdBuildsInVM(params)
+	case targets.Linux:
+		if runtime.GOOS != targets.Linux {
+			return false
+		}
+		switch params.VMType {
+		case targets.Starnix:
+			return false
+		case targets.GVisor, "cuttlefish", "proxyapp:android":
+			return true
+		default:
+			return true
+		}
+	case targets.Fuchsia:
+		return runtime.GOOS == targets.Linux
+	default:
+		// NetBSD, Darwin, and unknown targets run unsandboxed on the host.
+		return false
+	}
 }
 
 func compilerIdentity(compiler string) (string, error) {
@@ -395,4 +434,15 @@ var fileRes = []*regexp.Regexp{
 	regexp.MustCompile(`^([a-zA-Z0-9_\-/.]+):[0-9]+:([0-9]+:)? `),
 	regexp.MustCompile(`^(?:ld: )?(([a-zA-Z0-9_\-/.]+?)\.o):`),
 	regexp.MustCompile(`; (([a-zA-Z0-9_\-/.]+?)\.o):`),
+}
+
+// sandboxStageTempDir returns the parent directory for temporary staging
+// directories mounted into osutil.Sandbox. On Linux this is always "/tmp"
+// rather than $TMPDIR, which may point to a path forbidden by bwrap (such as
+// /var/tmp) or a 0700 root-owned directory untraversable by the sandbox user.
+func sandboxStageTempDir() string {
+	if runtime.GOOS == targets.Linux {
+		return "/tmp"
+	}
+	return ""
 }

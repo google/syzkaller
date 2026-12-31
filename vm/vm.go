@@ -109,6 +109,17 @@ func AllowsOvercommit(typ string) bool {
 	return vmimpl.Types[vmType(typ)].Overcommit
 }
 
+// SupportsUntrusted reports whether VM type typ isolates untrusted guest kernels
+// without executing repo-built binaries directly on the host.
+func SupportsUntrusted(typ string) bool {
+	switch vmType(typ) {
+	case "gce", "qemu", "cuttlefish", "test", "test-local":
+		return true
+	default:
+		return false
+	}
+}
+
 // Create creates a VM pool that can be used to create individual VMs.
 func Create(cfg *mgrconfig.Config, debug bool) (*Pool, error) {
 	typ, ok := vmimpl.Types[vmType(cfg.Type)]
