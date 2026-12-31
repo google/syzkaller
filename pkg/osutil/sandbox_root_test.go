@@ -4,6 +4,7 @@
 package osutil
 
 import (
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -139,4 +140,21 @@ func TestSandboxRootSizeLimits(t *testing.T) {
 	require.NoError(t, os.Remove(dst))
 	require.Error(t, root.copyFileTo("large.txt", dst, 6))
 	assert.NoFileExists(t, dst)
+}
+
+func TestSandboxRootOpen(t *testing.T) {
+	root, rootDir, _ := makeSandboxRoot(t)
+	require.NoError(t, WriteFile(filepath.Join(rootDir, "ok.txt"), []byte("hello")))
+
+	f, err := root.Open("ok.txt")
+	require.NoError(t, err)
+	data, err := io.ReadAll(f)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	assert.Equal(t, []byte("hello"), data)
+
+	for _, p := range []string{"../secret.txt", "escape.txt", "escapedir/secret.txt", "."} {
+		_, err := root.Open(p)
+		require.Error(t, err, p)
+	}
 }
