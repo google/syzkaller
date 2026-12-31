@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/google/syzkaller/pkg/config"
+	"github.com/google/syzkaller/pkg/hubapi"
 	"github.com/google/syzkaller/pkg/osutil"
 	"github.com/google/syzkaller/pkg/vminfo"
 	"github.com/google/syzkaller/prog"
@@ -255,6 +256,9 @@ func (cfg *Config) completeServices() error {
 			cfg.HubAddr, "hub_addr",
 		); err != nil {
 			return err
+		}
+		if err := hubapi.ValidateAddr(cfg.HubAddr); err != nil {
+			return fmt.Errorf("bad config param hub_addr: %w", err)
 		}
 	}
 	if cfg.HubDomain != "" &&
