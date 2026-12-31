@@ -15,9 +15,25 @@ spec:
       labels:
         app: series-tracker
     spec:
+      # The Kubernetes API is not used.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        runAsGroup: 10000
+        # Makes the persistent disk writable for the group.
+        fsGroup: 10000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: series-tracker-image
         image: ${IMAGE_PREFIX}series-tracker:${IMAGE_TAG}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
         volumeMounts:
         - name: series-tracker-repo-disk
           mountPath: /git-repo

@@ -16,10 +16,23 @@ spec:
         app: db-mgmt
     spec:
       serviceAccountName: gke-db-admin-ksa
+      # The Kubernetes API is not used.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        runAsGroup: 10000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: migrate
         image: ${IMAGE_PREFIX}db-mgmt:${IMAGE_TAG}
         imagePullPolicy: IfNotPresent
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
         envFrom:
           - configMapRef:
               name: global-config-env

@@ -18,9 +18,22 @@ spec:
         app: web-dashboard
     spec:
       serviceAccountName: gke-service-ksa
+      # The Kubernetes API is not used.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        runAsGroup: 10000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: web-dashboard-image
         image: ${IMAGE_PREFIX}web-dashboard:${IMAGE_TAG}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
         envFrom:
           - configMapRef:
               name: global-config-env
