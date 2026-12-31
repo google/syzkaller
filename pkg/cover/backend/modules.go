@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"debug/elf"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -97,6 +98,26 @@ func locateModules(dirs []string) (map[string]string, error) {
 	return paths, nil
 }
 
+const maxModuleSectionSize = 4 << 20 // 4 MiB
+
+func readBoundedSection(section *elf.Section, limit int64) ([]byte, error) {
+	if section.Flags&elf.SHF_COMPRESSED != 0 || strings.HasPrefix(section.Name, ".zdebug") {
+		return nil, fmt.Errorf("compressed section %v is not supported", section.Name)
+	}
+	if section.Size > uint64(limit) {
+		return nil, fmt.Errorf("section %v size %d exceeds maximum size of %d bytes", section.Name, section.Size, limit)
+	}
+	initCap := min(section.Size+bytes.MinRead, 64<<10)
+	buf := bytes.NewBuffer(make([]byte, 0, initCap))
+	if _, err := io.Copy(buf, io.LimitReader(section.Open(), limit+1)); err != nil {
+		return nil, err
+	}
+	if int64(buf.Len()) > limit {
+		return nil, fmt.Errorf("section %v exceeds maximum size of %d bytes", section.Name, limit)
+	}
+	return buf.Bytes(), nil
+}
+
 func getModuleName(path string) (string, error) {
 	file, err := elf.Open(path)
 	if err != nil {
@@ -107,7 +128,7 @@ func getModuleName(path string) (string, error) {
 	if section == nil {
 		return "", fmt.Errorf("no .modinfo section")
 	}
-	data, err := section.Data()
+	data, err := readBoundedSection(section, maxModuleSectionSize)
 	if err != nil {
 		return "", fmt.Errorf("failed to read .modinfo: %w", err)
 	}
@@ -118,7 +139,7 @@ func getModuleName(path string) (string, error) {
 	if section == nil {
 		return "", fmt.Errorf("no .gnu.linkonce.this_module section")
 	}
-	data, err = section.Data()
+	data, err = readBoundedSection(section, maxModuleSectionSize)
 	if err != nil {
 		return "", fmt.Errorf("failed to read .gnu.linkonce.this_module: %w", err)
 	}
