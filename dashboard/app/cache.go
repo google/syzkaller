@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/google/syzkaller/pkg/hash"
@@ -277,22 +277,14 @@ type RequesterInfo struct {
 }
 
 func (ri *RequesterInfo) Record(now time.Time, cfg ThrottleConfig) bool {
-	var newRequests []time.Time
-	for _, req := range ri.Requests {
-		if now.Sub(req) >= cfg.Window {
-			continue
-		}
-		newRequests = append(newRequests, req)
+	ri.Requests = slices.DeleteFunc(ri.Requests, func(req time.Time) bool {
+		return now.Sub(req) >= cfg.Window
+	})
+	if len(ri.Requests) >= cfg.Limit {
+		return false
 	}
-	newRequests = append(newRequests, now)
-	sort.Slice(ri.Requests, func(i, j int) bool { return ri.Requests[i].Before(ri.Requests[j]) })
-	// Don't store more than needed.
-	if len(newRequests) > cfg.Limit+1 {
-		newRequests = newRequests[len(newRequests)-(cfg.Limit+1):]
-	}
-	ri.Requests = newRequests
-	// Check that we satisfy the conditions.
-	return len(newRequests) <= cfg.Limit
+	ri.Requests = append(ri.Requests, now)
+	return true
 }
 
 var ErrThrottleTooManyRetries = errors.New("all attempts to record request failed")
@@ -324,23 +316,18 @@ func ThrottleRequest(ctx context.Context, requesterID string) (bool, error) {
 			return false, err
 		}
 		// Update the existing object.
-		ok := obj.Record(timeNow(ctx), cfg)
+		if !obj.Record(timeNow(ctx), cfg) {
+			return false, nil
+		}
 		item.Expiration = cfg.Window
 		item.Object = obj
 		err = memcache.Gob.CompareAndSwap(ctx, item)
 		if err == memcache.ErrCASConflict || err == memcache.ErrNotStored {
-			if ok {
-				// Only retry if we approved the query.
-				// If we denied and there was a concurrent write
-				// to the same object, it could have only denied
-				// the query as well.
-				// Our save won't change anything.
-				continue
-			}
+			continue
 		} else if err != nil {
 			return false, err
 		}
-		return ok, nil
+		return true, nil
 	}
 	return false, ErrThrottleTooManyRetries
 }
