@@ -6,9 +6,16 @@ package manager
 import (
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
 	"testing"
 
+	"github.com/google/syzkaller/pkg/mgrconfig"
 	"github.com/google/syzkaller/pkg/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHttpTemplates(t *testing.T) {
@@ -19,6 +26,36 @@ func TestHttpTemplates(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestSecurityPolicy(t *testing.T) {
+	serv := &HTTPServer{Cfg: &mgrconfig.Config{Name: "test"}}
+	policyRe := regexp.MustCompile(`^script-src 'nonce-(\w+)'; object-src 'none'; base-uri 'none'$`)
+	nonces := make(map[string]bool)
+	for _, handler := range []http.HandlerFunc{serv.httpMain, serv.httpMain, serv.httpConfig, serv.httpSyscalls} {
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		assert.Equal(t, http.StatusOK, w.Code)
+		match := policyRe.FindStringSubmatch(w.Header().Get("Content-Security-Policy"))
+		require.NotNil(t, match)
+		nonce, body := match[1], w.Body.String()
+		assert.False(t, nonces[nonce], "nonce is reused")
+		nonces[nonce] = true
+		assert.NotZero(t, strings.Count(body, "<script"))
+		assert.Equal(t, strings.Count(body, "<script"), strings.Count(body, `<script nonce="`+nonce+`">`))
+	}
+}
+
+// Inline event handlers and javascript: links are blocked by the Content-Security-Policy header.
+func TestNoInlineHandlers(t *testing.T) {
+	files, err := htmlFiles.ReadDir("html")
+	require.NoError(t, err)
+	inlineRe := regexp.MustCompile(`\son\w+=|javascript:`)
+	for _, file := range files {
+		data, err := htmlFiles.ReadFile("html/" + file.Name())
+		require.NoError(t, err)
+		assert.Empty(t, inlineRe.FindAllString(string(data), -1), "%v", file.Name())
 	}
 }
 

@@ -168,7 +168,7 @@ func localRedirectURL(dest string) string {
 func (serv *HTTPServer) httpMain(w http.ResponseWriter, r *http.Request) {
 	filterSubsystems := r.URL.Query()["subsystem"]
 	data := &UISummaryData{
-		UIPageHeader:     serv.pageHeader(r, "syzkaller"),
+		UIPageHeader:     serv.pageHeader(w, r, "syzkaller"),
 		Log:              log.CachedLogOutput(),
 		ShowCore:         serv.Cfg.MemoryDump,
 		FilterSubsystems: filterSubsystems,
@@ -271,7 +271,7 @@ func (serv *HTTPServer) textPage(w http.ResponseWriter, r *http.Request, title s
 		return
 	}
 	data := &UITextPage{
-		UIPageHeader: serv.pageHeader(r, title),
+		UIPageHeader: serv.pageHeader(w, r, title),
 		Text:         text,
 	}
 	executeTemplate(w, textTemplate, data)
@@ -304,7 +304,7 @@ func (serv *HTTPServer) httpSyscalls(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data := &UISyscallsData{
-		UIPageHeader: serv.pageHeader(r, "syscalls"),
+		UIPageHeader: serv.pageHeader(w, r, "syscalls"),
 	}
 	for c, cc := range calls {
 		var syscallID *int
@@ -343,9 +343,11 @@ func (serv *HTTPServer) httpStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := &UITextPage{
-		UIPageHeader: serv.pageHeader(r, "stats"),
+		UIPageHeader: serv.pageHeader(w, r, "stats"),
 		HTML:         html,
 	}
+	// The charts are drawn by a script from www.google.com, and it's not known to work with the policy.
+	w.Header().Del("Content-Security-Policy")
 	executeTemplate(w, textTemplate, data)
 }
 
@@ -356,7 +358,7 @@ func (serv *HTTPServer) httpVMs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := &UIVMData{
-		UIPageHeader: serv.pageHeader(r, "VMs"),
+		UIPageHeader: serv.pageHeader(w, r, "VMs"),
 	}
 	// TODO: we could also query vmLoop for VMs that are idle (waiting to start reproducing),
 	// and query the exact bug that is being reproduced by a VM.
@@ -474,7 +476,7 @@ func (serv *HTTPServer) httpCrash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := UICrashPage{
-		UIPageHeader: serv.pageHeader(r, info.Title),
+		UIPageHeader: serv.pageHeader(w, r, info.Title),
 		UICrashType:  makeUICrashType(info, serv.StartTime, nil),
 	}
 	executeTemplate(w, crashTemplate, data)
@@ -487,7 +489,7 @@ func (serv *HTTPServer) httpCorpus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := UICorpusPage{
-		UIPageHeader: serv.pageHeader(r, "corpus"),
+		UIPageHeader: serv.pageHeader(w, r, "corpus"),
 		Call:         r.FormValue("call"),
 		RawCover:     serv.Cfg.RawCover,
 	}
@@ -667,6 +669,7 @@ func (serv *HTTPServer) httpCoverCover(w http.ResponseWriter, r *http.Request, f
 		Filter: coverFilter,
 		Debug:  r.FormValue("debug") != "",
 		Force:  r.FormValue("force") != "",
+		Nonce:  pages.SetSecurityPolicy(w),
 	}
 
 	type handlerFuncType func(w io.Writer, params cover.HandlerParams) error
@@ -746,7 +749,7 @@ func (serv *HTTPServer) httpCoverFallback(w http.ResponseWriter, r *http.Request
 		calls[id] = append(calls[id], errno)
 	}
 	data := &UIFallbackCoverData{
-		UIPageHeader: serv.pageHeader(r, "fallback coverage"),
+		UIPageHeader: serv.pageHeader(w, r, "fallback coverage"),
 	}
 	if obj := serv.EnabledSyscalls.Load(); obj != nil {
 		for call := range obj.(map[*prog.Syscall]bool) {
@@ -804,7 +807,7 @@ func (serv *HTTPServer) httpPrio(w http.ResponseWriter, r *http.Request) {
 	prios, generatable := serv.Cfg.Target.CalculatePriorities(progs, enabled)
 
 	data := &UIPrioData{
-		UIPageHeader: serv.pageHeader(r, "syscall priorities"),
+		UIPageHeader: serv.pageHeader(w, r, "syscall priorities"),
 		Call:         callName,
 	}
 	for i, p := range prios[call.ID] {
@@ -895,7 +898,7 @@ func (serv *HTTPServer) httpDebugInput(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	data := UIRawCoverPage{
-		UIPageHeader: serv.pageHeader(r, "raw coverage"),
+		UIPageHeader: serv.pageHeader(w, r, "raw coverage"),
 		Calls:        calls,
 	}
 	executeTemplate(w, rawCoverTemplate, data)
@@ -1067,7 +1070,7 @@ func (serv *HTTPServer) httpJobs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := UIJobList{
-		UIPageHeader: serv.pageHeader(r, pageTitle),
+		UIPageHeader: serv.pageHeader(w, r, pageTitle),
 	}
 	switch jobType {
 	case fuzzer.JobTriage:
@@ -1240,9 +1243,11 @@ type UIPageHeader struct {
 	GitRevisionLink string
 	ExpertMode      bool
 	Paused          bool
+	// Nonce of the scripts on the page, see pages.SetSecurityPolicy.
+	Nonce string
 }
 
-func (serv *HTTPServer) pageHeader(r *http.Request, title string) UIPageHeader {
+func (serv *HTTPServer) pageHeader(w http.ResponseWriter, r *http.Request, title string) UIPageHeader {
 	revision, revisionLink := prog.GitRevisionBase, ""
 	if len(revision) > 8 {
 		revisionLink = vcs.LogLink(vcs.SyzkallerRepo, revision)
@@ -1261,11 +1266,12 @@ func (serv *HTTPServer) pageHeader(r *http.Request, title string) UIPageHeader {
 		GitRevisionLink: revisionLink,
 		ExpertMode:      serv.expertMode,
 		Paused:          serv.paused,
+		Nonce:           pages.SetSecurityPolicy(w),
 	}
 }
 
 func createPage(name string, data any) *template.Template {
-	templ := pages.Create(fmt.Sprintf(string(mustReadHTML("common")), mustReadHTML(name)))
+	templ := pages.CreateWithNonce(fmt.Sprintf(string(mustReadHTML("common")), mustReadHTML(name)))
 	templTypes = append(templTypes, templType{
 		templ: templ,
 		data:  data,

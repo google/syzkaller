@@ -37,17 +37,17 @@ Use of this source code is governed by Apache 2 LICENSE that can be found in the
 	<caption>Crashes:</caption>
 	<thead>
 	<tr>
-		<th><a onclick="return sortTable(this, 'Description', textSort)" href="#">Description</a></th>
-		<th><a onclick="return sortTable(this, 'Subsystems', textSort)" href="#">Subsystems</a></th>
-		<th><a onclick="return sortTable(this, 'Rank', numSort)" href="#">Rank</a></th>
-		<th><a onclick="return sortTable(this, 'Count', numSort)" href="#">Count</a></th>
-		<th><a onclick="return sortTable(this, 'First Time', textSort, true)" href="#">First Time</a></th>
-		<th><a onclick="return sortTable(this, 'Last Time', textSort, true)" href="#">Last Time</a></th>
-		<th><a onclick="return sortTable(this, 'Report', textSort)" href="#">Report</a></th>
+		<th><a data-sort="textSort" href="#">Description</a></th>
+		<th><a data-sort="textSort" href="#">Subsystems</a></th>
+		<th><a data-sort="numSort" href="#">Rank</a></th>
+		<th><a data-sort="numSort" href="#">Count</a></th>
+		<th><a data-sort="textSort" data-sort-desc href="#">First Time</a></th>
+		<th><a data-sort="textSort" data-sort-desc href="#">Last Time</a></th>
+		<th><a data-sort="textSort" href="#">Report</a></th>
 		{{if .ShowCore}}
-		<th><a onclick="return sortTable(this, 'Core', textSort)" href="#">Core</a></th>
+		<th><a data-sort="textSort" href="#">Core</a></th>
 		{{end}}
-		<th><a onclick="return sortTable(this, 'Repro Attempts', numSort)" href="#">Repro Attempts</a></th>
+		<th><a data-sort="numSort" href="#">Repro Attempts</a></th>
 	</tr>
 	</thead>
 	<tbody>
@@ -155,7 +155,7 @@ Use of this source code is governed by Apache 2 LICENSE that can be found in the
 <textarea id="log_textarea" readonly rows="20" wrap=off>
 {{.Log}}
 </textarea>
-<script>
+<script nonce="{{.Nonce}}">
 	var textarea = document.getElementById("log_textarea");
 	textarea.scrollTop = textarea.scrollHeight;
 

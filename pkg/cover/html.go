@@ -31,6 +31,8 @@ type HandlerParams struct {
 	Filter map[uint64]struct{}
 	Debug  bool
 	Force  bool
+	// Nonce of the scripts in the HTML reports, if they are sent with a Content-Security-Policy header.
+	Nonce string
 }
 
 func (rg *ReportGenerator) DoHTML(w io.Writer, params HandlerParams) error {
@@ -42,6 +44,7 @@ func (rg *ReportGenerator) DoHTML(w io.Writer, params HandlerParams) error {
 	d := &templateData{
 		Root:     new(templateDir),
 		RawCover: rg.rawCoverEnabled,
+		Nonce:    params.Nonce,
 	}
 	haveProgs := len(progs) > 1 || progs[0].Data != ""
 	fileOpenErr := fmt.Errorf("failed to open/locate any source file")
@@ -756,7 +759,7 @@ func fileContents(file *file, lines [][]byte, haveProgs bool) string {
 		if haveProgs {
 			prog, count := "", "     "
 			if line := file.lines[i+1]; len(line.progCount) != 0 {
-				prog = fmt.Sprintf("onclick='onProgClick(%v, this)'", line.progIndex)
+				prog = fmt.Sprintf("data-prog='%v'", line.progIndex)
 				count = fmt.Sprintf("% 5v", len(line.progCount))
 				buf.WriteString(fmt.Sprintf("<span %v>%v</span> ", prog, count))
 			}
@@ -964,6 +967,7 @@ type templateData struct {
 	Progs     []templateProg
 	Functions []template.HTML
 	RawCover  bool
+	Nonce     string
 }
 
 type templateProg struct {

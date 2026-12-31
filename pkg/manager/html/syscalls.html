@@ -7,12 +7,12 @@ Use of this source code is governed by Apache 2 LICENSE that can be found in the
 	<caption>Per-syscall coverage:</caption>
 	<thead>
 	<tr>
-		<th><a onclick="return sortTable(this, 'Syscall', textSort)" href="#">Syscall</a></th>
-		<th><a onclick="return sortTable(this, 'Inputs', numSort)" href="#" title="Number of inputs in the corpus added because of this syscall">Inputs</a></th>
-		<th><a onclick="return sortTable(this, 'Total', numSort)" href="#" title="Total number of inputs in the corpus that contain this syscall">Total</a></th>
-		<th><a onclick="return sortTable(this, 'Coverage', numSort)" href="#" title="Coverage achieved by this syscall">Coverage</a></th>
-		<th><a onclick="return sortTable(this, 'Cover overflows', numSort)" href="#" title="Number of times coverage buffer has overflowed on this syscall">Cover overflows</a></th>
-		<th><a onclick="return sortTable(this, 'Comps overflows', numSort)" href="#" title="Number of times comparisons buffer has overflowed on this syscall">Comps overflows</a></th>
+		<th><a data-sort="textSort" href="#">Syscall</a></th>
+		<th><a data-sort="numSort" href="#" title="Number of inputs in the corpus added because of this syscall">Inputs</a></th>
+		<th><a data-sort="numSort" href="#" title="Total number of inputs in the corpus that contain this syscall">Total</a></th>
+		<th><a data-sort="numSort" href="#" title="Coverage achieved by this syscall">Coverage</a></th>
+		<th><a data-sort="numSort" href="#" title="Number of times coverage buffer has overflowed on this syscall">Cover overflows</a></th>
+		<th><a data-sort="numSort" href="#" title="Number of times comparisons buffer has overflowed on this syscall">Comps overflows</a></th>
 		<th>Prio</th>
 	</tr>
 	</thead>
