@@ -70,6 +70,7 @@ typedef enum {
 	SYZOS_API_TASK_SWITCH = 397,
 	SYZOS_API_MEM_SSE = 398,
 	SYZOS_API_NESTED_AMD_NPT32_PATCH_PTE = 399,
+	SYZOS_API_WRMSR_MASK = 400,
 	SYZOS_API_STOP, // Must be the last one
 } syzos_api_id;
 
@@ -667,6 +668,7 @@ GUEST_CODE static void guest_handle_xsetbv(struct api_call_2* cmd);
 GUEST_CODE static void guest_handle_mem_avx(struct api_call_4* cmd);
 GUEST_CODE static void guest_handle_task_switch(struct api_call_2* cmd, uint64 cpu_id);
 GUEST_CODE static void guest_handle_mem_sse(struct api_call_4* cmd);
+GUEST_CODE static void guest_handle_wrmsr_mask(struct api_call_4* cmd);
 
 typedef enum {
 	UEXIT_END = (uint64)-1,
@@ -973,6 +975,9 @@ guest_main(uint64 cpu)
 		} else if (call == SYZOS_API_NESTED_AMD_NPT32_PATCH_PTE) {
 			// Patch a cached 32-bit/PAE L2 NPT leaf PTE in place to exercise shadow NPT SPTE sync.
 			guest_handle_nested_amd_npt32_patch_pte((struct api_call_nested_amd_npt32_patch*)cmd, cpu);
+		} else if (call == SYZOS_API_WRMSR_MASK) {
+			// Read-modify-write an MSR using ((old & ~unset) | set) ^ flip masks.
+			guest_handle_wrmsr_mask((struct api_call_4*)cmd);
 		}
 		addr += cmd->size;
 		size -= cmd->size;
@@ -1025,7 +1030,7 @@ GUEST_CODE static noinline uint64 api_call_min_size(uint64 call_id)
 	    (call == SYZOS_API_NESTED_INTEL_POST_INTR) ||
 	    (call == SYZOS_API_NESTED_AMD_SET_INTERCEPT) ||
 	    (call == SYZOS_API_SMM_STATE_WRITE_MASK) || (call == SYZOS_API_MEM_AVX) ||
-	    (call == SYZOS_API_MEM_SSE))
+	    (call == SYZOS_API_MEM_SSE) || (call == SYZOS_API_WRMSR_MASK))
 		return sizeof(struct api_call_4);
 	if ((call == SYZOS_API_NESTED_MAP_PAGES) ||
 	    (call == SYZOS_API_NESTED_INTEL_VMWRITE_MASK) ||
@@ -1113,6 +1118,18 @@ GUEST_CODE static noinline uint64 rdmsr(uint64 msr_id)
 GUEST_CODE static noinline void guest_handle_rdmsr(uint64 reg)
 {
 	(void)rdmsr(reg);
+}
+
+// Read-modify-write an MSR using ((old & ~unset_mask) | set_mask) ^ flip_mask.
+GUEST_CODE static noinline void guest_handle_wrmsr_mask(struct api_call_4* cmd)
+{
+	uint64 reg = cmd->args[0];
+	uint64 set_mask = cmd->args[1];
+	uint64 unset_mask = cmd->args[2];
+	uint64 flip_mask = cmd->args[3];
+	uint64 val = rdmsr(reg);
+	val = ((val & ~unset_mask) | set_mask) ^ flip_mask;
+	wrmsr(reg, val);
 }
 
 // Read IA32_PERF_GLOBAL_CTRL if it exists, return 0 otherwise.
