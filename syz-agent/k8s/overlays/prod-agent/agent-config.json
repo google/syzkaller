@@ -61,6 +61,7 @@
         "count": 3,
         "cpu": 2,
         "mem": 4096,
+        "cmdline": "root=/dev/vda2",
         "qemu_args": "-machine virt,virtualization=on -cpu max -accel tcg,thread=multi"
       }
     },
@@ -97,6 +98,7 @@
         "count": 3,
         "cpu": 2,
         "mem": 4096,
+        "cmdline": "root=/dev/vda2",
         "qemu_args": "-machine virt,virtualization=on -cpu max -accel tcg,thread=multi"
       }
     },

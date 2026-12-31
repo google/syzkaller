@@ -21,6 +21,7 @@ import (
 	"github.com/google/syzkaller/dashboard/dashapi"
 	"github.com/google/syzkaller/pkg/aflow/ai"
 	"github.com/google/syzkaller/pkg/email"
+	"github.com/google/syzkaller/sys/targets"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/appengine/v2/memcache"
@@ -775,6 +776,107 @@ func TestAIPatchIterationSuccess(t *testing.T) {
 	require.True(t, loadedComments[0].Processed)
 
 	testExtendedPatchIteration(t, c, resp, gotResult)
+}
+
+func TestAIPatchIterationInferVMType(t *testing.T) {
+	c := NewSpannerCtx(t)
+	defer c.Close()
+
+	c.SetAIConfig("ains", &AIConfig{
+		Stages: []AIPatchStageConfig{
+			{Name: "moderation", ServingIntegration: "lore", MailingList: "moderation@test.com", AddressComments: true},
+		},
+	})
+
+	build := testBuild(1)
+	build.Arch = targets.ARM64
+	build.VMArch = targets.ARM64
+	build.BuildEnv = dashapi.BuildEnv{VMType: "gce"}
+	c.aiClient.UploadBuild(build)
+	crash := testCrashWithRepro(build, 1)
+	c.aiClient.ReportCrash(crash)
+	extID := c.aiClient.pollEmailExtID()
+
+	c.pollAIWorkflow(t, ai.WorkflowPatching)
+	jobID := c.createAIJob(extID, string(ai.WorkflowPatching), "")
+	c.pollAIWorkflow(t, ai.WorkflowPatching)
+
+	// Simulate an older root patching job whose Args were persisted before VMType existed.
+	err := aidb.RunInTransaction(c.ctx, func(ctx context.Context, tx *spanner.ReadWriteTransaction) error {
+		stmt := spanner.Statement{
+			SQL:    "SELECT Args FROM Jobs WHERE ID = @id",
+			Params: map[string]any{"id": jobID},
+		}
+		iter := tx.Query(ctx, stmt)
+		defer iter.Stop()
+		row, err := iter.Next()
+		if err != nil {
+			return err
+		}
+		var argsJSON spanner.NullJSON
+		if err := row.Columns(&argsJSON); err != nil {
+			return err
+		}
+		argsMap := maps.Clone(argsJSON.Value.(map[string]any))
+		delete(argsMap, "VMType")
+		mut := spanner.Update("Jobs", []string{"ID", "Args"}, []any{
+			jobID,
+			spanner.NullJSON{Value: argsMap, Valid: true},
+		})
+		return tx.BufferWrite([]*spanner.Mutation{mut})
+	})
+	require.NoError(t, err)
+
+	c.finishAIPatchJob(t, jobID, nil)
+
+	reportings, err := aidb.LoadJobReportings(c.ctx, jobID)
+	require.NoError(t, err)
+	require.Len(t, reportings, 1)
+	err = c.globalClient.AIConfirmReport(&dashapi.ConfirmPublishedReq{
+		ReportID:       reportings[0].ID,
+		PublishedExtID: "<message-id-vmtype>",
+	})
+	require.NoError(t, err)
+
+	_, err = c.globalClient.AIReportCommand(&dashapi.SendExternalCommandReq{
+		Source:       dashapi.AIJobSourceLore,
+		RootExtID:    "<message-id-vmtype>",
+		MessageExtID: "<comment-vmtype>",
+		Author:       "reviewer@email.com",
+		Comment:      &dashapi.CommentCommand{Body: "Please check this"},
+	})
+	require.NoError(t, err)
+
+	c.advanceTime(31 * time.Minute)
+
+	resp := c.pollAIWorkflow(t, ai.WorkflowPatchIteration)
+	require.NotEmpty(t, resp.ID)
+	assert.Equal(t, "patch-iteration", resp.Workflow)
+	assert.Equal(t, targets.ARM64, resp.Args["TargetArch"])
+	assert.Equal(t, targets.ARM64, resp.Args["TargetVMArch"])
+	assert.Equal(t, "gce", resp.Args["VMType"])
+
+	// Also verify inference via KernelConfigManager when no BugID or VMType is stored.
+	manualJobID, err := aidb.CreateJob(c.ctx, &aidb.Job{
+		Type:      ai.WorkflowReproC,
+		Workflow:  string(ai.WorkflowReproC),
+		Namespace: "ains",
+		Args: spanner.NullJSON{
+			Valid: true,
+			Value: map[string]any{
+				"KernelConfigManager": build.Manager,
+				"TargetOS":            targets.Linux,
+				"TargetArch":          targets.ARM64,
+				"TargetVMArch":        targets.ARM64,
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, manualJobID)
+
+	resp2 := c.pollAIWorkflow(t, ai.WorkflowReproC)
+	assert.Equal(t, manualJobID, resp2.ID)
+	assert.Equal(t, "gce", resp2.Args["VMType"])
 }
 
 func TestAIUpstreamAuthorDeduplication(t *testing.T) {
