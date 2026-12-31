@@ -48,6 +48,20 @@ func (r *SandboxRoot) WalkDir(dir string, fn fs.WalkDirFunc) error {
 	return fs.WalkDir(r.root.FS(), dir, fn)
 }
 
+// Open opens a regular file for reading. Unlike ReadFile it imposes no size limit,
+// so the caller must stream the contents rather than keep them in memory.
+func (r *SandboxRoot) Open(name string) (*os.File, error) {
+	f, err := r.root.OpenFile(name, openRegularFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := regularFileStat(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // ReadFile reads a regular file, failing if it exceeds 64 MiB.
 func (r *SandboxRoot) ReadFile(name string) ([]byte, error) {
 	return r.readFile(name, maxSandboxReadSize)

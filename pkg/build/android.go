@@ -49,14 +49,14 @@ func parseConfig(conf []byte) (*BuildParams, error) {
 	return buildCfg, nil
 }
 
-func (a android) readCompiler(path string) (string, error) {
-	bytes, err := os.ReadFile(path)
+func (a android) readCompiler(root *osutil.SandboxRoot, name string) (string, error) {
+	bytes, err := root.ReadFile(name)
 	if err != nil {
 		return "", err
 	}
 	result := ccCompilerRegexp.FindSubmatch(bytes)
 	if result == nil {
-		return "", fmt.Errorf("%s does not contain build information", path)
+		return "", fmt.Errorf("%s does not contain build information", name)
 	}
 	return string(result[1]), nil
 }
@@ -75,6 +75,14 @@ func (a android) build(params Params) (ImageDetails, error) {
 		return details, fmt.Errorf("error parsing android configs: %w", err)
 	}
 
+	// The build writes into the kernel dir, so its contents are not trusted
+	// (e.g. it may contain symlinks pointing outside of it).
+	root, err := osutil.OpenSandboxRoot(params.KernelDir)
+	if err != nil {
+		return details, err
+	}
+	defer root.Close()
+
 	// Build kernel.
 	cmd := osutil.Command(fmt.Sprintf("./%v", buildCfg.BuildScript), buildCfg.Flags...)
 	cmd.Dir = params.KernelDir
@@ -84,21 +92,21 @@ func (a android) build(params Params) (ImageDetails, error) {
 		return details, fmt.Errorf("failed to build kernel: %w", err)
 	}
 
-	buildDistDir := filepath.Join(params.KernelDir, "dist")
-
-	vmlinux := filepath.Join(buildDistDir, "vmlinux")
+	const buildDistDir = "dist"
 
 	if buildCfg.AutoconfPath != "" {
-		details.CompilerID, err = a.readCompiler(filepath.Join(params.KernelDir, buildCfg.AutoconfPath))
+		details.CompilerID, err = a.readCompiler(root, filepath.FromSlash(buildCfg.AutoconfPath))
 		if err != nil {
 			return details, fmt.Errorf("failed to read compiler: %w", err)
 		}
 	}
 
-	if err := osutil.CopyFile(vmlinux, filepath.Join(params.OutputDir, "obj", "vmlinux")); err != nil {
+	// The rest of the code uses the copy of vmlinux rather than the original file.
+	vmlinux := filepath.Join(params.OutputDir, "obj", "vmlinux")
+	if err := root.CopyFileTo(filepath.Join(buildDistDir, "vmlinux"), vmlinux); err != nil {
 		return details, fmt.Errorf("failed to copy vmlinux: %w", err)
 	}
-	if err := osutil.CopyFile(filepath.Join(params.KernelDir, buildCfg.ConfigPath),
+	if err := root.CopyFileTo(filepath.FromSlash(buildCfg.ConfigPath),
 		filepath.Join(params.OutputDir, "obj", "kernel.config")); err != nil {
 		return details, fmt.Errorf("failed to copy kernel config: %w", err)
 	}
@@ -109,12 +117,12 @@ func (a android) build(params Params) (ImageDetails, error) {
 	}
 	defer imageFile.Close()
 
-	if err := copyModuleFiles(filepath.Join(params.KernelDir, "out"), params.OutputDir); err != nil {
+	if err := copyModuleFiles(root, "out", params.OutputDir); err != nil {
 		return details, fmt.Errorf("failed copying module files: %w", err)
 	}
 
 	images := append(slices.Clone(buildCfg.AdditionalImages), "boot.img")
-	if err := a.embedImages(imageFile, buildDistDir, images...); err != nil {
+	if err := a.embedImages(root, imageFile, buildDistDir, images...); err != nil {
 		return details, fmt.Errorf("failed to embed images: %w", err)
 	}
 
@@ -126,8 +134,10 @@ func (a android) build(params Params) (ImageDetails, error) {
 	return details, nil
 }
 
-func copyModuleFiles(srcDir, dstDir string) error {
-	err := filepath.WalkDir(srcDir,
+// copyModuleFiles copies the kernel modules from srcDir (a directory inside of the
+// untrusted build root) to dstDir outside of it.
+func copyModuleFiles(root *osutil.SandboxRoot, srcDir, dstDir string) error {
+	err := root.WalkDir(srcDir,
 		func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return fmt.Errorf("error walking out dir: %w", err)
@@ -138,7 +148,8 @@ func copyModuleFiles(srcDir, dstDir string) error {
 			}
 
 			if filepath.Ext(path) == ".ko" {
-				if err := osutil.CopyFile(path, filepath.Join(dstDir, d.Name())); err != nil {
+				if err := root.CopyFileTo(filepath.FromSlash(path),
+					filepath.Join(dstDir, d.Name())); err != nil {
 					return fmt.Errorf("error copying file: %w", err)
 				}
 			}
@@ -150,27 +161,14 @@ func copyModuleFiles(srcDir, dstDir string) error {
 	return nil
 }
 
-func (a android) embedImages(w io.Writer, srcDir string, imageNames ...string) error {
+func (a android) embedImages(root *osutil.SandboxRoot, w io.Writer, srcDir string,
+	imageNames ...string) error {
 	tw := tar.NewWriter(w)
 	defer tw.Close()
 
 	for _, name := range imageNames {
-		path := filepath.Join(srcDir, name)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("failed to read %q: %w", name, err)
-		}
-
-		if err := tw.WriteHeader(&tar.Header{
-			Name: name,
-			Mode: 0600,
-			Size: int64(len(data)),
-		}); err != nil {
-			return fmt.Errorf("failed to write header for %q: %w", name, err)
-		}
-
-		if _, err := tw.Write(data); err != nil {
-			return fmt.Errorf("failed to write data for %q: %w", name, err)
+		if err := writeTarFile(tw, root, filepath.Join(srcDir, filepath.FromSlash(name)), name); err != nil {
+			return err
 		}
 	}
 
@@ -178,6 +176,30 @@ func (a android) embedImages(w io.Writer, srcDir string, imageNames ...string) e
 		return fmt.Errorf("close archive: %w", err)
 	}
 
+	return nil
+}
+
+// writeTarFile streams a regular file from the untrusted root into the archive.
+func writeTarFile(tw *tar.Writer, root *osutil.SandboxRoot, path, name string) error {
+	f, err := root.Open(path)
+	if err != nil {
+		return fmt.Errorf("failed to read %q: %w", name, err)
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("failed to stat %q: %w", name, err)
+	}
+	if err := tw.WriteHeader(&tar.Header{
+		Name: name,
+		Mode: 0600,
+		Size: stat.Size(),
+	}); err != nil {
+		return fmt.Errorf("failed to write header for %q: %w", name, err)
+	}
+	if _, err := io.Copy(tw, io.LimitReader(f, stat.Size())); err != nil {
+		return fmt.Errorf("failed to write data for %q: %w", name, err)
+	}
 	return nil
 }
 

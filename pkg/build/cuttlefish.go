@@ -52,8 +52,8 @@ func (c cuttlefish) runBazel(kernelDir string) error {
 	return BwrapInfraError(err)
 }
 
-func (c cuttlefish) readCompiler(archivePath string) (string, error) {
-	f, err := os.Open(archivePath)
+func (c cuttlefish) readCompiler(root *osutil.SandboxRoot, archivePath string) (string, error) {
+	f, err := root.Open(archivePath)
 	if err != nil {
 		return "", err
 	}
@@ -96,8 +96,15 @@ func (c cuttlefish) build(params Params) (ImageDetails, error) {
 		return details, fmt.Errorf("sysctl file is not supported for android cuttlefish images")
 	}
 
+	// The build writes into the kernel dir, so its contents are not trusted
+	// (e.g. it may contain symlinks pointing outside of it).
+	root, err := osutil.OpenSandboxRoot(params.KernelDir)
+	if err != nil {
+		return details, err
+	}
+	defer root.Close()
+
 	var config string
-	var err error
 	// Clean output directory if it exists.
 	if err := os.RemoveAll(filepath.Join(params.KernelDir, "out")); err != nil {
 		return details, fmt.Errorf("failed to clean before kernel build: %w", err)
@@ -114,7 +121,7 @@ func (c cuttlefish) build(params Params) (ImageDetails, error) {
 		if err != nil {
 			return details, fmt.Errorf("failed to find build config: %w", err)
 		}
-		config = filepath.Join(params.KernelDir, strings.TrimSpace(string(configBytes)))
+		config = filepath.Clean(filepath.FromSlash(strings.TrimSpace(string(configBytes))))
 	} else {
 		if err := c.runBuild(params.KernelDir, kernelConfig); err != nil {
 			return details, fmt.Errorf("failed to build kernel: %w", err)
@@ -122,15 +129,14 @@ func (c cuttlefish) build(params Params) (ImageDetails, error) {
 		if err := c.runBuild(params.KernelDir, moduleConfig); err != nil {
 			return details, fmt.Errorf("failed to build modules: %w", err)
 		}
-		config = filepath.Join(params.KernelDir, "out", "common", ".config")
+		config = filepath.Join("out", "common", ".config")
 	}
 
-	buildDistDir := filepath.Join(params.KernelDir, "dist")
+	const buildDistDir = "dist"
 	bzImage := filepath.Join(buildDistDir, "bzImage")
-	vmlinux := filepath.Join(buildDistDir, "vmlinux")
 	initramfs := filepath.Join(buildDistDir, "initramfs.img")
 
-	details.CompilerID, err = c.readCompiler(filepath.Join(buildDistDir, "kernel-headers.tar.gz"))
+	details.CompilerID, err = c.readCompiler(root, filepath.Join(buildDistDir, "kernel-headers.tar.gz"))
 	if err != nil {
 		return details, err
 	}
@@ -138,13 +144,14 @@ func (c cuttlefish) build(params Params) (ImageDetails, error) {
 	if err := embedFiles(params, func(mountDir string) error {
 		homeDir := filepath.Join(mountDir, "root")
 
-		if err := osutil.CopyFile(bzImage, filepath.Join(homeDir, "bzImage")); err != nil {
+		if err := root.CopyFileTo(bzImage, filepath.Join(homeDir, "bzImage")); err != nil {
 			return err
 		}
-		if err := osutil.CopyFile(vmlinux, filepath.Join(homeDir, "vmlinux")); err != nil {
+		if err := root.CopyFileTo(filepath.Join(buildDistDir, "vmlinux"),
+			filepath.Join(homeDir, "vmlinux")); err != nil {
 			return err
 		}
-		if err := osutil.CopyFile(initramfs, filepath.Join(homeDir, "initramfs.img")); err != nil {
+		if err := root.CopyFileTo(initramfs, filepath.Join(homeDir, "initramfs.img")); err != nil {
 			return err
 		}
 
@@ -153,16 +160,18 @@ func (c cuttlefish) build(params Params) (ImageDetails, error) {
 		return details, err
 	}
 
-	if err := osutil.CopyFile(vmlinux, filepath.Join(params.OutputDir, "obj", "vmlinux")); err != nil {
+	// The rest of the code uses the copy of vmlinux rather than the original file.
+	vmlinux := filepath.Join(params.OutputDir, "obj", "vmlinux")
+	if err := root.CopyFileTo(filepath.Join(buildDistDir, "vmlinux"), vmlinux); err != nil {
 		return details, err
 	}
-	if err := osutil.CopyFile(initramfs, filepath.Join(params.OutputDir, "obj", "initrd")); err != nil {
+	if err := root.CopyFileTo(initramfs, filepath.Join(params.OutputDir, "obj", "initrd")); err != nil {
 		return details, err
 	}
-	if err := osutil.CopyFile(config, filepath.Join(params.OutputDir, "kernel.config")); err != nil {
+	if err := root.CopyFileTo(config, filepath.Join(params.OutputDir, "kernel.config")); err != nil {
 		return details, err
 	}
-	if err := copyModuleFiles(filepath.Join(params.KernelDir, "out"), params.OutputDir); err != nil {
+	if err := copyModuleFiles(root, "out", params.OutputDir); err != nil {
 		return details, err
 	}
 
