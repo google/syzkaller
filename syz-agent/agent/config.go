@@ -10,11 +10,14 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/google/syzkaller/pkg/aflow"
 	"github.com/google/syzkaller/pkg/config"
 	"github.com/google/syzkaller/pkg/gcpsecret"
+	"github.com/google/syzkaller/pkg/log"
 	"github.com/google/syzkaller/pkg/mgrconfig"
+	"github.com/google/syzkaller/pkg/osutil"
 )
 
 const (
@@ -181,6 +184,54 @@ func (cfg *Config) targetConfig(args map[string]any) (*TargetConfig, error) {
 			" but agent does not support it", targetOS, targetArch, targetVMArch)
 	}
 	return tcfg, nil
+}
+
+func (tcfg *TargetConfig) vmConfig(args map[string]any) (json.RawMessage, error) {
+	var overrideKey, overrideVal string
+	switch tcfg.Type {
+	case "gce":
+		if machineType, _ := args["MachineType"].(string); machineType != "" {
+			overrideKey, overrideVal = "machine_type", machineType
+		}
+	case "qemu":
+		if qemuArgs, _ := args["QemuArgs"].(string); qemuArgs != "" {
+			if usableQemuArgs(qemuArgs) {
+				overrideKey, overrideVal = "qemu_args", qemuArgs
+			} else {
+				log.Logf(0, "ignoring BuildEnv QemuArgs %q: references unavailable host paths or templates", qemuArgs)
+			}
+		}
+	}
+	if overrideKey == "" {
+		return tcfg.VM, nil
+	}
+	vmCfg := make(map[string]any)
+	if len(tcfg.VM) > 0 {
+		if err := json.Unmarshal(tcfg.VM, &vmCfg); err != nil {
+			return nil, fmt.Errorf("failed to unmarshal VM config: %w", err)
+		}
+	}
+	vmCfg[overrideKey] = overrideVal
+	raw, err := json.Marshal(vmCfg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal VM config: %w", err)
+	}
+	return raw, nil
+}
+
+// usableQemuArgs checks whether manager-supplied qemu_args can run safely in syz-agent,
+// rejecting workdir template placeholders and host-specific DTB paths absent locally.
+func usableQemuArgs(qemuArgs string) bool {
+	if strings.Contains(qemuArgs, "{{TEMPLATE}}") {
+		return false
+	}
+	fields := strings.Fields(qemuArgs)
+	for i, field := range fields {
+		if field == "-dtb" && (i+1 >= len(fields) || !osutil.IsExist(fields[i+1])) {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveCloudProject(ctx context.Context) (string, error) {

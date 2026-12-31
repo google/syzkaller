@@ -311,8 +311,13 @@ func (s *Server) executeJob(ctx context.Context, req *dashapi.AIJobPollResp) (ou
 		return nil, aflow.FlowError(err)
 	}
 
+	vmCfg, err := tcfg.vmConfig(req.Args)
+	if err != nil {
+		return nil, aflow.FlowError(err)
+	}
 	inputs := initState(tcfg, s.syzkallerDir, s.name)
 	maps.Insert(inputs, maps.All(req.Args))
+	inputs["VM"] = vmCfg
 	if vmArch, _ := inputs["TargetVMArch"].(string); vmArch == "" {
 		inputs["TargetVMArch"] = tcfg.TargetVMArch
 	}
