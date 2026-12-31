@@ -1356,7 +1356,7 @@ var linuxStackParams = &stackParams{
 		// frame which is present only in LR register which we don't parse.
 		compile(`^ *{{PC}} \(([a-zA-Z0-9_.]+)\) from {{PC}} \({{FUNC}}`),
 	},
-	skipPatterns: []string{
+	skipPatterns: mustCompileRegexps([]string{
 		"__sanitizer",
 		"__asan",
 		"kasan",
@@ -1608,7 +1608,7 @@ var linuxStackParams = &stackParams{
 		"fast_dput",
 		"dput",
 		"mark_buffer_dirty",
-	},
+	}),
 	corruptedLines: []*regexp.Regexp{
 		// Fault injection stacks are frequently intermixed with crash reports.
 		// Note: the actual symbol can have all kinds of weird suffixes like ".isra.7", ".cold" or ".isra.56.cold.74".

@@ -265,7 +265,7 @@ var starnixSkipPatterns = []string{}
 var fuchsiaStackParams = &stackParams{
 	stackStartRes: append(zirconStartRes, starnixStartRes...),
 	frameRes:      append(zirconFramePatterns, starnixFramePatterns...),
-	skipPatterns:  append(zirconSkipPatterns, starnixSkipPatterns...),
+	skipPatterns:  mustCompileRegexps(append(zirconSkipPatterns, starnixSkipPatterns...)),
 }
 
 var zirconOopses = []*oops{

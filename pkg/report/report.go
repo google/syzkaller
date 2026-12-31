@@ -177,6 +177,14 @@ type config struct {
 
 type fn func(cfg *config) (reporterImpl, []string, error)
 
+func mustCompileRegexps(list []string) []*regexp.Regexp {
+	res, err := compileRegexps(list)
+	if err != nil {
+		panic(err)
+	}
+	return res
+}
+
 func compileRegexps(list []string) ([]*regexp.Regexp, error) {
 	compiled := make([]*regexp.Regexp, len(list))
 	for i, str := range list {
@@ -583,7 +591,7 @@ type stackParams struct {
 	// frameRes match different formats of lines containing kernel frames (capture function name).
 	frameRes []*regexp.Regexp
 	// skipPatterns match functions that must be unconditionally skipped.
-	skipPatterns []string
+	skipPatterns []*regexp.Regexp
 	// If we looked at any lines that match corruptedLines during report analysis,
 	// then the report is marked as corrupted.
 	corruptedLines []*regexp.Regexp
@@ -614,11 +622,9 @@ type extractedFrame struct {
 }
 
 func extractStackFrame(params *stackParams, stack *stackFmt, output []byte) ([]extractedFrame, bool) {
-	skip := slices.Clone(params.skipPatterns)
-	skip = append(skip, stack.skip...)
-	var skipRe *regexp.Regexp
-	if len(skip) != 0 {
-		skipRe = regexp.MustCompile(strings.Join(skip, "|"))
+	skipRes := params.skipPatterns
+	if len(stack.skip) != 0 {
+		skipRes = append(slices.Clone(skipRes), regexp.MustCompile(strings.Join(stack.skip, "|")))
 	}
 	extractor := func(rawFrames []string) extractedFrame {
 		if len(rawFrames) == 0 {
@@ -634,19 +640,19 @@ func extractStackFrame(params *stackParams, stack *stackFmt, output []byte) ([]e
 		}
 		return extractedFrame{}
 	}
-	frames, ok := extractStackFrameImpl(params, output, skipRe, stack.parts, extractor)
+	frames, ok := extractStackFrameImpl(params, output, skipRes, stack.parts, extractor)
 	if ok || len(stack.parts2) == 0 {
 		return frames, ok
 	}
-	return extractStackFrameImpl(params, output, skipRe, stack.parts2, extractor)
+	return extractStackFrameImpl(params, output, skipRes, stack.parts2, extractor)
 }
 
 func lines(text []byte) [][]byte {
 	return bytes.Split(text, []byte("\n"))
 }
 
-func extractStackFrameImpl(params *stackParams, output []byte, skipRe *regexp.Regexp,
-	parts []*regexp.Regexp, extractor func([]string) extractedFrame) ([]extractedFrame, bool) {
+func extractStackFrameImpl(params *stackParams, output []byte, skipRes, parts []*regexp.Regexp,
+	extractor func([]string) extractedFrame) ([]extractedFrame, bool) {
 	lines := lines(output)
 	var rawFrames []string
 	var results []extractedFrame
@@ -682,7 +688,7 @@ nextPart:
 				if partIdx != len(parts)-1 {
 					match := parts[partIdx+1].FindSubmatch(ln)
 					if match != nil {
-						rawFrames = appendStackFrame(rawFrames, match, skipRe)
+						rawFrames = appendStackFrame(rawFrames, match, skipRes)
 						partIdx++
 						continue nextPart
 					}
@@ -694,7 +700,7 @@ nextPart:
 						break
 					}
 				}
-				rawFrames = appendStackFrame(rawFrames, match, skipRe)
+				rawFrames = appendStackFrame(rawFrames, match, skipRes)
 			}
 		} else {
 			var ln []byte
@@ -708,7 +714,7 @@ nextPart:
 				if match == nil {
 					continue
 				}
-				rawFrames = appendStackFrame(rawFrames, match, skipRe)
+				rawFrames = appendStackFrame(rawFrames, match, skipRes)
 				break
 			}
 		}
@@ -716,7 +722,7 @@ nextPart:
 	return results, ok
 }
 
-func appendStackFrame(frames []string, match [][]byte, skipRe *regexp.Regexp) []string {
+func appendStackFrame(frames []string, match [][]byte, skipRes []*regexp.Regexp) []string {
 	if len(match) < 2 {
 		return frames
 	}
@@ -725,7 +731,7 @@ func appendStackFrame(frames []string, match [][]byte, skipRe *regexp.Regexp) []
 			continue
 		}
 		frame := demangle.Filter(string(frame), demangle.NoParams)
-		if skipRe == nil || !skipRe.MatchString(frame) {
+		if !matchesAnyString(frame, skipRes) {
 			frames = append(frames, frame)
 		}
 	}
