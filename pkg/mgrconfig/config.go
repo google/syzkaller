@@ -17,6 +17,7 @@ type Config struct {
 	// Target OS/arch, e.g. "linux/arm64" or "linux/amd64/386" (amd64 OS with 386 test process).
 	RawTarget string `json:"target"`
 	// URL that will display information about the running syz-manager process (e.g. "localhost:50000").
+	// The web UI has no authentication, so don't make it reachable from untrusted networks.
 	HTTP string `json:"http"`
 	// Externally reachable URL of the web UI reported to the dashboard and syz-hub (optional,
 	// e.g. "https://example.com:8080"). Use it if the manager cannot determine its own public address,
@@ -248,6 +249,18 @@ type Config struct {
 
 	// Implementation details beyond this point. Filled after parsing.
 	Derived `json:"-"`
+}
+
+// HideKeys returns a shallow copy of the config for displaying, with the secret keys replaced by a placeholder.
+// Empty keys are left empty, so that it's still visible whether a key is set or not.
+func (cfg *Config) HideKeys() *Config {
+	ret := *cfg
+	for _, key := range []*string{&ret.HubKey, &ret.DashboardKey} {
+		if *key != "" {
+			*key = "[hidden]"
+		}
+	}
+	return &ret
 }
 
 // Experimental contains options that are not guaranteed to be backward- or forward-compatible

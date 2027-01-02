@@ -6,9 +6,14 @@ package manager
 import (
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/google/syzkaller/pkg/mgrconfig"
 	"github.com/google/syzkaller/pkg/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHttpTemplates(t *testing.T) {
@@ -36,5 +41,33 @@ func TestLocalRedirectURL(t *testing.T) {
 		if got := localRedirectURL(in); got != want {
 			t.Errorf("localRedirectURL(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestHTTPConfigHidesKeys(t *testing.T) {
+	cfg := &mgrconfig.Config{
+		Name:            "test-manager",
+		HubClient:       "test-hub-client",
+		HubKey:          "test-hub-secret",
+		DashboardClient: "test-dashboard-client",
+		DashboardKey:    "test-dashboard-secret",
+	}
+	orig := *cfg
+	serv := &HTTPServer{Cfg: cfg}
+	for _, url := range []string{"/config", "/config?raw=1"} {
+		t.Run(url, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			serv.httpConfig(w, httptest.NewRequest(http.MethodGet, url, nil))
+			require.Equal(t, http.StatusOK, w.Code)
+			body := w.Body.String()
+			assert.NotContains(t, body, cfg.HubKey)
+			assert.NotContains(t, body, cfg.DashboardKey)
+			assert.Contains(t, body, "hub_key")
+			assert.Contains(t, body, "dashboard_key")
+			assert.Contains(t, body, cfg.HubClient)
+			assert.Contains(t, body, cfg.DashboardClient)
+			// The manager itself still needs the real keys.
+			assert.Equal(t, orig, *cfg)
+		})
 	}
 }
