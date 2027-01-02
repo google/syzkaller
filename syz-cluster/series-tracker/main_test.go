@@ -4,6 +4,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/google/syzkaller/pkg/email"
@@ -14,6 +16,33 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCleanupOldArchiveEpochs(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{
+		filepath.Join(root, "archive"), // Legacy fixed path.
+		archiveEpochDir("archive", 4),
+		archiveEpochDir("archive", 5),
+		archiveEpochDir("archive", 6),
+		filepath.Join("epochs", "archive", "not-a-number"),
+		archiveEpochDir("other", 4),
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, name), 0o755))
+	}
+
+	require.NoError(t, cleanupOldArchiveEpochs(root, "archive", 5))
+
+	for _, name := range []string{
+		archiveEpochDir("archive", 5),
+		filepath.Join("epochs", "archive", "not-a-number"),
+		archiveEpochDir("other", 4),
+	} {
+		assert.DirExists(t, filepath.Join(root, name))
+	}
+	for _, name := range []string{"archive", archiveEpochDir("archive", 4), archiveEpochDir("archive", 6)} {
+		assert.NoDirExists(t, filepath.Join(root, name))
+	}
+}
 
 func TestSeriesProcessor(t *testing.T) {
 	emails := []string{

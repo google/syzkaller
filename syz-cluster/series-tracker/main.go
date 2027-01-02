@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/google/syzkaller/pkg/email"
@@ -91,12 +93,16 @@ func (sf *SeriesFetcher) Update(ctx context.Context, from time.Time) error {
 		if folderName == "" {
 			return fmt.Errorf("invalid archive name: %q", name)
 		}
-		gitRepo := vcs.NewLKMLRepo(filepath.Join(sf.gitRepoFolder, folderName))
+		repoPath := filepath.Join(sf.gitRepoFolder, archiveEpochDir(folderName, info.Epochs-1))
+		gitRepo := vcs.NewLKMLRepo(repoPath)
 		// TODO: by querying only the last archive, we risk losing the series that are split between both.
 		// But for now let's ignore this possibility.
 		_, err := gitRepo.Poll(url, "master")
 		if err != nil {
 			return fmt.Errorf("failed to poll %q: %w", url, err)
+		}
+		if err := cleanupOldArchiveEpochs(sf.gitRepoFolder, folderName, info.Epochs-1); err != nil {
+			return fmt.Errorf("failed to clean up old epochs for %q: %w", name, err)
 		}
 		// We could have been fetching the emails precisely starting from the last Update() attempt,
 		// but since we may only save it once the whole series is there, it's easier to just look at all
@@ -145,6 +151,28 @@ func (sf *SeriesFetcher) Update(ctx context.Context, from time.Time) error {
 		}
 	}
 	return nil
+}
+
+func archiveEpochDir(archive string, epoch int) string {
+	return filepath.Join("epochs", archive, strconv.Itoa(epoch))
+}
+
+func cleanupOldArchiveEpochs(root, archive string, currentEpoch int) error {
+	epochRoot := filepath.Join(root, "epochs", archive)
+	entries, err := os.ReadDir(epochRoot)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		epoch, err := strconv.Atoi(entry.Name())
+		if err == nil && epoch != currentEpoch {
+			if err := os.RemoveAll(filepath.Join(epochRoot, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	// Remove the pre-epoch directory used by older versions.
+	return os.RemoveAll(filepath.Join(root, archive))
 }
 
 func (sf *SeriesFetcher) handleSeries(ctx context.Context, cfg *app.AppConfig, series *lore.Series,
