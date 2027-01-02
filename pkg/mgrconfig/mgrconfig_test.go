@@ -5,6 +5,8 @@ package mgrconfig_test
 
 import (
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/syzkaller/pkg/config"
@@ -12,6 +14,8 @@ import (
 	"github.com/google/syzkaller/vm/gce"
 	"github.com/google/syzkaller/vm/proxyapp"
 	"github.com/google/syzkaller/vm/qemu"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCanned(t *testing.T) {
@@ -65,4 +69,31 @@ func TestMatchSyscall(t *testing.T) {
 				i, test.pattern, test.call, test.result, res)
 		}
 	}
+}
+
+// If this test fails for a newly added key, hide it in Config.HideKeys.
+func TestHideKeys(t *testing.T) {
+	const secret = "test-secret"
+	cfg := &Config{Name: "test-manager", SSHKey: "/path/to/key"}
+	assert.Equal(t, cfg, cfg.HideKeys())
+
+	var keys []int
+	val := reflect.ValueOf(cfg).Elem()
+	for i := range val.NumField() {
+		name, _, _ := strings.Cut(val.Type().Field(i).Tag.Get("json"), ",")
+		if strings.HasSuffix(name, "_key") {
+			val.Field(i).SetString(secret)
+			keys = append(keys, i)
+		}
+	}
+	require.NotEmpty(t, keys)
+
+	hidden := cfg.HideKeys()
+	for _, i := range keys {
+		name := val.Type().Field(i).Name
+		assert.Equal(t, "[hidden]", reflect.ValueOf(hidden).Elem().Field(i).String(), name)
+		assert.Equal(t, secret, val.Field(i).String(), "%v is changed in the original config", name)
+	}
+	assert.Equal(t, cfg.Name, hidden.Name)
+	assert.Equal(t, cfg.SSHKey, hidden.SSHKey)
 }

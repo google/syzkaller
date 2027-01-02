@@ -252,7 +252,7 @@ func shouldShowBug(subsystems, filterSubsystems []string) bool {
 }
 
 func (serv *HTTPServer) httpConfig(w http.ResponseWriter, r *http.Request) {
-	serv.jsonPage(w, r, "config", serv.Cfg)
+	serv.jsonPage(w, r, "config", serv.Cfg.HideKeys())
 }
 
 func (serv *HTTPServer) jsonPage(w http.ResponseWriter, r *http.Request, title string, data any) {
