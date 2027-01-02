@@ -20,7 +20,7 @@ import (
 func TestCleanupOldArchiveEpochs(t *testing.T) {
 	root := t.TempDir()
 	for _, name := range []string{
-		filepath.Join(root, "archive"), // Legacy fixed path.
+		"archive", // Legacy fixed path.
 		archiveEpochDir("archive", 4),
 		archiveEpochDir("archive", 5),
 		archiveEpochDir("archive", 6),
@@ -42,6 +42,14 @@ func TestCleanupOldArchiveEpochs(t *testing.T) {
 	for _, name := range []string{"archive", archiveEpochDir("archive", 4), archiveEpochDir("archive", 6)} {
 		assert.NoDirExists(t, filepath.Join(root, name))
 	}
+}
+
+func TestCleanupOldArchiveEpochsWithoutEpochDirectory(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "archive"), 0o755))
+
+	require.NoError(t, cleanupOldArchiveEpochs(root, "archive", 5))
+	assert.NoDirExists(t, filepath.Join(root, "archive"))
 }
 
 func TestSeriesProcessor(t *testing.T) {

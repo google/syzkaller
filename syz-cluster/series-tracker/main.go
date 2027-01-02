@@ -160,7 +160,7 @@ func archiveEpochDir(archive string, epoch int) string {
 func cleanupOldArchiveEpochs(root, archive string, currentEpoch int) error {
 	epochRoot := filepath.Join(root, "epochs", archive)
 	entries, err := os.ReadDir(epochRoot)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	for _, entry := range entries {
